@@ -25,6 +25,36 @@ def render_scale():
     return min(max(ratio, 1.0), 3.0)
 
 
+def placeholder_poster(w, h, radius=6):
+    """A poster not loaded (yet): a dark rounded tile with a muted video icon,
+    drawn at render_scale() like the real ones. It was a film emoji, drawn
+    differently by every Windows version and the one emoji left in the app."""
+    key = ("placeholder", w, h, radius, render_scale())
+    cached = _ROUNDED_CACHE.get(key)
+    if cached is not None:
+        return cached
+    from qfluentwidgets import FluentIcon as FIF
+    scale = render_scale()
+    pix = QPixmap(round(w * scale), round(h * scale))
+    pix.setDevicePixelRatio(scale)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    p.fillPath(path, QColor("#1e1e1e"))
+    side = max(12, round(min(w, h) * 0.36))
+    icon = FIF.VIDEO.icon(color=QColor("#5c5c5c")).pixmap(round(side * scale), round(side * scale))
+    icon.setDevicePixelRatio(scale)
+    p.drawPixmap(QRectF((w - side) / 2, (h - side) / 2, side, side), icon,
+                 QRectF(0, 0, icon.width(), icon.height()))
+    p.end()
+    if len(_ROUNDED_CACHE) >= _ROUNDED_CACHE_MAX:
+        _ROUNDED_CACHE.pop(next(iter(_ROUNDED_CACHE)))
+    _ROUNDED_CACHE[key] = pix
+    return pix
+
+
 def rounded_pixmap(path, w, h, radius=6):
     """Load an image, center-crop to w×h, and clip to rounded corners.
     Returns a QPixmap, or None if the image can't be loaded.
@@ -256,6 +286,12 @@ def generate_ui_icons():
 WIN11_QSS = """
 /* 1. Safely style text without poisoning the ComboBox containers */
 QLabel { background: transparent; color: #ffffff; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 14px; }
+/* Headings. The rule above sets every label's size, which overrode the 20 pt
+   font each tab gave its title (and qfluentwidgets' own heading labels): page
+   titles came out 14 px, smaller than their own section headings. */
+QLabel#PageTitle { font-size: 26px; font-weight: 600; }
+SubtitleLabel { font-size: 20px; font-weight: 600; }
+TitleLabel { font-size: 28px; font-weight: 600; }
 
 
 /* 3. Your custom volume controls */

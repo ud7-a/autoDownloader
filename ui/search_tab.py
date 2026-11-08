@@ -1585,12 +1585,11 @@ class AnimeResultCard(SimpleCardWidget):
         else:
             pix = (rounded_pixmap(self.cover_path, 164, 200, 8)
                    if (self.cover_path and os.path.exists(self.cover_path)) else None)
-        if pix is not None:
-            cover.setStyleSheet("background: transparent;")
-            cover.setPixmap(pix)
-        else:
-            cover.setText("🎞️")
-            cover.setStyleSheet("border-radius: 8px; background-color: #1e1e1e; color: #555555; font-size: 34px;")
+        if pix is None:
+            from ui.styles import placeholder_poster
+            pix = placeholder_poster(164, 200, 8)
+        cover.setStyleSheet("background: transparent;")
+        cover.setPixmap(pix)
         self.lbl_cover = cover
         layout.addWidget(cover)
 
@@ -1700,6 +1699,7 @@ class AnimeSearchWidget(QWidget):
         root.setSpacing(14)
 
         title = QLabel("Anime Search & Discovery")
+        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
         title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
         title.setStyleSheet("color: #ffffff; background: transparent;")
         root.addWidget(title)

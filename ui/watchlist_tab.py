@@ -431,7 +431,7 @@ class WatchCard(SimpleCardWidget):
         root.setContentsMargins(12, 10, 16, 10)
         root.setSpacing(14)
 
-        # Poster (rounded corners), or a placeholder glyph if none stored.
+        # Poster (rounded corners), or the placeholder tile if none stored.
         poster = QLabel()
         poster.setFixedSize(56, 84)
         poster.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -442,12 +442,10 @@ class WatchCard(SimpleCardWidget):
             pix = rounded_from_image(held, 56, 84, 6)
         else:
             pix = rounded_pixmap(cover, 56, 84, 6) if cover else None
-        if pix is not None:
-            poster.setPixmap(pix)
-        else:
-            poster.setText("🎞️")
-            poster.setStyleSheet("border-radius: 6px; background-color: #1e1e1e; "
-                                 "color: #555555; font-size: 24px;")
+        if pix is None:
+            from ui.styles import placeholder_poster
+            pix = placeholder_poster(56, 84, 6)
+        poster.setPixmap(pix)
         # Same flag as the Search cards, scaled down to this 56px poster.
         self.lbl_movie = None
         if is_movie_link(entry.get("url", "")):
@@ -566,6 +564,7 @@ class WatchlistWidget(QWidget):
 
         header = QHBoxLayout()
         title = QLabel("Watchlist")
+        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
         title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
         title.setStyleSheet("color: #ffffff; background: transparent;")
         header.addWidget(title)
@@ -642,8 +641,8 @@ class WatchlistWidget(QWidget):
         self.scroll.setWidget(self.host)
         root.addWidget(self.scroll, 1)
 
-        self.empty = QLabel("📺  You're not following any anime yet.\n\n"
-                            "Open Search, load an anime, and press ♥ to follow it.")
+        self.empty = QLabel("You're not following any anime yet.\n\n"
+                            "Open Search, load an anime, and press the heart to follow it.")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setStyleSheet("color: #888888; background: transparent; font-size: 14px;")
         self.col.addWidget(self.empty)

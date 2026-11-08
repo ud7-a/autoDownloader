@@ -270,11 +270,12 @@ class ResultCard(CardWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(10, 10, 14, 10)
         row.setSpacing(12)
-        self.cover = QLabel("🎞️")
+        from ui.styles import placeholder_poster
+        self.cover = QLabel()
         self.cover.setFixedSize(self.COVER_W, self.COVER_H)
         self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover.setStyleSheet("border-radius: 5px; background-color: #1e1e1e; "
-                                 "color: #555555; font-size: 16px;")
+        self.cover.setPixmap(placeholder_poster(self.COVER_W, self.COVER_H, 5))
+        self.cover.setStyleSheet("background: transparent;")
         row.addWidget(self.cover)
         text = QVBoxLayout()
         text.setSpacing(1)
@@ -314,8 +315,6 @@ class ResultCard(CardWidget):
         self.image = image
         from ui.styles import rounded_from_image
         self.cover.setPixmap(rounded_from_image(image, self.COVER_W, self.COVER_H, 5))
-        self.cover.setText("")
-        self.cover.setStyleSheet("background: transparent;")
 
     def set_selected(self, on):
         self.selected = bool(on)
@@ -608,7 +607,8 @@ class NewsRow(SimpleCardWidget):
         top.addWidget(self.title)
         badge = QLabel(news.KIND_LABELS.get(kind, "Not checked yet"))
         badge.setProperty("class", BADGES.get(kind, "BadgeNeutral"))
-        top.addWidget(badge)
+        # Centred: a card with no detail line otherwise stretched it tall.
+        top.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
         if self.lead_followed:
             # Not in the Library: followed from the search bar.
             top.addWidget(_muted("Following", 12))
@@ -738,6 +738,7 @@ class NewsWidget(QWidget):
         heading = QVBoxLayout()
         heading.setSpacing(2)
         title = QLabel("Anime news")
+        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
         title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
         title.setStyleSheet("color: #ffffff; background: transparent;")
         heading.addWidget(title)

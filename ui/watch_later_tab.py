@@ -82,9 +82,9 @@ def _poster(cover, w, h, radius=6):
         label.setPixmap(pix)
         label.setStyleSheet("background: transparent;")
     else:
-        label.setText("🎞️")
-        label.setStyleSheet(f"border-radius: {radius}px; background-color: #1e1e1e; "
-                            "color: #555555; font-size: 20px;")
+        from ui.styles import placeholder_poster
+        label.setPixmap(placeholder_poster(w, h, radius))
+        label.setStyleSheet("background: transparent;")
     return label
 
 
@@ -1196,6 +1196,7 @@ class WatchLaterWidget(QWidget):
 
         header = QHBoxLayout()
         title = QLabel("Library")
+        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
         title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
         title.setStyleSheet("color: #ffffff; background: transparent;")
         header.addWidget(title)

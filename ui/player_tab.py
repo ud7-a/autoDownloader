@@ -177,7 +177,9 @@ class PlayerWidget(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(30, 30, 30, 30)
         layout.setSpacing(16)
-        layout.addWidget(SubtitleLabel("Video Player"))
+        title = SubtitleLabel("Video Player")
+        title.setObjectName("PageTitle")             # a page title, as on the other tabs
+        layout.addWidget(title)
         layout.addWidget(muted(BodyLabel(
             "Watch your downloads in mpv.net with upscaling shaders for noticeably "
             "sharper anime.")))
