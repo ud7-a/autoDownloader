@@ -24,7 +24,10 @@ import xml.etree.ElementTree as ET
 
 from utils.config import APP_VERSION
 
-RSS_URL = "https://nyaa.si/?page=rss&q={q}&c=1_2&f=0"     # Anime - English-translated
+RSS_URL = "https://nyaa.si/?page=rss&q={q}&c=1_0&f=0"     # Anime, every subcategory
+# Kept: English-translated (1_2) and other languages (1_3: French, Arabic...).
+# Raws (1_4) carry no subtitles, AMVs (1_1) aren't episodes.
+CATEGORIES = ("1_2", "1_3")
 NS = {"nyaa": "https://nyaa.si/xmlns/nyaa"}
 TIMEOUT = 20
 TRUSTED = ("Erai-raws", "SubsPlease")      # reliable weekly releases, in this order
@@ -50,7 +53,13 @@ def _get(url, timeout=TIMEOUT):
 _RELEASE = re.compile(
     r"^\[(?P<group>[^\]]+)\]\s*(?P<name>.+?)\s+-\s+(?P<ep>\d{1,4})(?:v\d)?(?:\s*\(?END\)?)?"
     r"(?=[\s\[\(.]|$)(?P<rest>.*)$", re.IGNORECASE)
-_RES = re.compile(r"\b(2160|1080|720|480)p\b", re.IGNORECASE)
+# "Show S02E01 ...", "Show - S02E01", "Show.S02E01.1080p...-GROUP": the scene /
+# Western style (Feibanyama, ToonsHub, VARYG, Anime Time, KAF).
+_SXE = re.compile(
+    r"^(?:\[(?P<group>[^\]]+)\]\s*)?(?P<name>.+?)[\s._-]+S(?P<season>\d{1,2})E(?P<ep>\d{1,4})(?:v\d)?"
+    r"(?=[\s._\-\[\(]|$)(?P<rest>.*)$", re.IGNORECASE)
+_TAIL_GROUP = re.compile(r"-(\w[\w-]*?)(?:\.mkv|\.mp4)?\s*(?:\(.*)?$")
+_RES = re.compile(r"\b(4320|2160|1440|1080|720|480)p\b", re.IGNORECASE)
 _S_NUMBER = re.compile(r"\bS(\d{1,2})\b")
 
 
@@ -74,16 +83,26 @@ def parse_title(title):
     if re.search(r"\bbatch\b", title, re.IGNORECASE):
         return None
     m = _RELEASE.match(title)
-    if not m:
-        return None
+    if m:
+        group, name, season = m.group("group").strip(), m.group("name").strip(), None
+    else:
+        m = _SXE.match(title)
+        if not m:
+            return None
+        group = (m.group("group") or "").strip()
+        if not group:
+            tail = _TAIL_GROUP.search(m.group("rest"))
+            group = tail.group(1) if tail else ""
+        name = re.sub(r"[._]+", " ", m.group("name")).strip(" -")
+        season = int(m.group("season"))
     res = _RES.search(title)
     low = title.lower()
     codec = ("HEVC" if re.search(r"hevc|x265|h\.?265", low) else
              "AVC" if re.search(r"\bavc\b|x264|h\.?264", low) else "")
-    return {"group": m.group("group").strip(), "name": m.group("name").strip(),
-            "season": season_of(m.group("name")), "ep": int(m.group("ep")),
+    return {"group": group, "name": name,
+            "season": season or season_of(name), "ep": int(m.group("ep")),
             "res": f"{res.group(1)}p" if res else "", "codec": codec,
-            "multisub": "multisub" in low or "multiple subtitle" in low,
+            "multisub": bool(re.search(r"multisub|multiple subtitle|multi[- ]subs?\b", low)),
             # Older Erai-raws titles list the tracks: "[ENG][POR-BR]...[ARA]".
             "arabic_title": bool(re.search(r"\[ARA\]|\barabic\b", title, re.IGNORECASE))}
 
@@ -102,8 +121,10 @@ def search(query, get=_get):
     for item in root.iter("item"):
         title = item.findtext("title") or ""
         info = parse_title(title)
-        if not info:
+        cat = item.findtext("nyaa:categoryId", "1_2", NS)
+        if not info or cat not in CATEGORIES:
             continue
+        info["cat"] = cat
         try:
             seeders = int(item.findtext("nyaa:seeders", "0", NS))
         except ValueError:
@@ -143,6 +164,7 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None):
         return (r["res"] != quality,
                 bool(prefer.get("group")) and r["group"] != prefer["group"],
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
+                r.get("cat", "1_2") != "1_2",             # English subs before other languages
                 trusted, -r["seeders"])
     return sorted(hits, key=rank)
 
@@ -163,18 +185,27 @@ def page_has_arabic(page_url, get=_get):
 def _episode_releases(names, season, ep, get, gap):
     """Every seeded release of this episode, any resolution (the first name that
     finds some)."""
-    seen = set()
-    for i, name in enumerate(names):
-        query = f"{core_name(name)} {ep:02d}"
-        if not core_name(name) or query in seen:
+    seen, asked = set(), 0
+    for name in names:
+        core = core_name(name)
+        if not core:
             continue
-        seen.add(query)
-        if i and gap:
-            time.sleep(gap)
-        found = [r for r in search(query, get) if r["ep"] == ep and r["season"] == season
-                 and r["seeders"] > 0 and same_show(r["name"], names)]
+        # Two naming styles, two searches: Nyaa matches whole words, so "01"
+        # never finds "S02E01" (and the other way round).
+        found = {}
+        for query in (f"{core} {ep:02d}", f"{core} S{season:02d}E{ep:02d}"):
+            if query in seen:
+                continue
+            seen.add(query)
+            if asked and gap:
+                time.sleep(gap)
+            asked += 1
+            for r in search(query, get):
+                if (r["ep"] == ep and r["season"] == season and r["seeders"] > 0
+                        and same_show(r["name"], names)):
+                    found.setdefault(r["hash"] or r["torrent"], r)
         if found:
-            return found
+            return list(found.values())
     return []
 
 

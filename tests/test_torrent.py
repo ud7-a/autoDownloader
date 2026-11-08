@@ -49,6 +49,24 @@ class ParseTitleTests(unittest.TestCase):
         self.assertEqual(1150, torrent.parse_title("[Erai-raws] One Piece - 1150 [1080p]")["ep"])
         self.assertEqual(3, torrent.parse_title("[SubsPlease] Show - 03v2 (720p) [AB].mkv")["ep"])
 
+    def test_the_scene_style_with_its_season_and_group(self):
+        cases = {
+            "[Feibanyama] Black Clover S02E01 [IQIYI WebRip 2160p H265 Veryslow AAC Multi-Subs]":
+                ("Feibanyama", "Black Clover", 2, 1, "2160p", "HEVC", True),
+            "Black Clover S02E01 The Battle Begins 1080p CR WEB-DL MULTi AAC2.0 H.264-VARYG "
+            "(Black Clover 2nd Season, Multi-Audio, Multi-Subs)":
+                ("VARYG", "Black Clover", 2, 1, "1080p", "AVC", True),
+            "Black.Clover.S02E06.VOSTFR.1080p.WEBRiP.x265-KAF": ("KAF", "Black Clover", 2, 6, "1080p", "HEVC", False),
+            "[Anime Time] Black Clover - S02E01 [1080p][HEVC 10bit x265][AAC][Dual-Audio] [Multi Sub] [Weekly]":
+                ("Anime Time", "Black Clover", 2, 1, "1080p", "HEVC", True),
+            "[Feibanyama] Black Clover S02E01 [BILIBILI WebRip 4320p H265 Veryslow AAC Multi-Subs]":
+                ("Feibanyama", "Black Clover", 2, 1, "4320p", "HEVC", True),
+        }
+        for title, want in cases.items():
+            r = torrent.parse_title(title)
+            self.assertEqual(want, (r["group"], r["name"], r["season"], r["ep"], r["res"], r["codec"],
+                                    r["multisub"]), title)
+
     def test_batches_and_unreadable_names_are_left_out(self):
         self.assertIsNone(torrent.parse_title("[SubsPlease] Sousou no Frieren S2 (01-10) (1080p) [Batch]"))
         self.assertIsNone(torrent.parse_title("Sousou no Frieren complete"))
@@ -98,7 +116,24 @@ class FindReleaseTests(unittest.TestCase):
         self.assertEqual((FRIEREN_10, False), (r["title"], r["arabic"]))        # Erai first anyway
         get, calls = self.fake(rss())
         self.assertIsNone(torrent.find_release(self.NAMES + ["Frieren"], 2, 10, get=get, gap=0))
-        self.assertEqual(2, len(calls))                                        # each name searched
+        self.assertEqual(4, len(calls))                    # each name, in both naming styles
+        self.assertTrue(any("S02E10" in c for c in calls))
+
+    def test_both_styles_are_searched_and_raws_left_out(self):
+        feed_dash = rss((FRIEREN_10, 500, 2))
+        feibanyama = "[Feibanyama] Sousou no Frieren S02E10 [IQIYI WebRip 2160p H265 Veryslow AAC Multi-Subs]"
+        feed_sxe = rss((feibanyama, 170, 3), (FRIEREN_10, 500, 2)).replace(
+            b"<nyaa:seeders>500", b"<nyaa:categoryId>1_2</nyaa:categoryId><nyaa:seeders>500")
+        raw = rss(("[shincaps] Sousou no Frieren 2nd Season - 10 (BS-TX 1440x1080 MPEG2).ts", 4, 9)).replace(
+            b"<nyaa:seeders>", b"<nyaa:categoryId>1_4</nyaa:categoryId><nyaa:seeders>")
+
+        def get(url, timeout=None):
+            return feed_sxe if "S02E10" in url else (raw if "raw" in url else feed_dash)
+        listed = torrent.list_releases(self.NAMES, 2, 10, get=get, gap=0)
+        self.assertEqual({FRIEREN_10, feibanyama}, {r["title"] for r in listed})   # once each
+        self.assertEqual([], torrent.search("raw", get))
+        pick = torrent.find_release(self.NAMES, 2, 10, quality="2160p", get=get, gap=0)
+        self.assertEqual(feibanyama, pick["title"])
 
     def test_codec_size_and_a_picked_release_win(self):
         self.assertEqual("HEVC", torrent.parse_title("[Judas] Show - 06 [1080p][HEVC x265 10bit]")["codec"])
@@ -579,7 +614,7 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(["[Judas] ... 2160p"], [r.release["title"] for r in d.rows])
         self.assertEqual(("Has several subtitle tracks; Arabic not checked", False),
                          rp.arabic_line(d.rows[0].release))
-        d.combo_res.setCurrentIndex(3)                                     # 720p: none
+        d.combo_res.setCurrentIndex(1 + rp.RESOLUTIONS.index("720p"))      # none
         self.assertEqual([], d.rows)
         self.assertIsNone(d.chosen)
         self.assertFalse(d.yesButton.isEnabled())

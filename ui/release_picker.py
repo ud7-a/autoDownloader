@@ -16,7 +16,7 @@ from qfluentwidgets import (BodyLabel, ComboBox, FluentIcon as FIF, IconWidget,
 
 ACCENT = "#4cc2ff"
 MUTED = "#9a9a9a"
-RESOLUTIONS = ("2160p", "1080p", "720p", "480p")
+RESOLUTIONS = ("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 CODECS = (("AVC", "AVC (H.264)"), ("HEVC", "HEVC (H.265)"))
 
 
@@ -34,7 +34,8 @@ def meta_line(r):
     """'1080p · HEVC · 821.5 MB · 1,361 seeders · Erai-raws'."""
     from core.torrent import size_bytes
     parts = [r.get("res"), r.get("codec"), human_size(size_bytes(r.get("size"))),
-             f"{r['seeders']:,} seeder{'s' if r['seeders'] != 1 else ''}", r.get("group")]
+             f"{r['seeders']:,} seeder{'s' if r['seeders'] != 1 else ''}", r.get("group"),
+             "listed under other languages" if r.get("cat") == "1_3" else ""]
     return " · ".join(p for p in parts if p)
 
 
