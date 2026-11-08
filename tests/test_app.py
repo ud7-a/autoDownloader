@@ -945,12 +945,8 @@ class DeferredTabsTests(unittest.TestCase):
         no_watchlist.start()
         self.addCleanup(no_watchlist.stop)
         w = AppWindow()
-
-        def dispose():
-            w._tabs_built = True          # the 1.5 s fallback must not build them later
-            w.hide()
-            w.deleteLater()
-        self.addCleanup(dispose)
+        from tests import dispose_window
+        self.addCleanup(dispose_window, w)
         return w
 
     def test_only_the_downloader_is_built_up_front(self):
@@ -978,6 +974,17 @@ class DeferredTabsTests(unittest.TestCase):
         self.assertIs(before, w.search_interface)
         w.downloader_interface.goto_profiles_signal.emit()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
+
+    def test_a_put_away_window_leaves_no_timer_running(self):
+        # A built window schedules the 20 s Anime news check; a test's window that
+        # kept it fired the check inside a later test (tests/__init__.dispose_window).
+        from PyQt6.QtCore import QTimer
+        from tests import dispose_window
+        w = self._window()
+        w.open_tab("news_interface")
+        self.assertTrue(any(t.isActive() for t in w.findChildren(QTimer)))
+        dispose_window(w)
+        self.assertEqual([], [t for t in w.findChildren(QTimer) if t.isActive()])
 
     def test_first_paint_builds_the_rest(self):
         w = self._window()

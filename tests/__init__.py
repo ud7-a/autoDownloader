@@ -23,3 +23,18 @@ os.environ["AED_SHORTCUT_DIR"] = _SHORTCUT_DIR
 _MPV_STATE_DIR = os.path.join(_ISOLATED_DIR, "mpv-state")
 os.makedirs(_MPV_STATE_DIR, exist_ok=True)
 os.environ["AED_MPV_STATE_DIR"] = _MPV_STATE_DIR
+
+
+def dispose_window(w):
+    """Put away an AppWindow a test made. deleteLater() alone did nothing: it
+    runs when an event loop starts, and a unittest run never starts one, so the
+    window lived on with its timers. Twenty seconds after a test built its tabs,
+    the Anime news check fired inside whichever test was running then -- reading
+    and rewriting that test's news file (a flaky order in test_news_polish) and
+    asking the real AniList. Every timer the window owns is stopped first."""
+    from PyQt6.QtCore import QTimer
+    w._tabs_built = True              # the 1.5 s fallback must not build them later
+    for timer in w.findChildren(QTimer):
+        timer.stop()
+    w.hide()
+    w.deleteLater()

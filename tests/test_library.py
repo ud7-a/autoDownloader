@@ -1510,12 +1510,8 @@ class LibraryShortcutTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         w = AppWindow(**kw)
-
-        def dispose():
-            w._tabs_built = True
-            w.hide()
-            w.deleteLater()
-        self.addCleanup(dispose)
+        from tests import dispose_window
+        self.addCleanup(dispose_window, w)
         return w
 
     def test_started_by_the_shortcut_the_library_comes_first(self):
