@@ -34,8 +34,8 @@ See [the release guide](docs/RELEASING.md).
 - **Download From** in the Downloader: the profile's website as before, or
   **Torrent from Nyaa**. The profile still names the anime and its folder.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
-  play with official Arabic subtitles; mpv.net now prefers Arabic tracks
-  (apply the presets on the Video Player tab).
+  play with official Arabic subtitles: mpv.net now switches to a file's Arabic
+  track on its own, even when the release marks English as the default.
 - Other releases get an Arabic subtitle file beside the episode: from
   [SubDL](https://subdl.com), lined up with the release's timing, or else
   translated from its English subtitles by [DeepL](https://www.deepl.com).

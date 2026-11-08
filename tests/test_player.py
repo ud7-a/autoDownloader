@@ -472,6 +472,67 @@ class KeyLayoutTests(unittest.TestCase):
         self.assertEqual("own", press("ق"))               # input.conf still wins
 
 
+class ArabicSubtitleTests(unittest.TestCase):
+    """scripts/aed-subs.lua: a torrent episode whose default subtitle is English
+    (Erai-raws marks CR_English) plays with its Arabic track. Run against mpv.net's
+    own libmpv when it is installed."""
+
+    def selected_sub(self, scripts):
+        import ctypes
+        import time
+        from tests.test_torrent import make_mkv
+        from utils import intro_detect
+        dll = intro_detect.find_libmpv()
+        if not dll:
+            self.skipTest("mpv.net is not installed")
+        lib = intro_detect._load(dll)
+        lib.mpv_get_property_string.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        lib.mpv_get_property_string.restype = ctypes.c_void_p
+        lib.mpv_free.argtypes = [ctypes.c_void_p]
+        tmp = tempfile.mkdtemp(prefix="aed_subs_mpv_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        video = os.path.join(tmp, "Show Ep6.mkv")
+        make_mkv(video, arabic=True)                 # English track first, Arabic after
+        h = lib.mpv_create()
+        self.addCleanup(lib.mpv_terminate_destroy, h)
+        for k, v in {"config": "no", "load-scripts": "no", "scripts": scripts, "idle": "yes",
+                     # The test file's silent audio keeps it open: with no stream
+                     # mpv can play, it drops the file before a script sees it.
+                     "terminal": "no", "vo": "null", "ao": "null", "vid": "no", "pause": "yes"}.items():
+            lib.mpv_set_option_string(h, k.encode(), v.encode("utf-8"))
+        self.assertEqual(0, lib.mpv_initialize(h))
+        arr = (ctypes.c_char_p * 3)(b"loadfile", video.encode("utf-8"), None)
+        lib.mpv_command(h, arr)
+
+        def lang():
+            p = lib.mpv_get_property_string(h, b"current-tracks/sub/lang")
+            value = ctypes.string_at(p).decode("utf-8") if p else None
+            if p:
+                lib.mpv_free(p)
+            return value
+        deadline, seen = time.monotonic() + 10, None
+        while time.monotonic() < deadline:
+            lib.mpv_wait_event(h, 0.05)
+            seen = lang()
+            if seen == "ara" or (seen and not scripts and time.monotonic() > deadline - 8):
+                break
+        return seen
+
+    def test_the_arabic_track_is_chosen_over_the_default(self):
+        from utils import mpvnet
+        script = os.path.join(mpvnet.bundle_dir(), "scripts", mpvnet.SUBS_SCRIPT)
+        self.assertEqual("ara", self.selected_sub(script))
+        self.assertEqual("eng", self.selected_sub(""))          # without it: mpv's default
+
+    def test_installed_with_the_apps_scripts_and_bundled(self):
+        from utils import mpvnet
+        self.assertIn(mpvnet.SUBS_SCRIPT, mpvnet.APP_SCRIPTS)
+        self.assertTrue(os.path.isfile(os.path.join(mpvnet.bundle_dir(), "scripts", mpvnet.SUBS_SCRIPT)))
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "tools", "build_release.py"), encoding="utf-8") as f:
+            self.assertIn('"aed-subs.lua"', f.read())
+
+
 class ShaderToggleBindingTests(unittest.TestCase):
     """Ctrl+1 must reach the Lua binding. Newer mpv renames shader-toggle.lua's
     client to "shader_toggle", so a "shader-toggle/toggle" binding silently died."""

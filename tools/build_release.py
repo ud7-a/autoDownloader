@@ -115,6 +115,8 @@ REQUIRED_IN_BUNDLE = [
     os.path.join("_internal", "assets", "mpvnet", "scripts", "aed-skip.lua"),
     # ... and the one that makes the shortcuts work on non-Latin keyboard layouts.
     os.path.join("_internal", "assets", "mpvnet", "scripts", "key-layouts.lua"),
+    # ... and the one that turns on a torrent episode's Arabic subtitle track.
+    os.path.join("_internal", "assets", "mpvnet", "scripts", "aed-subs.lua"),
 ]
 
 

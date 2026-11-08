@@ -375,8 +375,10 @@ PROGRESS_LOG = "aed-progress.log"
 SKIP_SCRIPT = "aed-skip.lua"
 # Keyboard shortcuts on Arabic, Russian and Hebrew layouts (mpv sees "ن", not "k").
 LAYOUT_SCRIPT = "key-layouts.lua"
+# Switches to the Arabic subtitle track when a file has one (torrent episodes).
+SUBS_SCRIPT = "aed-subs.lua"
 # The app's own scripts: kept installed even when the user never applies shaders.
-APP_SCRIPTS = (PROGRESS_SCRIPT, SKIP_SCRIPT, LAYOUT_SCRIPT)
+APP_SCRIPTS = (PROGRESS_SCRIPT, SKIP_SCRIPT, LAYOUT_SCRIPT, SUBS_SCRIPT)
 
 
 def ensure_progress_script():

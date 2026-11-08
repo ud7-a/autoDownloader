@@ -259,7 +259,7 @@ class WatchLaterTests(unittest.TestCase):
         with mock.patch.object(mpvnet, "find_mpvnet", return_value=(r"C:\x\mpvnet.exe", None)), \
                 mock.patch.object(mpvnet, "config_dir", return_value=cfg):
             self.assertTrue(mpvnet.ensure_progress_script())
-        self.assertEqual(["aed-progress.lua", "aed-skip.lua", "key-layouts.lua"],
+        self.assertEqual(["aed-progress.lua", "aed-skip.lua", "aed-subs.lua", "key-layouts.lua"],
                          sorted(os.listdir(os.path.join(cfg, "scripts"))))
         self.assertFalse(os.path.exists(os.path.join(cfg, "mpv.conf")))
 

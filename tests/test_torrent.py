@@ -147,12 +147,18 @@ def make_mkv(path, arabic=False, lines=(("Hello", 1.0), ("{\\an8}Second\\Nline",
     tracks = track(1, 1, "V_MPEG4/ISO/AVC", "und") + track(2, 17, "S_TEXT/ASS", "eng", ASS_HEADER.encode())
     if arabic:
         tracks += track(3, 17, "S_TEXT/ASS", "ara", ASS_HEADER.encode())
+    # Silent PCM audio: a stream a real player can decode, so it keeps the file open.
+    import struct
+    tracks += ebml(b"\xAE", ebml(b"\xD7", 9) + ebml(b"\x83", 2) + ebml(b"\x86", "A_PCM/INT/LIT")
+                   + ebml(b"\xE1", ebml(b"\xB5", struct.pack(">d", 8000.0)) + ebml(b"\x9F", 1)
+                          + ebml(b"\x62\x64", 16)))
     groups = b"".join(
         ebml(b"\xA0", ebml(b"\xA1", block(2, int(t * 1000) - 1000, f"{i},0,Default,,0,0,0,,{text}".encode()))
              + ebml(b"\x9B", 2000))
         for i, (text, t) in enumerate(lines))
+    audio = b"".join(ebml(b"\xA3", block(9, ms, b"\0" * 1600)) for ms in range(0, 10000, 100))
     cluster = ebml(b"\x1F\x43\xB6\x75", ebml(b"\xE7", 1000) + ebml(b"\xA3", block(1, 0, b"\0" * 5000))
-                   + groups)
+                   + audio + groups)
     segment = (ebml(b"\x15\x49\xA9\x66", ebml(b"\x2A\xD7\xB1", 1_000_000))
                + ebml(b"\x16\x54\xAE\x6B", tracks) + cluster)
     with open(path, "wb") as f:
