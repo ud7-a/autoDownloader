@@ -99,7 +99,11 @@ class WatchLaterTests(unittest.TestCase):
         self.assertEqual(["Success", "Failed"], [h["status"] for h in e["history"]])
 
     def test_progress_log_ticks_episodes_and_completes(self):
+        from unittest import mock
         wl = self.wl
+        p = mock.patch.object(wl, "season_ended", return_value=True)   # the anime is over
+        p.start()
+        self.addCleanup(p.stop)
         profile = self._linked(max_ep=2)
         wl.apply_progress([self._log(profile, 1, 40.0)])
         e = wl.find(self.URL)
@@ -209,7 +213,11 @@ class WatchLaterTests(unittest.TestCase):
         self.assertEqual(10, wl.next_episode(wl.find(self.URL), self.downloads)[1])
 
     def test_manual_status_is_not_undone_by_a_recompute(self):
+        from unittest import mock
         wl = self.wl
+        p = mock.patch.object(wl, "season_ended", return_value=True)   # the anime is over
+        p.start()
+        self.addCleanup(p.stop)
         profile = self._linked(max_ep=1)
         wl.apply_progress([self._log(profile, 1, 100.0)])
         self.assertEqual(wl.COMPLETED, wl.find(self.URL)["status"])

@@ -1285,6 +1285,9 @@ class WatchLaterWidget(QWidget):
         with config_lock:
             wl.resolve_profiles(sites_data)
         wl.fill_earlier_watched()      # one-time catch-up for older tracking
+        # Anime moved to Completed while still airing go back, with what Anime
+        # news knows now; finished ones move on (wl.reconcile_statuses).
+        wl.reconcile_statuses()
         self._poll_progress(refresh=False)
         self.refresh()
         self._log_timer.start(LOG_POLL_MS)

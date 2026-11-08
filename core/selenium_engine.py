@@ -2281,8 +2281,12 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                     from utils.watch_later import record_sources
                     done = [ep for ep in episodes_list if ep not in failed_eps
                             and not (ep_cancel_events.get(ep) and ep_cancel_events[ep].is_set())]
+                    # The site's "last episode" mark (the "(Final)" file): the
+                    # Library knows the season is over (wl.is_finished).
+                    finals = [ep for ep in done if ep in locals().get("final_eps", set())]
                     record_sources(site_key, done, locals().get("url_template", ""),
-                                   os.path.join(download_dir, safe_folder_name(site_key)))
+                                   os.path.join(download_dir, safe_folder_name(site_key)),
+                                   final=max(finals) if finals else None)
                 except Exception:
                     traceback.print_exc()
                 # New episodes: find their openings/endings in the background.

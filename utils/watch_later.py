@@ -244,9 +244,10 @@ def update(url, **fields):
 
 
 def set_status(url, status):
+    """The user's own choice: reconcile_statuses() never moves it back."""
     if status not in STATUSES:
         raise ValueError(status)
-    return update(url, status=status)
+    return update(url, status=status, status_by_user=True)
 
 
 # -------------------------------------------------------------------- parts
@@ -283,6 +284,8 @@ def merge_parts(old_parts, detected):
             "finished": list(old.get("finished", [])),
             "cleaned": list(old.get("cleaned", [])),
         })
+        if old.get("final_ep"):
+            parts[-1]["final_ep"] = old["final_ep"]     # the site's "last episode" mark
     # A part the site no longer lists but that has a profile or watch state is kept.
     seen = {_part_key(p["template"]) for p in parts}
     # (The folder-only part counts as taken only when a season actually took it.)
@@ -352,6 +355,8 @@ def _fold(data, e, other, matched):
             both = set(mine.get(key, [])) | set(theirs.get(key, []))
             if both:
                 mine[key] = sorted(both)
+        if theirs.get("final_ep") and not mine.get("final_ep"):
+            mine["final_ep"] = theirs["final_ep"]
     taken = {id(theirs) for _mine, theirs in matched}
     for p in other.get("parts", []):
         if id(p) not in taken and _has_state(p):
@@ -527,9 +532,10 @@ def part_sources(part, download_dir):
     return out
 
 
-def record_sources(profile, episodes, template, folder):
+def record_sources(profile, episodes, template, folder, final=None):
     """Downloads finished: note each episode's site on its Library entry (when the
-    anime is there) and in its folder. Called from the download engine."""
+    anime is there) and in its folder. Called from the download engine. `final`:
+    the episode the site called the last one (its page says so), if downloaded."""
     episodes = sorted({int(e) for e in episodes or []})
     if not episodes or not template:
         return
@@ -537,12 +543,17 @@ def record_sources(profile, episodes, template, folder):
     write_folder_source(folder, template, episodes, when)
     with _lock:
         data = _load()
-        _e, part = _locate_profile(data, profile)
+        e, part = _locate_profile(data, profile)
         if part is None:
             return
         sources = part.setdefault("sources", {})
         for ep in episodes:
             sources[str(ep)] = episode_source(template, ep, when)
+        # An airing anime's episode count grows: a downloaded episode exists.
+        _grow_known(part, episodes)
+        if final:
+            part["final_ep"] = int(final)
+            _grow_known(part, [int(final)])
         _save(data)
 
 
@@ -556,13 +567,84 @@ def _total_eps(part):
     return list(range(first, last + 1)) if last >= first else []
 
 
-def is_finished(entry):
-    """Every known episode of every part is watched (and at least one is known)."""
-    parts = entry.get("parts") or []
-    known = [(p, _total_eps(p)) for p in parts]
+def _grow_known(part, episodes):
+    """An episode that was downloaded or played exists: the season's known episode
+    count follows. max_ep is only re-read from the site on "Refresh episodes", so
+    an airing anime stayed at the count it had when added ("5 / 1 watched")."""
+    top = max((int(e) for e in episodes), default=0)
+    if top > int(part.get("max_ep") or 0):
+        part["max_ep"] = top
+
+
+def season_ended(entry, shows=None):
+    """Has the anime stopped airing? True, False, or None when nothing says.
+
+    From Anime news (utils/anime_news.py), which knows the state of the anime's
+    NEWEST season on AniList. Which season this entry is comes from season
+    numbers, not from the AniList match: news matches a title to the anime's
+    first season ("Black Clover 2nd Season" -> "Black Clover") and follows the
+    sequels from there. So:
+      * the newest season is this one (same AniList entry, or the same season
+        number, "2nd Season" = "Season 2" = "II"): its state decides -- airing or
+        coming means it hasn't ended;
+      * the newest season is a later one: this one ended -- unless the entry also
+        holds the newer seasons and the newest is still airing or coming;
+      * anything else (on hiatus, cancelled, numbers that don't tell): None.
+    `shows`: anime_news's records (read from its file when not given)."""
+    if shows is None:
+        try:
+            from utils import anime_news
+            shows = anime_news.load()["shows"]
+        except Exception:
+            return None
+    rec = shows.get(entry.get("url")) if isinstance(shows, dict) else None
+    state = (rec or {}).get("state") or {}
+    kind = state.get("kind")
+    if not rec or not rec.get("anilist_id") or kind not in ("airing", "coming", "finished", "waiting"):
+        return None
+    airing = kind in ("airing", "coming")
+    if state.get("anilist_id") == rec.get("anilist_id"):
+        return not airing
+    from core.schedule import season_number
+    mine = season_number(entry.get("title") or "") or 1
+    newest = season_number(state.get("season_title") or "") or 1
+    if mine < newest:
+        return not (airing and len(entry.get("parts") or []) > 1)
+    if mine == newest > 1:
+        return not airing
+    return None
+
+
+def all_watched(entry):
+    """Every episode known to exist is watched (and at least one is known): the
+    site's count, and up to the episode it marked as the last one."""
+    known = [(p, set(_total_eps(p)) | set(range(int(p.get("first_ep") or 1),
+                                                   int(p.get("final_ep") or 0) + 1)))
+             for p in entry.get("parts") or []]
     if not any(eps for _p, eps in known):
         return False
-    return all(set(eps) <= set(p.get("watched", [])) for p, eps in known)
+    return all(eps <= set(p.get("watched", [])) for p, eps in known)
+
+
+_ASK = object()
+
+
+def is_finished(entry, ended=_ASK):
+    """Every episode is watched AND the anime is over.
+
+    "Every known episode watched" alone moved airing anime to Completed: the
+    known episodes of an airing season are only the ones out so far. So it also
+    takes knowing the season ended -- Anime news says so (season_ended), or the
+    site marked its last episode (part["final_ep"], from the "(Final)" download).
+    Anime news saying it is still airing wins over everything."""
+    parts = entry.get("parts") or []
+    if not all_watched(entry):
+        return False
+    if ended is _ASK:
+        ended = season_ended(entry)
+    if ended is not None:
+        return ended
+    return bool(parts and parts[-1].get("final_ep"))
 
 
 def _on_activity(entry):
@@ -574,8 +656,49 @@ def _on_activity(entry):
 def _on_watched(entry):
     if is_finished(entry):
         entry["status"] = COMPLETED
+        entry.pop("status_by_user", None)
     else:
         _on_activity(entry)
+
+
+def reconcile_statuses(shows=None):
+    """Statuses the app set, put right with what is known now (the Library calls
+    this when it opens): an anime in Completed that is still airing, or has
+    episodes not watched yet (moved there while its count was stale), goes back
+    to Watching; one whose every episode is watched moves to Completed once it is
+    known to be over. A status the user chose is left alone. Returns the urls
+    that moved."""
+    if shows is None:
+        try:
+            from utils import anime_news
+            shows = anime_news.load()["shows"]
+        except Exception:
+            shows = {}
+    moved, grown = [], False
+    with _lock:
+        data = _load()
+        for e in data["entries"]:
+            # Counts saved before they grew with each episode ("5 / 1 watched").
+            for part in e.get("parts") or []:
+                before = int(part.get("max_ep") or 0)
+                if before:
+                    _grow_known(part, part.get("watched", []))
+                    grown |= int(part.get("max_ep") or 0) != before
+            if e.get("status_by_user") or e.get("status") == LATER:
+                continue
+            ended = season_ended(e, shows)
+            finished = is_finished(e, ended)
+            # Completed with nothing known either way and every episode watched:
+            # left as it is (it may well be over).
+            if e.get("status") == COMPLETED and not finished and (ended is False or not all_watched(e)):
+                e["status"] = WATCHING
+                moved.append(e["url"])
+            elif e.get("status") == WATCHING and finished:
+                e["status"] = COMPLETED
+                moved.append(e["url"])
+        if moved or grown:
+            _save(data)
+    return moved
 
 
 def _locate_template(data, template):
@@ -775,6 +898,7 @@ def _mark_watched(part, episodes):
         progress.pop(str(ep), None)
     if new:
         part["watched"] = sorted(watched | new)
+        _grow_known(part, new)
     return bool(new)
 
 
@@ -1056,10 +1180,14 @@ def cleanup_candidates(entry, download_dir, keep, finished_only=True):
 
 
 def summary(entry, download_dir):
-    """(watched, total, downloaded) across all parts. total is 0 when unknown."""
+    """(watched, total, downloaded) across all parts. total is 0 when unknown.
+    The total counts every episode known to exist -- the site's count, plus any
+    watched or downloaded since -- so it is never below the watched count."""
     watched = total = downloaded = 0
     for part in entry.get("parts") or []:
-        watched += len(part.get("watched", []))
-        total += len(_total_eps(part))
-        downloaded += len(episode_files(part_folder(part, download_dir)))
+        files = episode_files(part_folder(part, download_dir))
+        seen = set(part.get("watched", []))
+        watched += len(seen)
+        total += len(set(_total_eps(part)) | seen | set(files)) if _total_eps(part) else 0
+        downloaded += len(files)
     return watched, total, downloaded

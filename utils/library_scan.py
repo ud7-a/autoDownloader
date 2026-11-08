@@ -388,6 +388,10 @@ def _make_entry(title, folder_name, profile_name, profile, path, watchlist, hist
     watched, progress = watch_state(files, history or {}, duration)
     part["watched"] = sorted(watched)
     part["progress"] = {str(k): v for k, v in progress.items()}
+    # The site's "last episode" mark, kept in the file name: the season is over.
+    finals = [ep for ep, p in files.items() if "(final)" in os.path.basename(p).lower()]
+    if finals:
+        part["final_ep"] = max(finals)
     url = (watch or {}).get("url") or LOCAL_SCHEME + folder_name
     from ui.search_tab import extract_domain
     entry = {
