@@ -60,7 +60,14 @@ app_settings = {
     # (Nyaa, core/torrent.py). Torrent episodes without an Arabic track get an
     # Arabic subtitle file from SubDL, or translated by DeepL (utils/arabic_subs.py).
     "download_source": "site",
-    "torrent_quality": "1080p",
+    # "choose" (pick the release from a list on Start) or a resolution ("1080p").
+    "torrent_quality": "choose",
+    # The release picked last ({"res", "group", "codec"}): what Watchlist downloads
+    # and the next episodes look for while torrent_quality is "choose".
+    "torrent_pick": None,
+    # Watchlist and Discord downloads: "torrent" (Nyaa first, the site for any
+    # episode it doesn't have) or "site".
+    "watchlist_source": "torrent",
     "subdl_api_key": "",
     "deepl_api_key": "",
     # Followed anime for the new-episode watcher. Each entry:

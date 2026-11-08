@@ -33,6 +33,15 @@ See [the release guide](docs/RELEASING.md).
 <!-- app: The Downloader can now take episodes from Nyaa torrents, with Arabic subtitles: Crunchyroll's own when the release has them. -->
 - **Download From** in the Downloader: the profile's website as before, or
   **Torrent from Nyaa**. The profile still names the anime and its folder.
+- **Choose the release**, like in Harbor: on Start, Nyaa's releases of the
+  first episode are listed with their resolution, codec, size, seeders, group
+  and whether they carry Arabic subtitles, with resolution and codec filters.
+  The next episodes follow the same group, resolution and codec. Or set a fixed
+  quality (2160p, 1080p, 720p, 480p) under **Torrent Quality**.
+- **Watchlist and Discord downloads try the torrent first**, with the quality
+  you set or the release you picked last, and take any episode Nyaa doesn't
+  have from the website in the same run. Switch back to the website only under
+  **Watchlist and Discord Downloads From**.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
   play with official Arabic subtitles: mpv.net now switches to a file's Arabic
   track on its own, even when the release marks English as the default.

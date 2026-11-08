@@ -743,6 +743,7 @@ class DownloaderWidget(QWidget):
                 from core.torrent_engine import run_torrent_task
                 threading.Thread(target=run_torrent_task,
                                  args=(site, episodes, target_dir, webhook, selected_sound, volume),
+                                 kwargs={"site_fallback": session.get("site_fallback")},
                                  daemon=True).start()
                 return
             threading.Thread(
@@ -1262,7 +1263,7 @@ class DownloaderWidget(QWidget):
                            f"The profile '{site_key}' has no automation steps. Configure it first.")
                 return
 
-        self._begin_download({
+        params = {
             "site": site_key,
             "episodes_list": episodes_list,
             "target_dir": target_dir,
@@ -1275,7 +1276,16 @@ class DownloaderWidget(QWidget):
             # Not started by hand here (Watchlist, Discord): an episode only out in
             # HD asks before taking it (core/hd_choice.py).
             "ask_hd": True,
-        })
+        }
+        with config_lock:
+            torrent_first = app_settings.get("watchlist_source", "torrent") == "torrent"
+        if torrent_first:
+            # Nyaa first (the saved quality / the release picked last); whatever it
+            # doesn't have comes from the site in the same run, as before.
+            params["source"] = "torrent"
+            params["site_fallback"] = {k: params[k] for k in
+                                       ("headless", "concurrency", "step_paths_override", "ask_hd")}
+        self._begin_download(params)
 
     def start_task(self):
         # Guard re-entry: a connection check already in flight (rapid clicks, or a
@@ -1433,8 +1443,27 @@ class DownloaderWidget(QWidget):
                   "selected_sound": app_settings.get("selected_sound", ""),
                   "volume": app_settings.get("volume", 100),
                   "concurrency": app_settings.get("concurrency", 3), "source": "torrent"}
+        if self.torrent_quality() == "choose":
+            release = self._pick_release(site, episodes_list[0])
+            if release is None:
+                return                                  # cancelled
+            from core.torrent import preference
+            params["prefer"] = preference(release)
+            with config_lock:
+                app_settings["torrent_pick"] = params["prefer"]      # Watchlist follows it
+            save_config()
         if self._confirm_disk_space(params):
             self._begin_download(params)
+
+    def _pick_release(self, site, ep):
+        """The release chosen in the picker for the first episode, or None."""
+        from core.torrent import show_names
+        from ui.release_picker import ReleasePickerDialog
+        names, season = show_names(site)
+        with config_lock:
+            last = (app_settings.get("torrent_pick") or {}).get("res") or "1080p"
+        dialog = ReleasePickerDialog(site, names, season, ep, self.window(), preferred_res=last)
+        return dialog.chosen if dialog.exec() else None
 
     def _on_connection_checked(self, ok, err, params):
         self._checking = False
@@ -1478,7 +1507,9 @@ class DownloaderWidget(QWidget):
         self.combo_hd.blockSignals(False)
 
     SOURCES = ("site", "torrent")
-    QUALITIES = ("1080p", "720p")
+    QUALITIES = ("choose", "2160p", "1080p", "720p", "480p")
+    QUALITY_LABELS = ("Choose from the list (like Harbor)", "2160p (4K)", "1080p (FHD)",
+                      "720p (HD)", "480p")
 
     def _build_source_options(self, layout):
         """Where episodes come from: the profile's site, or a torrent from Nyaa
@@ -1497,14 +1528,25 @@ class DownloaderWidget(QWidget):
         self.combo_source.currentIndexChanged.connect(self._on_source_changed)
         layout.addWidget(self.combo_source)
 
+        layout.addWidget(QLabel("Watchlist and Discord Downloads From:",
+                                styleSheet="font-weight: bold; margin-top: 5px;"))
+        self.combo_watch_source = ComboBox()
+        self.combo_watch_source.addItems(["Torrent first, the website when Nyaa doesn't have it",
+                                          "The website only"])
+        with config_lock:
+            watch = app_settings.get("watchlist_source", "torrent")
+        self.combo_watch_source.setCurrentIndex(1 if watch == "site" else 0)
+        self.combo_watch_source.currentIndexChanged.connect(self._on_source_changed)
+        layout.addWidget(self.combo_watch_source)
+
         self.torrent_box = QWidget()
         box = QVBoxLayout(self.torrent_box)
         box.setContentsMargins(0, 4, 0, 0)
         box.setSpacing(8)
+        box.addWidget(QLabel("Torrent Quality:", styleSheet="font-weight: bold;"))
         row = QHBoxLayout()
-        row.addWidget(QLabel("Quality:"))
         self.combo_torrent_quality = ComboBox()
-        self.combo_torrent_quality.addItems(list(self.QUALITIES))
+        self.combo_torrent_quality.addItems(list(self.QUALITY_LABELS))
         self.combo_torrent_quality.setCurrentIndex(
             self.QUALITIES.index(quality) if quality in self.QUALITIES else 0)
         self.combo_torrent_quality.currentIndexChanged.connect(self._save_torrent_settings)
@@ -1521,28 +1563,40 @@ class DownloaderWidget(QWidget):
         self.txt_deepl_key.setText(deepl)
         self.txt_deepl_key.editingFinished.connect(self._save_torrent_settings)
         box.addWidget(self.txt_deepl_key)
-        hint = QLabel("Picks an Erai-raws release with Crunchyroll's Arabic track when there is one. "
-                      "Otherwise the Arabic subtitle comes from SubDL, lined up with the release, or "
-                      "is translated from its English one. Torrents share pieces with other people "
-                      "while they download; sharing stops when the episode is complete.")
+        hint = QLabel("Choosing from the list shows Nyaa's releases when you press Start; Watchlist "
+                      "downloads then look for the release you picked last. Releases with "
+                      "Crunchyroll's Arabic track come first. Others get an Arabic subtitle from "
+                      "SubDL, lined up with the release, or translated from its English one. "
+                      "Torrents share pieces with other people while they download; sharing stops "
+                      "when the episode is complete.")
         hint.setWordWrap(True)
         hint.setStyleSheet(hint_style)
         box.addWidget(hint)
         layout.addWidget(self.torrent_box)
-        self.torrent_box.setVisible(self.download_source() == "torrent")
+        self._show_torrent_box()
 
     def download_source(self):
         return self.SOURCES[max(0, self.combo_source.currentIndex())]
 
+    def watchlist_source(self):
+        return "site" if self.combo_watch_source.currentIndex() == 1 else "torrent"
+
+    def _show_torrent_box(self):
+        self.torrent_box.setVisible("torrent" in (self.download_source(), self.watchlist_source()))
+
     def _on_source_changed(self, _index):
-        self.torrent_box.setVisible(self.download_source() == "torrent")
+        self._show_torrent_box()
         with config_lock:
             app_settings["download_source"] = self.download_source()
+            app_settings["watchlist_source"] = self.watchlist_source()
         save_config()
+
+    def torrent_quality(self):
+        return self.QUALITIES[max(0, self.combo_torrent_quality.currentIndex())]
 
     def _save_torrent_settings(self, *_args):
         with config_lock:
-            app_settings["torrent_quality"] = self.QUALITIES[max(0, self.combo_torrent_quality.currentIndex())]
+            app_settings["torrent_quality"] = self.torrent_quality()
             app_settings["subdl_api_key"] = self.txt_subdl_key.text().strip()
             app_settings["deepl_api_key"] = self.txt_deepl_key.text().strip()
         save_config()
@@ -1608,6 +1662,7 @@ class DownloaderWidget(QWidget):
                 "volume": p["volume"],
                 "concurrency": p["concurrency"],
                 "source": p.get("source", "site"),
+                "site_fallback": p.get("site_fallback"),
             }
             save_config()
 
@@ -1619,6 +1674,7 @@ class DownloaderWidget(QWidget):
                 target=run_torrent_task,
                 args=(p["site"], p["episodes_list"], p["target_dir"], p["webhook"],
                       p["selected_sound"], p["volume"]),
+                kwargs={"prefer": p.get("prefer"), "site_fallback": p.get("site_fallback")},
                 daemon=True).start()
             return
         threading.Thread(

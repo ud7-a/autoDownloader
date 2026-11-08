@@ -100,6 +100,29 @@ class FindReleaseTests(unittest.TestCase):
         self.assertIsNone(torrent.find_release(self.NAMES + ["Frieren"], 2, 10, get=get, gap=0))
         self.assertEqual(2, len(calls))                                        # each name searched
 
+    def test_codec_size_and_a_picked_release_win(self):
+        self.assertEqual("HEVC", torrent.parse_title("[Judas] Show - 06 [1080p][HEVC x265 10bit]")["codec"])
+        self.assertEqual("AVC", torrent.parse_title(FRIEREN_10)["codec"])
+        self.assertEqual(int(821.51 * 1024 ** 2), torrent.size_bytes("821.51 MiB"))
+        self.assertEqual(0, torrent.size_bytes("?"))
+        hevc = "[Erai-raws] Sousou no Frieren 2nd Season - 10 [1080p CR WEBRip HEVC AAC][MultiSub]"
+        get, _ = self.fake(rss((FRIEREN_10, 900, 1), (hevc, 100, 2), (SP_10, 2000, 3),
+                               ("[SubsPlease] Sousou no Frieren S2 - 10 (720p)", 50, 4)))
+        pick = {"res": "1080p", "group": "Erai-raws", "codec": "HEVC"}
+        self.assertEqual(hevc, torrent.find_release(self.NAMES, 2, 10, get=get, gap=0, prefer=pick)["title"])
+        pick = {"res": "720p", "group": "SubsPlease", "codec": ""}
+        self.assertIn("(720p)", torrent.find_release(self.NAMES, 2, 10, get=get, gap=0, prefer=pick)["title"])
+        self.assertEqual(pick, torrent.preference({"res": "720p", "group": "SubsPlease", "codec": ""}))
+
+    def test_the_list_to_choose_from(self):
+        page = b'<div id="torrent-description">**Arabic** (CR), ASS</div>'
+        get, _ = self.fake(rss((SP_10, 2000, 1), (FRIEREN_10, 900, 2),
+                               ("[Erai-raws] Sousou no Frieren 2nd Season - 10 [720p][ARA]", 5, 3)),
+                           {"https://nyaa.si/view/2": page})
+        listed = torrent.list_releases(self.NAMES, 2, 10, get=get, gap=0)
+        self.assertEqual([(SP_10, False), (FRIEREN_10, True)], [(r["title"], r["arabic"]) for r in listed[:2]])
+        self.assertTrue(listed[2]["arabic"])                                   # named in the title
+
     def test_unreachable_or_unreadable_raises(self):
         with self.assertRaises(torrent.TorrentError):
             torrent.search("x", lambda url, timeout=None: b"<html>not rss")
@@ -365,7 +388,7 @@ class EngineTests(unittest.TestCase):
         self.addCleanup(signals.run_report.disconnect, reports.append)
         with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
                 mock.patch.object(te.torrent, "find_release",
-                                  side_effect=lambda n, s, ep, q, g: release if ep != 3 else None), \
+                                  side_effect=lambda n, s, ep, q, g, prefer=None: release if ep != 3 else None), \
                 mock.patch.object(te, "download_torrent", side_effect=fake_download), \
                 mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
                 mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
@@ -384,6 +407,43 @@ class EngineTests(unittest.TestCase):
         self.assertIn("torrent", history[0][3])
         noted.assert_called_once_with("Show", [1, 2])
         self.assertFalse(se.cancel_event.is_set())
+
+    def test_what_nobody_picks_follows_the_setting_or_the_last_pick(self):
+        from core import torrent_engine as te
+        self.assertEqual((None, "720p"), te.saved_preference({"torrent_quality": "720p"}))
+        pick = {"res": "2160p", "group": "Erai-raws", "codec": "HEVC"}
+        self.assertEqual((pick, "2160p"), te.saved_preference({"torrent_quality": "choose", "torrent_pick": pick}))
+        self.assertEqual((None, "1080p"), te.saved_preference({"torrent_quality": "choose"}))
+
+    def test_episodes_nyaa_doesnt_have_come_from_the_site(self):
+        from core import torrent_engine as te
+        release = {"title": FRIEREN_10, "torrent": "t", "hash": "cd" * 20, "group": "Erai-raws", "arabic": True}
+
+        def fake_download(ep, torrent_file, temp_dir, task_id):
+            with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
+                f.write(b"\0")
+            return True
+        history, prefs = [], []
+        fallback = {"headless": True, "concurrency": 2, "step_paths_override": {"a": []}, "ask_hd": True}
+        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
+                mock.patch.object(te.torrent, "find_release",
+                                  side_effect=lambda n, s, ep, q, g, prefer=None:
+                                  prefs.append((q, prefer)) or (release if ep == 1 else None)), \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
+                mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
+                mock.patch("utils.watch_later.note_downloaded"), \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te.se, "run_selenium_task") as site, \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            te.run_torrent_task("Show", [1, 2, 3], self.tmp, "hook", "", 100, get=lambda u, timeout=None: b"x",
+                                prefer={"res": "720p", "group": "SubsPlease", "codec": "AVC"},
+                                site_fallback=fallback)
+        site.assert_called_once_with("Show", [2, 3], self.tmp, True, "hook", "", 100, 2, {"a": []}, True)
+        self.assertEqual([("Show", "1", "Success")], [h[:3] for h in history])    # the torrent's part
+        self.assertEqual("720p", prefs[0][0])                                     # the pick's resolution
+        self.assertEqual("SubsPlease", prefs[0][1]["group"])
 
     def test_subtitle_summary(self):
         from core import torrent_engine as te
@@ -414,7 +474,7 @@ class DownloaderTabTests(unittest.TestCase):
             self.assertEqual("key:fx", app_settings["deepl_api_key"])
             started = threading.Event()
             with mock.patch("core.torrent_engine.run_torrent_task",
-                            side_effect=lambda *a: started.set()) as run:
+                            side_effect=lambda *a, **k: started.set()) as run:
                 tab._begin_download({"site": "Show", "episodes_list": [1], "target_dir": self.tmp_dir(),
                                      "headless": True, "webhook": "", "selected_sound": "", "volume": 100,
                                      "concurrency": 1, "source": "torrent"})
@@ -422,13 +482,119 @@ class DownloaderTabTests(unittest.TestCase):
             self.assertEqual("Show", run.call_args[0][0])
             self.assertEqual("torrent", app_settings["unfinished_session"]["source"])
             tab.combo_source.setCurrentIndex(0)
-            self.assertTrue(tab.torrent_box.isHidden())
+            self.assertFalse(tab.torrent_box.isHidden())          # Watchlist still uses torrents
+            tab.combo_watch_source.setCurrentIndex(1)
+            self.assertTrue(tab.torrent_box.isHidden())           # nothing does now
+            tab.combo_watch_source.setCurrentIndex(0)
             app_settings.pop("unfinished_session", None)
+
+    def test_watchlist_downloads_try_the_torrent_first(self):
+        from ui import downloader_tab as dt
+        from utils.config import app_settings
+        with mock.patch.object(dt, "save_config"):
+            tab = dt.DownloaderWidget()
+            tab._save_timer.stop()
+            self.addCleanup(tab.deleteLater)
+            begun = []
+            tab._begin_download = begun.append
+            tab.txt_dir.setText(self.tmp_dir())
+            tab.combo_watch_source.setCurrentIndex(0)
+            tab.start_watch_download("Show1", "https://witanime.site/watch/show/{x}", "witanime.site", "1")
+            p = begun[-1]
+            self.assertEqual("torrent", p["source"])
+            self.assertEqual({"headless", "concurrency", "step_paths_override", "ask_hd"}, set(p["site_fallback"]))
+            self.assertTrue(p["site_fallback"]["ask_hd"])
+            tab.combo_watch_source.setCurrentIndex(1)                     # "The website only"
+            self.assertEqual("site", app_settings["watchlist_source"])
+            tab.start_watch_download("Show1", "https://witanime.site/watch/show/{x}", "witanime.site", "1")
+            self.assertNotIn("source", begun[-1])
+            tab.combo_watch_source.setCurrentIndex(0)
+
+    def test_choosing_from_the_list_saves_the_pick(self):
+        from ui import downloader_tab as dt
+        from utils.config import app_settings
+        pick = {"res": "2160p", "group": "Erai-raws", "codec": "HEVC", "title": "t"}
+        with mock.patch.object(dt, "save_config"):
+            tab = dt.DownloaderWidget()
+            tab._save_timer.stop()
+            self.addCleanup(tab.deleteLater)
+            tab.combo_torrent_quality.setCurrentIndex(0)                     # Choose from the list
+            begun = []
+            tab._begin_download = begun.append
+            tab._confirm_disk_space = lambda p: True
+            tab.selected_episodes = lambda: ([6, 7], "", [])
+            tab.txt_dir.setText(self.tmp_dir())
+            tab._pick_release = lambda site, ep: pick
+            tab._start_torrent("Show")
+            self.assertEqual({"res": "2160p", "group": "Erai-raws", "codec": "HEVC"}, begun[-1]["prefer"])
+            self.assertEqual(begun[-1]["prefer"], app_settings["torrent_pick"])
+            tab._pick_release = lambda site, ep: None                         # cancelled
+            tab._start_torrent("Show")
+            self.assertEqual(1, len(begun))
+            app_settings["torrent_pick"] = None
 
     def tmp_dir(self):
         d = tempfile.mkdtemp(prefix="aed_tab_")
         self.addCleanup(shutil.rmtree, d, True)
         return d
+
+
+class PickerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        cls._app = QApplication.instance() or QApplication([])
+
+    RELEASES = [
+        dict(torrent.parse_title(SP_10), title=SP_10, seeders=2000, size="1.4 GiB", arabic=False),
+        dict(torrent.parse_title(FRIEREN_10), title=FRIEREN_10, seeders=900, size="821.5 MiB", arabic=True),
+        dict(torrent.parse_title("[Judas] Sousou no Frieren S2 - 10 [2160p][HEVC x265][Multi-Subs]"),
+             title="[Judas] ... 2160p", seeders=50, size="2 GiB", arabic=None),
+    ]
+
+    def dialog(self):
+        from ui import release_picker as rp
+        p = mock.patch.object(rp.ReleasePickerDialog, "_search", lambda self: None)
+        p.start()
+        self.addCleanup(p.stop)
+        from PyQt6.QtWidgets import QWidget
+        window = QWidget()
+        window.resize(1000, 800)
+        self.addCleanup(window.deleteLater)
+        d = rp.ReleasePickerDialog("Show", ["Show"], 2, 10, window)
+        return rp, d
+
+    def test_rows_filters_and_the_preselected_arabic_release(self):
+        rp, d = self.dialog()
+        self.assertFalse(d.yesButton.isEnabled())                          # nothing yet
+        d._found(self.RELEASES)
+        self.assertEqual("1080p", d.combo_res.currentText())               # the last pick's resolution
+        self.assertEqual([SP_10, FRIEREN_10], [r.release["title"] for r in d.rows])
+        self.assertEqual(FRIEREN_10, d.chosen["title"])                    # Arabic in the file first
+        self.assertTrue(d.yesButton.isEnabled())
+        self.assertEqual("1080p · AVC · 821.5 MB · 900 seeders · Erai-raws", rp.meta_line(d.chosen))
+        d.combo_res.setCurrentIndex(0)
+        d.combo_codec.setCurrentIndex(2)                                   # HEVC
+        self.assertEqual(["[Judas] ... 2160p"], [r.release["title"] for r in d.rows])
+        self.assertEqual(("Has several subtitle tracks; Arabic not checked", False),
+                         rp.arabic_line(d.rows[0].release))
+        d.combo_res.setCurrentIndex(3)                                     # 720p: none
+        self.assertEqual([], d.rows)
+        self.assertIsNone(d.chosen)
+        self.assertFalse(d.yesButton.isEnabled())
+
+    def test_picking_a_row_and_the_empty_and_failed_states(self):
+        _rp, d = self.dialog()
+        d._found(self.RELEASES)
+        d._pick(d.rows[0])
+        self.assertEqual(SP_10, d.chosen["title"])
+        self.assertTrue(d.rows[0].selected and not d.rows[1].selected)
+        d._found([])
+        self.assertIn("no seeded release of Ep 10", d.state_text.text())
+        self.assertFalse(d.retry.isHidden())
+        d._failed("Nyaa couldn't be reached (URLError)")
+        self.assertIn("Check your connection", d.state_text.text())
 
 
 if __name__ == "__main__":

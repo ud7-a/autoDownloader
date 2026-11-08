@@ -107,10 +107,32 @@ def download_torrent(ep, torrent_file, temp_dir, task_id):
     return False
 
 
+QUALITY_CHOOSE = "choose"     # torrent_quality: pick the release from a list (Downloader)
+
+
+def saved_preference(settings):
+    """The release to look for when nobody picks one (Watchlist, Discord, or the
+    episodes after the first): the quality setting, or -- set to "choose" -- the
+    release picked last time (group, resolution, codec)."""
+    quality = settings.get("torrent_quality") or "1080p"
+    if quality != QUALITY_CHOOSE:
+        return None, quality
+    pick = settings.get("torrent_pick")
+    if isinstance(pick, dict) and pick.get("res"):
+        return pick, pick["res"]
+    return None, "1080p"
+
+
 def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selected_sound, volume,
-                     get=None):
+                     get=None, prefer=None, site_fallback=None):
     """Download `episodes_list` of profile `site_key` from Nyaa. Same signals and
-    finish as core.selenium_engine.run_selenium_task."""
+    finish as core.selenium_engine.run_selenium_task.
+
+    prefer: preference() of the release picked by hand, followed for every episode.
+    site_fallback: run_selenium_task's remaining arguments (headless, concurrency,
+    step_paths_override, ask_hd) -- episodes Nyaa doesn't have, or whose torrent
+    fails, are then fetched from the profile's site in the same run (Watchlist and
+    Discord downloads)."""
     from utils import arabic_subs
     from utils.database import log_history
     se.CURRENT_TASK_ID += 1
@@ -126,9 +148,12 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     temp_root = os.path.join(download_dir, TEMP_DIR)
     get = get or torrent._get
     with config_lock:
-        quality = app_settings.get("torrent_quality") or "1080p"
+        saved, quality = saved_preference(app_settings)
         subdl_key = app_settings.get("subdl_api_key", "")
         deepl_key = app_settings.get("deepl_api_key", "")
+    prefer = prefer or saved
+    if prefer and prefer.get("res"):
+        quality = prefer["res"]
     names, season = torrent.show_names(site_key)
     subs_from = {}
     status = lambda text, color="#ffffff": signals.update_status.emit(f"Status: {text}", color)  # noqa: E731
@@ -148,7 +173,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             signals.update_active_download.emit(ep, "🔎 Looking on Nyaa...")
             status(f"Looking for Ep {ep} on Nyaa...")
             try:
-                release = torrent.find_release(names, season, ep, quality, get)
+                release = torrent.find_release(names, season, ep, quality, get, prefer=prefer)
             except torrent.TorrentError as e:
                 release = None
                 status(f"❌ {e}", "#e74c3c")
@@ -192,7 +217,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             signals.remove_active_download.emit(ep)
             signals.update_progress.emit(len(done), len(episodes_list))
         cancelled = se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
-        if not cancelled:
+        if not cancelled and not (failed and site_fallback is not None):   # else the site takes over
             if not done:
                 status("❌ No episode could be downloaded.", "#e74c3c")
             else:
@@ -207,7 +232,20 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 os.rmdir(temp_root)
         except OSError:
             pass
-        _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
+        cancelled = se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
+        if failed and site_fallback is not None and not cancelled:
+            # Not on Nyaa (or the torrent failed): the profile's site, same run.
+            # Its finish (history, success screen, sound) covers those episodes.
+            if done:
+                log_history(site_key, se.compact_spec(done), "Success",
+                            "Completed successfully. (torrent, Nyaa)")
+                _after_download(site_key, done, folder)
+            status(f"Not on Nyaa: getting Ep {se.compact_spec(failed)} from the site...", "#f39c12")
+            se.run_selenium_task(site_key, sorted(failed), download_dir, site_fallback.get("headless", True),
+                                 webhook_url, selected_sound, volume, site_fallback.get("concurrency", 3),
+                                 site_fallback.get("step_paths_override"), bool(site_fallback.get("ask_hd")))
+        else:
+            _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
 
 
 def subtitle_summary(subs_from):
@@ -252,6 +290,19 @@ def _finish_alerts(site_key, failed, webhook_url, selected_sound, volume):
         pass
 
 
+def _after_download(site_key, done, folder):
+    try:
+        from utils.watch_later import note_downloaded
+        note_downloaded(site_key, done)         # the site's notes (template) stay as they are
+    except Exception:
+        traceback.print_exc()
+    try:
+        from utils.skip_times import queue_folder
+        queue_folder(folder)
+    except Exception:
+        traceback.print_exc()
+
+
 def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history):
     cancelled = se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
     if cancelled:
@@ -265,16 +316,7 @@ def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
     log_history(site_key, se.compact_spec(episodes_list) if episodes_list else "", state,
                 notes + " (torrent, Nyaa)")
     if done:
-        try:
-            from utils.watch_later import note_downloaded
-            note_downloaded(site_key, done)     # the site's notes (template) stay as they are
-        except Exception:
-            traceback.print_exc()
-        try:
-            from utils.skip_times import queue_folder
-            queue_folder(folder)
-        except Exception:
-            traceback.print_exc()
+        _after_download(site_key, done, folder)
     if cancelled:
         signals.update_status.emit("Status: ❌ Download Cancelled.", "#e74c3c")
     signals.update_buttons.emit(True, False, True)

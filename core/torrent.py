@@ -78,9 +78,11 @@ def parse_title(title):
         return None
     res = _RES.search(title)
     low = title.lower()
+    codec = ("HEVC" if re.search(r"hevc|x265|h\.?265", low) else
+             "AVC" if re.search(r"\bavc\b|x264|h\.?264", low) else "")
     return {"group": m.group("group").strip(), "name": m.group("name").strip(),
             "season": season_of(m.group("name")), "ep": int(m.group("ep")),
-            "res": f"{res.group(1)}p" if res else "",
+            "res": f"{res.group(1)}p" if res else "", "codec": codec,
             "multisub": "multisub" in low or "multiple subtitle" in low,
             # Older Erai-raws titles list the tracks: "[ENG][POR-BR]...[ARA]".
             "arabic_title": bool(re.search(r"\[ARA\]|\barabic\b", title, re.IGNORECASE))}
@@ -120,15 +122,28 @@ def same_show(release_name, names):
     return max(difflib.SequenceMatcher(None, have, w).ratio() for w in want) >= MATCH
 
 
-def candidates(releases, names, season, ep, quality="1080p"):
-    """The releases of this very episode, best first: the wanted resolution, a
+def size_bytes(text):
+    """'821.51 MiB' -> bytes (0 when unreadable)."""
+    m = re.match(r"([\d.]+)\s*([KMGT])i?B", text or "", re.IGNORECASE)
+    if not m:
+        return 0
+    return int(float(m.group(1)) * 1024 ** " KMGT".index(m.group(2).upper()))
+
+
+def candidates(releases, names, season, ep, quality="1080p", prefer=None):
+    """The releases of this very episode, best first: the wanted resolution, then
+    the release picked before (`prefer`: {"group", "codec"} from the picker), a
     trusted group, then the most seeders. Nothing nobody seeds."""
+    prefer = prefer or {}
     hits = [r for r in releases if r["ep"] == ep and r["season"] == season and r["seeders"] > 0
             and same_show(r["name"], names)]
 
     def rank(r):
         trusted = TRUSTED.index(r["group"]) if r["group"] in TRUSTED else len(TRUSTED)
-        return (r["res"] != quality, trusted, -r["seeders"])
+        return (r["res"] != quality,
+                bool(prefer.get("group")) and r["group"] != prefer["group"],
+                bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
+                trusted, -r["seeders"])
     return sorted(hits, key=rank)
 
 
@@ -145,23 +160,60 @@ def page_has_arabic(page_url, get=_get):
     return bool(re.search(r"\bArabic\b|\bara\b", text, re.IGNORECASE))
 
 
-def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0):
-    """The release to download for one episode, with "arabic": True when its page
-    lists an Arabic track; None when Nyaa has none. Raises TorrentError."""
-    best = []
+def _episode_releases(names, season, ep, get, gap):
+    """Every seeded release of this episode, any resolution (the first name that
+    finds some)."""
     seen = set()
-    for name in names:
+    for i, name in enumerate(names):
         query = f"{core_name(name)} {ep:02d}"
         if not core_name(name) or query in seen:
             continue
         seen.add(query)
-        best = candidates(search(query, get), names, season, ep, quality)
-        if best:
-            break
-        if gap:
+        if i and gap:
             time.sleep(gap)
+        found = [r for r in search(query, get) if r["ep"] == ep and r["season"] == season
+                 and r["seeders"] > 0 and same_show(r["name"], names)]
+        if found:
+            return found
+    return []
+
+
+def list_releases(names, season, ep, get=_get, gap=1.0):
+    """The releases to choose from for one episode (the Downloader's picker), most
+    seeded first, each with "arabic": True / False / None (not looked at): named
+    in its title, or listed on its Nyaa page for the best few MultiSub ones."""
+    out = sorted(_episode_releases(names, season, ep, get, gap), key=lambda r: -r["seeders"])
+    checks = ARABIC_CHECKS * 2
+    for r in out:
+        if r["arabic_title"]:
+            r["arabic"] = True
+        elif r["multisub"] and checks > 0:
+            checks -= 1
+            r["arabic"] = page_has_arabic(r["page"], get)
+        else:
+            r["arabic"] = False if not r["multisub"] else None
+    return out
+
+
+def preference(release):
+    """What to look for in the next episodes after picking this release."""
+    return {"res": release.get("res") or "", "group": release.get("group") or "",
+            "codec": release.get("codec") or ""}
+
+
+def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=None):
+    """The release to download for one episode, with "arabic": True when its page
+    lists an Arabic track; None when Nyaa has none. `prefer` (preference() of a
+    release picked by hand): the same group, resolution and codec first, and no
+    switching to another release for Arabic. Raises TorrentError."""
+    if prefer and prefer.get("res"):
+        quality = prefer["res"]
+    best = candidates(_episode_releases(names, season, ep, get, gap), names, season, ep,
+                      quality, prefer)
     if not best:
         return None
+    if prefer:
+        return dict(best[0], arabic=best[0]["arabic_title"])
     # At the best resolution, a release with an Arabic track wins: named in its
     # title, or else listed on its Nyaa page (the best few MultiSub ones are read).
     top = [r for r in best if r["res"] == best[0]["res"]]
