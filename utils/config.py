@@ -53,6 +53,9 @@ app_settings = {
     "news_notify": True,
     # The version whose "What's new" was last shown (ui/whats_new.py); "" until then.
     "whats_new_seen": "",
+    # A Watchlist or Discord download whose episode is only out in HD so far:
+    # "ask", "hd" (download HD now) or "wait" (for FHD). See core/hd_choice.py.
+    "hd_fallback_choice": "ask",
     # Followed anime for the new-episode watcher. Each entry:
     # {"title", "url", "domain", "seen_max", "latest_template", "latest_max", "checked"}
     "watchlist": [],

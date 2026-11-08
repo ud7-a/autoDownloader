@@ -544,6 +544,24 @@ class DownloaderWidget(QWidget):
         self.lbl_concurrency_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
         main_layout.addWidget(self.lbl_concurrency_hint)
 
+        # A new episode only out in HD so far, for Watchlist and Discord downloads
+        # (core/hd_choice.py). "Do this every time" in that question sets it too.
+        from core import hd_choice
+        main_layout.addWidget(QLabel("New Episode Not in FHD Yet (Watchlist and Discord Downloads):",
+                                     styleSheet="font-weight: bold; margin-top: 5px;"))
+        self._hd_choices = [hd_choice.ASK, hd_choice.HD, hd_choice.WAIT]
+        self.combo_hd = ComboBox()
+        self.combo_hd.addItems(["Ask me each time", "Download the HD version right away",
+                                f"Wait up to {hd_choice.WAIT_SECONDS // 60} minutes for FHD"])
+        self.sync_hd_choice()
+        self.combo_hd.currentIndexChanged.connect(self._on_hd_choice_changed)
+        main_layout.addWidget(self.combo_hd)
+        hd_hint = QLabel("Sites often put a new episode up in HD first and FHD a few minutes later. "
+                         "Downloads you start here always take HD when FHD isn't there.")
+        hd_hint.setWordWrap(True)
+        hd_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
+        main_layout.addWidget(hd_hint)
+
         main_layout.addWidget(QLabel("Notification Sound:", styleSheet="font-weight: bold; margin-top: 5px;"))
         sound_layout = QHBoxLayout()
         
@@ -1246,6 +1264,9 @@ class DownloaderWidget(QWidget):
             "volume": app_settings.get("volume", 100),
             "concurrency": app_settings.get("concurrency", 3),
             "step_paths_override": pinned_flow,
+            # Not started by hand here (Watchlist, Discord): an episode only out in
+            # HD asks before taking it (core/hd_choice.py).
+            "ask_hd": True,
         })
 
     def start_task(self):
@@ -1415,6 +1436,22 @@ class DownloaderWidget(QWidget):
             app_settings["windows_notifications"] = bool(on)
         save_config()
 
+    def sync_hd_choice(self):
+        """Show the saved FHD/HD choice (it is also set from the question itself)."""
+        from core import hd_choice
+        with config_lock:
+            value = hd_choice.saved(app_settings)
+        self.combo_hd.blockSignals(True)
+        self.combo_hd.setCurrentIndex(self._hd_choices.index(value))
+        self.combo_hd.blockSignals(False)
+
+    def _on_hd_choice_changed(self, index):
+        from core import hd_choice
+        if 0 <= index < len(self._hd_choices):
+            with config_lock:
+                app_settings[hd_choice.SETTING] = self._hd_choices[index]
+            save_config()
+
     def _confirm_disk_space(self, p):
         """Before a Start: warn when the run likely won't fit on the drive.
         True to go ahead. (Watchlist and Discord downloads aren't asked -- nobody
@@ -1477,6 +1514,6 @@ class DownloaderWidget(QWidget):
             target=run_selenium_task,
             args=(p["site"], p["episodes_list"], p["target_dir"], p["headless"],
                   p["webhook"], p["selected_sound"], p["volume"], p["concurrency"],
-                  p.get("step_paths_override")),
+                  p.get("step_paths_override"), bool(p.get("ask_hd"))),
             daemon=True
         ).start()

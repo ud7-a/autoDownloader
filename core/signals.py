@@ -30,6 +30,9 @@ class WorkerSignals(QObject):
     # A profile's known episode range grew (a Watchlist check found newer
     # episodes); carries the profile name so an open Downloader can widen its boxes.
     profile_limits_changed = pyqtSignal(str)
+    # A Watchlist / Discord download's episode is only out in HD so far: a
+    # core.hd_choice.Request for the window to answer (HD now, or wait for FHD).
+    hd_choice_needed = pyqtSignal(object)
 
 # We instantiate it here so it's a true global singleton
 signals = WorkerSignals()

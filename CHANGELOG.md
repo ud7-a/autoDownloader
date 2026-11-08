@@ -12,6 +12,21 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 🎞️ New: wait for FHD, or download HD now
+<!-- app: A new episode that's only out in HD so far? Watchlist and Discord downloads now ask whether to take HD or wait for FHD. -->
+- Sites often put a new episode up in HD first and FHD a few minutes later.
+  When a **Watchlist** or **Discord** download finds an episode with no FHD yet,
+  the app asks: **Download HD now**, or **Wait for FHD**. Waiting looks at the
+  page every 2 minutes for up to 10, then downloads HD if FHD still isn't there.
+- **Do this every time** at the bottom of the question applies the same answer
+  from then on. Change it in the Downloader tab, under **New Episode Not in FHD
+  Yet**.
+- Nobody at the PC? After 10 minutes without an answer, the app takes FHD if
+  it's out by then, and HD if not. A Windows notification says the download is
+  waiting for an answer.
+- Downloads you start yourself in the Downloader or the Library take HD without
+  asking, as before.
+
 ## 5.2.0 — 2026-11-04
 
 ### ✨ New: What's new after an update

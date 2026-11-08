@@ -82,6 +82,72 @@ class MissingEpisodesDialog(MessageBoxBase):
         self.accept()
 
 
+class HdChoiceDialog(MessageBoxBase):
+    """A Watchlist / Discord download's episode is only out in HD so far: take it
+    now, or wait for FHD (core/hd_choice.py). `choice` is "hd" or "wait" once
+    answered; Escape or the window's own close count as waiting, the quality the
+    user had asked for. Nobody answering for hd_choice.ANSWER_SECONDS closes it
+    with `choice` None (the run then looks once more and takes FHD if it's out)."""
+
+    def __init__(self, profile, episode, parent=None, timeout_ms=None):
+        super().__init__(parent)
+        from qfluentwidgets import CheckBox
+        from core import hd_choice
+        self.choice = None
+        wait_min = hd_choice.WAIT_SECONDS // 60
+        heading = SubtitleLabel(f"Ep {episode} isn't out in FHD yet")
+        detail = BodyLabel(f"{profile} Ep {episode} is only on the site in HD (720p) so far. "
+                           f"FHD (1080p) usually follows a few minutes later.")
+        detail.setWordWrap(True)
+        how = BodyLabel(f"Waiting looks at the page every {hd_choice.RECHECK_SECONDS // 60} minutes "
+                        f"for up to {wait_min}, then downloads HD if FHD still isn't there.")
+        how.setWordWrap(True)
+        how.setStyleSheet("color: #999999;")
+        self.check_always = CheckBox("Do this every time (you can change it in the Downloader tab)")
+        self.check_always.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.viewLayout.addWidget(heading)
+        self.viewLayout.addWidget(detail)
+        self.viewLayout.addWidget(how)
+        self.viewLayout.addSpacing(4)
+        self.viewLayout.addWidget(self.check_always)
+        self.widget.setMinimumWidth(480)
+
+        self.yesButton.setText(f"Wait for FHD (up to {wait_min} min)")
+        self.cancelButton.setText("Download HD now")
+        # Each button records its answer before closing. MessageBoxBase's own Cancel
+        # handler ran first and closed with no answer, which reject() read as "wait".
+        self.yesButton.clicked.disconnect()
+        self.cancelButton.clicked.disconnect()
+        self.yesButton.clicked.connect(lambda: self._answer(hd_choice.WAIT))
+        self.cancelButton.clicked.connect(lambda: self._answer(hd_choice.HD))
+        self._timer = None
+        if timeout_ms:
+            self._timer = QTimer(self)
+            self._timer.setSingleShot(True)
+            self._timer.timeout.connect(self._give_up)
+            self._timer.start(timeout_ms)
+
+    @property
+    def remember(self):
+        return self.choice is not None and self.check_always.isChecked()
+
+    def _answer(self, choice):
+        self.choice = choice
+        self.accept()
+
+    def reject(self):
+        # Escape: wait for the quality that was asked for.
+        from core import hd_choice
+        if self.choice is None and not getattr(self, "_gave_up", False):
+            self.choice = hd_choice.WAIT
+        super().reject()
+
+    def _give_up(self):
+        self._gave_up = True
+        self.choice = None
+        super().reject()
+
+
 def _episode_files(folder, episodes):
     """Map each episode number to its downloaded file, or None if it is missing.
 
@@ -260,6 +326,7 @@ class AppWindow(FluentWindow):
         signals.update_available.connect(self.prompt_update)
         signals.update_check_result.connect(self._show_update_check_result)
         signals.remote_commands_received.connect(self._execute_remote_commands)
+        signals.hd_choice_needed.connect(self._ask_hd_choice)
 
         # The rest of the tabs: once the window is on screen (first paint), with a
         # fallback in case no paint arrives (minimised, off-screen).
@@ -629,6 +696,38 @@ class AppWindow(FluentWindow):
             return
         for _title, message in changes:
             self.notifier.notify("Anime news", message, self._show_news)
+
+    def _ask_hd_choice(self, request):
+        """A Watchlist / Discord download's episode is only out in HD so far: ask
+        whether to take it or wait for FHD. The download thread waits for
+        request.reply(); "Do this every time" saves the answer as the setting."""
+        from core import hd_choice
+        from utils.config import config_lock, save_config
+        if request.answered:
+            return
+        # Often nobody is looking (a Discord download): the notification says why
+        # the download stopped. A click brings the window and the question back.
+        self.notifier.notify("Choose a quality",
+                             f"{request.profile} Ep {request.episode} is only out in HD so far. "
+                             "Download it now, or wait for FHD?")
+        dlg = HdChoiceDialog(request.profile, request.episode, self,
+                             timeout_ms=hd_choice.ANSWER_SECONDS * 1000)
+        # A download cancelled meanwhile needs no answer.
+        signals.task_cancelled.connect(dlg._give_up)
+        try:
+            dlg.exec()
+        finally:
+            try:
+                signals.task_cancelled.disconnect(dlg._give_up)
+            except TypeError:
+                pass
+        if dlg.remember:
+            with config_lock:
+                app_settings[hd_choice.SETTING] = dlg.choice
+            save_config()
+            self.downloader_interface.sync_hd_choice()
+        request.reply(dlg.choice, dlg.remember)
+        dlg.deleteLater()
 
     def _show_news(self):
         """A news notification clicked: Anime news, on the shows it was about."""

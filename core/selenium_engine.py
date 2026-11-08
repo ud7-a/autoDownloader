@@ -1425,7 +1425,7 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
     else:
         on_failed(ep)
 
-def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_url, selected_sound, volume , concurrency, step_paths_override=None):
+def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_url, selected_sound, volume , concurrency, step_paths_override=None, ask_hd=False):
     from selenium.webdriver.common.by import By
     from selenium.webdriver.support.ui import WebDriverWait
     from selenium.webdriver.support import expected_conditions as EC
@@ -1494,6 +1494,12 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
         profile_path_names = set(step_paths)
         step_paths = with_hd_fallback(step_paths)
         hd_twins = {n for n in step_paths if n not in profile_path_names}
+        # An episode only out in HD so far: Watchlist and Discord downloads (ask_hd)
+        # ask whether to take it or wait for FHD; the rest take HD as above.
+        from core import hd_choice
+        with config_lock:
+            hd_setting = hd_choice.saved(app_settings)
+        run_choice = hd_choice.RunChoice(ask_hd, hd_setting, ask_user=signals.hd_choice_needed.emit)
         safe_site_name = safe_folder_name(site_key)
 
         profile_folder_path = os.path.join(download_dir, safe_site_name)
@@ -1744,6 +1750,14 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                     # priority order. A missing one used to cost ~20 s of waiting for
                     # a button that was never going to appear.
                     to_try, found = available_paths(driver, step_paths, fallback_only=hd_twins)
+                    def recheck_page():
+                        driver.refresh()
+                        time.sleep(3)
+                        return available_paths(driver, step_paths, fallback_only=hd_twins)
+                    to_try, found = hd_choice.settle(
+                        run_choice, site_key, x, to_try, found, hd_twins, recheck_page,
+                        stop=lambda: cancel_event.is_set() or CURRENT_TASK_ID != my_task_id,
+                        status=lambda text, color: signals.update_status.emit(f"Status: {text}", color))
                     if is_final_episode_page(driver):
                         final_eps.add(x)
                     tried = exclude_paths.get(x)
