@@ -462,13 +462,13 @@ class NewsTabEdgeTests(TabBase):
         w._switch("all")
         rows = {r.url: r for r in w._rows}
         label_texts = lambda r: [lbl.text() for lbl in r.findChildren(type(w.lead))]  # noqa: E731
-        self.assertIn("New since last check", label_texts(rows["c1"]))
-        self.assertNotIn("New since last check", label_texts(rows["c2"]))
+        self.assertIn("New", label_texts(rows["c1"]))
+        self.assertNotIn("New", label_texts(rows["c2"]))
         self.assertIn("Sat 7 Nov", label_texts(rows["a"]))
-        from qfluentwidgets import PushButton
-        site_button = lambda r: next(b for b in r.findChildren(PushButton) if b.text() == "AniList")  # noqa: E731
-        self.assertFalse(site_button(rows["u"]).isEnabled())         # nothing to open
-        self.assertTrue(site_button(rows["a"]).isEnabled())
+        # AniList is in the menu, and only where there is something to open.
+        menu = lambda r: [t for _i, t, _s in r.actions()]  # noqa: E731
+        self.assertNotIn("Open on AniList", menu(rows["u"]))
+        self.assertEqual("Open on AniList", menu(rows["a"])[0])
 
     def test_filters_with_nothing_in_them(self):
         w = self.shows([{"url": "u1", "title": "One"}], {"u1": {"state": self.state("airing")}})

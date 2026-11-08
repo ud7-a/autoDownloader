@@ -12,7 +12,7 @@ Windows notification when a season is announced, gets a date or starts airing
 import datetime
 import time
 
-from PyQt6.QtCore import QRectF, QSize, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QThread, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -25,10 +25,10 @@ from qfluentwidgets import (Action, BodyLabel, CardWidget, FluentIcon as FIF,
 from utils import anime_news as news
 from utils import watch_later as wl
 from utils.config import app_settings, config_lock, save_config
-from ui.watch_later_tab import _fixed, _muted, _poster, _title
+from ui.watch_later_tab import _fixed, _muted, _poster
 
 # Filter strip: key, label, the states it shows ("new": any state, news from the
-# last few days -- the rows marked "New since last check").
+# last 7 days -- the rows tagged "New").
 FILTERS = (("all", "All", news.KINDS),
            ("new", "New", news.KINDS),
            ("airing", "Airing", (news.AIRING,)),
@@ -40,6 +40,19 @@ BADGES = {news.AIRING: "BadgeInfo", news.COMING: "BadgeSuccess", news.WAITING: "
           news.PAUSED: "BadgeWarning", news.FINISHED: "BadgeNeutral", news.UNKNOWN: "BadgeNeutral"}
 ORDER = {k: i for i, k in enumerate((news.AIRING, news.COMING, news.WAITING, news.PAUSED,
                                      news.FINISHED, news.UNKNOWN))}
+# A card's date column: what its date is, and the column's width (px).
+WHEN_CAPTIONS = {news.AIRING: "Next episode", news.COMING: "Starts"}
+WHEN_WIDTH = 120
+_FIND_WIDTH = []
+
+
+def _find_width():
+    """The Find buttons' one width (the wider label's), so every card's actions
+    take the same room and the date column lines up."""
+    if not _FIND_WIDTH:
+        _FIND_WIDTH.append(max(PushButton(FIF.SEARCH, "Find in Search").sizeHint().width(),
+                               PrimaryPushButton(FIF.DOWNLOAD, "Find to download").sizeHint().width()))
+    return _FIND_WIDTH[0]
 
 
 def checked_text(ts, now=None):
@@ -216,6 +229,28 @@ class ElidedLabel(QLabel):
                                               self.width())
         self.setText(shown)
         self.setToolTip(self.full_text if shown != self.full_text else "")
+
+
+class CardTitle(ElidedLabel):
+    """A news card's anime name: its full width while there's room, so the tags
+    stay beside it; "…" when there isn't. A long name ("Ore dake Level Up na Ken:
+    Season 2 -Arise from the Shadow-") made every card wider than a small window,
+    cutting off its buttons."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(text, "color: #ffffff; background: transparent; font-weight: bold;", parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.full_text) + 2,
+                     super().sizeHint().height())
+
+    def changeEvent(self, event):
+        # The stylesheet's bold arrives after the layout first asked for a size:
+        # ask again, or the name ends in "…" with room to spare.
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.updateGeometry()
 
 
 class ResultCard(CardWidget):
@@ -550,6 +585,7 @@ class NewsRow(SimpleCardWidget):
     recheck = pyqtSignal(str)              # url -- check this show now
     find = pyqtSignal(str)                 # url -- look the airing season up in Search
     unfollow = pyqtSignal(str)             # url -- stop following (followed rows)
+    anilist = pyqtSignal(str)              # url -- open the season on AniList
 
     def __init__(self, entry, record, also=(), parent=None, followed=False):
         super().__init__(parent)
@@ -568,7 +604,8 @@ class NewsRow(SimpleCardWidget):
         root.addLayout(info, 1)
         top = QHBoxLayout()
         top.setSpacing(10)
-        top.addWidget(_title(entry.get("title", "Anime"), 11))
+        self.title = CardTitle(entry.get("title", "Anime"))
+        top.addWidget(self.title)
         badge = QLabel(news.KIND_LABELS.get(kind, "Not checked yet"))
         badge.setProperty("class", BADGES.get(kind, "BadgeNeutral"))
         top.addWidget(badge)
@@ -576,7 +613,10 @@ class NewsRow(SimpleCardWidget):
             # Not in the Library: followed from the search bar.
             top.addWidget(_muted("Following", 12))
         if news.is_fresh(record):
-            new = QLabel("New since last check")
+            # The New filter's rows: news from the last 7 days (not "since the
+            # last check", which it never meant).
+            new = QLabel("New")
+            new.setToolTip("Its news changed in the last 7 days")
             new.setStyleSheet("color: #4cc2ff; background: transparent; font-size: 12px; "
                               "font-weight: 600;")
             top.addWidget(new)
@@ -598,42 +638,67 @@ class NewsRow(SimpleCardWidget):
             info.addWidget(_muted("Also in your Library: " + ", ".join(e.get("title", "") for e in also),
                                   12, wrap=True))
 
+        # The date, in a column of the same width on every card, so the dates line
+        # up down the list; named, since it is the next episode for one show and
+        # the start of a season for another.
+        when_col = QWidget()
+        when_col.setFixedWidth(WHEN_WIDTH)
+        when_lay = QVBoxLayout(when_col)
+        when_lay.setContentsMargins(0, 0, 0, 0)
+        when_lay.setSpacing(2)
+        self.when_caption = None
         if state.get("when"):
+            self.when_caption = _muted(WHEN_CAPTIONS.get(kind, ""), 12)
+            when_lay.addWidget(self.when_caption)
             when = QLabel(state["when"])
             when.setStyleSheet("color: #e6e6e6; background: transparent; font-size: 13px;")
-            root.addWidget(when)
+            when_lay.addWidget(when)
+        # Centred, not stretched: stretches inside it made every card grow to fill
+        # the list when a filter showed only a few.
+        root.addWidget(when_col, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # Actions, also one width everywhere: Find (airing only), then the menu.
+        acts = QWidget()
+        acts.setFixedWidth(_find_width() + 8 + 36)
+        acts_lay = QHBoxLayout(acts)
+        acts_lay.setContentsMargins(0, 0, 0, 0)
+        acts_lay.setSpacing(8)
+        acts_lay.addStretch(1)
         if kind == news.AIRING:
             # Airing means the sites have its episodes: one click to the season's
             # page in Search, to follow it in the Watchlist or download it. A
             # followed anime has no episodes here yet, so that's what it offers.
             if self.lead_followed:
-                self.btn_find = _fixed(PrimaryPushButton(FIF.DOWNLOAD, "Find to download"))
+                self.btn_find = PrimaryPushButton(FIF.DOWNLOAD, "Find to download")
                 self.btn_find.setToolTip("Search the anime sites for it. On its result, the "
                                          "heart button downloads each new episode for you.")
             else:
-                self.btn_find = _fixed(PushButton(FIF.SEARCH, "Find in Search"))
+                self.btn_find = PushButton(FIF.SEARCH, "Find in Search")
                 self.btn_find.setToolTip("Search the anime sites for this season")
+            self.btn_find.setFixedWidth(_find_width())
             self.btn_find.clicked.connect(lambda: self.find.emit(self.url))
-            root.addWidget(self.btn_find)
+            acts_lay.addWidget(self.btn_find)
         else:
             self.btn_find = None
-        btn_site = _fixed(PushButton(FIF.LINK, "AniList"))
-        btn_site.setToolTip("Open this season on AniList")
-        site = state.get("site_url") or ""
-        btn_site.setEnabled(bool(site))
-        btn_site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(site)))
-        root.addWidget(btn_site)
-        more = _fixed(ToolButton(FIF.MORE))
+        # AniList went into the menu: a third bordered button on every card was
+        # most of its noise, and greyed out on the ones not matched.
+        self.site = state.get("site_url") or ""
+        self.anilist.connect(lambda _url: QDesktopServices.openUrl(QUrl(self.site)))
+        more = ToolButton(FIF.MORE)
         more.setFixedSize(36, 36)
-        more.setToolTip("Check this show now, or stop following it" if self.lead_followed
-                        else "Fix the match, or check this show now")
+        more.setToolTip("Open on AniList, check this show now, or stop following it"
+                        if self.lead_followed else
+                        "Open on AniList, fix the match, or check this show now")
         more.clicked.connect(lambda: self._menu(more))
-        root.addWidget(more)
+        acts_lay.addWidget(more)
+        root.addWidget(acts)
 
     def actions(self):
         """The ⋯ menu: (icon, text, signal). A followed anime was picked on
         AniList itself, so it has no match to fix."""
         out = []
+        if self.site:
+            out.append((FIF.LINK, "Open on AniList", self.anilist))
         if not self.lead_followed:
             out.append((FIF.EDIT, "Not the right anime?", self.pick))
         out.append((FIF.SYNC, "Check this show", self.recheck))

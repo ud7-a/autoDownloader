@@ -99,8 +99,9 @@ class FollowTabTests(TabBase):
         followed_row = w._rows[0]
         labels = [lbl.text() for lbl in followed_row.findChildren(type(w.lead))]
         self.assertIn("Following", labels)
-        self.assertEqual(["Check this show", "Stop following"], [t for _i, t, _s in followed_row.actions()])
-        self.assertEqual(["Not the right anime?", "Check this show"],
+        self.assertEqual(["Open on AniList", "Check this show", "Stop following"],
+                         [t for _i, t, _s in followed_row.actions()])
+        self.assertEqual(["Open on AniList", "Not the right anime?", "Check this show"],
                          [t for _i, t, _s in w._rows[1].actions()])
         self.assertTrue(w.lead.text().startswith("1 show from your Library, 1 followed · "))
 

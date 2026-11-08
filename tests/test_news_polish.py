@@ -161,6 +161,78 @@ class NewFilterAndOrderTests(TabBase):
         self.assertEqual(["b", "a", "c", "e", "d"], [r.url for r in w._rows])
 
 
+class CardLayoutTests(TabBase):
+    """The cleaned-up card: a named date column at one x, one action plus the
+    menu, a title that gives way in a small window, and no stretching."""
+
+    LONG = "Ore dake Level Up na Ken: Season 2 -Arise from the Shadow-"
+
+    def tab(self, width=1300, height=1000):
+        now = time.time()
+        entries = [{"url": "a", "title": "Airing"}, {"url": "c", "title": "Coming"},
+                   {"url": "n", "title": "Coming undated"}, {"url": "w", "title": self.LONG}]
+        recs = {"a": {"state": dict(self.state("airing", when="Sat 7 Nov"), next_at=now + 3600)},
+                "c": {"state": self.state("coming", when="April 2027"), "changed_at": now},
+                "n": {"state": self.state("coming", when="No date yet")},
+                "w": {"state": self.state("waiting")}}
+        w = self.shows(entries, recs)
+        w.resize(width, height)
+        w.show()
+        self.addCleanup(w.hide)                  # hidden before it's deleted (see test_app)
+        for _ in range(3):
+            self._app.processEvents()
+        return w, {r.url: r for r in w._rows}
+
+    def test_the_date_is_named_and_lines_up(self):
+        from PyQt6.QtCore import QPoint
+        w, rows = self.tab()
+        self.assertEqual(("Next episode", "Starts", "Starts"),
+                         tuple(rows[u].when_caption.text() for u in ("a", "c", "n")))
+        self.assertIsNone(rows["w"].when_caption)                    # nothing to date
+        xs = {rows[u].when_caption.mapTo(rows[u], QPoint(0, 0)).x() for u in ("a", "c", "n")}
+        self.assertEqual(1, len(xs), xs)
+
+    def test_one_action_and_anilist_in_the_menu(self):
+        from qfluentwidgets import PushButton
+        _w, rows = self.tab()
+        self.assertEqual(["Find in Search"], [b.text() for b in rows["a"].findChildren(PushButton)])
+        self.assertEqual([], [b.text() for b in rows["c"].findChildren(PushButton)])
+        with mock.patch("ui.news_tab.QDesktopServices.openUrl") as open_url:
+            rows["a"].anilist.emit("a")
+        self.assertEqual("https://anilist.co/anime/1", open_url.call_args.args[0].toString())
+
+    def test_the_new_tag_says_what_it_means(self):
+        from PyQt6.QtWidgets import QLabel
+        _w, rows = self.tab()
+        tag = next(lbl for lbl in rows["c"].findChildren(QLabel) if lbl.text() == "New")
+        self.assertIn("7 days", tag.toolTip())
+
+    def test_a_long_title_gives_way_in_a_small_window(self):
+        # 812 px: the smallest window minus the sidebar. The long title made the
+        # card wider than that and cut its buttons off.
+        w, rows = self.tab(812, 700)
+        row = rows["w"]
+        self.assertLessEqual(row.minimumSizeHint().width(), w.scroll.viewport().width())
+        self.assertLessEqual(row.width(), w.scroll.viewport().width())
+        self.assertTrue(row.title.text().endswith("…"))
+        self.assertEqual(self.LONG, row.title.toolTip())
+        # Room: the whole name. (Wide: the test's offscreen font is wider than
+        # Segoe UI, so 1300 px isn't room here though it is in the app.)
+        w2, rows2 = self.tab(2000)
+        self.assertEqual(self.LONG, rows2["w"].title.text())
+        self.assertEqual("", rows2["w"].title.toolTip())
+
+    def test_a_short_list_keeps_its_cards_short(self):
+        w, _rows = self.tab()
+        # Not show_filter(): on a shown tab it slides the strip's marker, and that
+        # animation outlived the deleted tab and crashed a later test.
+        w._switch("new")
+        self._app.processEvents()
+        self.assertEqual(1, len(w._rows))
+        row = w._rows[0]
+        self.assertLessEqual(row.height(), row.sizeHint().height() + 2)
+
+
 class NotificationClickTests(unittest.TestCase):
     def notifier(self):
         from ui.notifier import Notifier
