@@ -56,7 +56,7 @@ KIND_LABELS = {AIRING: "Airing now", COMING: "New season coming", WAITING: "Wait
 SERIES_FORMATS = ("TV", "TV_SHORT", "ONA")
 
 _MEDIA_FIELDS = """
-  id siteUrl format status source episodes synonyms
+  id idMal siteUrl format status source episodes synonyms
   title { romaji english }
   startDate { year month day }
   endDate { year month day }

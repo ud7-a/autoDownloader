@@ -29,6 +29,16 @@ See [the release guide](docs/RELEASING.md).
 - Downloads you start yourself in the Downloader or the Library take HD without
   asking, as before.
 
+### ⏭️ Skip opening from the first episode
+<!-- app: "Skip opening" now works from a season's first episode: until there are 3 to compare, the times come from AniSkip. -->
+- Finding an opening from the audio needs 3 episodes in the folder, so the
+  first two of a new season had no **Skip opening**. For those, the app now
+  asks [AniSkip](https://aniskip.com), a shared database of skip times. Once
+  the third episode is there, the times found from the audio replace them.
+- Only times submitted for a release of the same length are used, so a
+  different cut never skips part of the episode.
+- The Library's **Find openings to skip** works with 1 or 2 episodes too.
+
 ## 5.2.0 — 2026-11-04
 
 ### ✨ New: What's new after an update

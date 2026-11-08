@@ -1,7 +1,8 @@
 -- Auto Episodes Downloader: skip an episode's opening / ending.
 --
--- The app finds them from the audio (utils/intro_detect.py) and keeps the times
--- in a hidden .aed-skip.json beside the episodes; this reads the entry for the
+-- The app finds them from the audio (utils/intro_detect.py), or asks AniSkip
+-- while a season has fewer than 3 episodes (utils/aniskip.py), and keeps the
+-- times in a hidden .aed-skip.json beside the episodes; this reads the entry for the
 -- file that's playing. What happens is set on the app's Video Player tab and
 -- saved to script-opts/aed-skip.conf:
 --   off   nothing

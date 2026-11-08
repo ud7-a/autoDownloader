@@ -314,8 +314,14 @@ def detect_folder(folder, force=False, dll=None, decoder=None, duration=video_du
         if not dll:
             return -1       # retried on the next visit, not saved as "none found"
         decoder = lambda p, s, n: decode(p, s, n, dll=dll)  # noqa: E731
-    old = read_skip_file(folder).get("episodes") or {}
-    todo = {p for _n, p in files if force or not is_current(old.get(os.path.basename(p)), p)}
+    data = read_skip_file(folder)
+    old = data.get("episodes") or {}
+
+    def done(entry, path):
+        # Times from AniSkip (utils/aniskip.py, for a folder that had fewer than
+        # three episodes) are replaced by the audio's once there are three.
+        return is_current(entry, path) and entry.get("source", "audio") == "audio"
+    todo = {p for _n, p in files if force or not done(old.get(os.path.basename(p)), p)}
     if not todo:
         return sum(1 for e in old.values() if isinstance(e, dict) and e.get("op"))
     # Fingerprint what needs it and its neighbours (they're compared with it).
@@ -350,6 +356,7 @@ def detect_folder(folder, force=False, dll=None, decoder=None, duration=video_du
         eps[os.path.basename(p)] = entry
     names = {os.path.basename(p) for _n, p in files}
     eps = {k: v for k, v in eps.items() if k in names}       # files that are gone
-    write_hidden_json(os.path.join(folder, SKIP_FILE), {"version": VERSION, "episodes": eps})
+    data.update(version=VERSION, episodes=eps)      # other keys kept (aniskip's cache)
+    write_hidden_json(os.path.join(folder, SKIP_FILE), data)
     return sum(1 for e in eps.values() if isinstance(e, dict) and e.get("op"))
 

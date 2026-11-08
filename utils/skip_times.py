@@ -1,13 +1,16 @@
 """Openings and endings to skip: where they're saved, the player settings, and
 the background queue that finds them.
 
-utils/intro_detect.py does the finding (numpy, libmpv); this module stays light
-so the Library and the Video Player tab can read counts and settings without
-loading any of that.
+utils/intro_detect.py does the finding (numpy, libmpv); utils/aniskip.py fills
+in from AniSkip while a folder has too few episodes for that. This module stays
+light so the Library and the Video Player tab can read counts and settings
+without loading any of that.
 
   <anime folder>/.aed-skip.json   hidden, written by the detector:
       {"version": 1, "episodes": {"<file name>": {"size", "mtime",
-                                  "op": [start, end] | null, "ed": ... }}}
+                                  "op": [start, end] | null, "ed": ...,
+                                  "source": "audio" | "aniskip"}},
+       "aniskip": {"mal_id", "episodes", "checked_at"}}
   <mpv.net config>/script-opts/aed-skip.conf   what the player does with them,
       read by scripts/aed-skip.lua: opening=ask, ending=off (off / ask / auto).
 """
@@ -75,10 +78,21 @@ def skip_status(folder):
     files = episode_files(folder) if folder else {}
     if not files:
         return ""
+    saved = read_skip_file(folder).get("episodes") or {}
     if len(files) < MIN_EPISODES:
+        # Times from AniSkip meanwhile (utils/aniskip.py).
+        current = {ep: saved[os.path.basename(p)] for ep, p in files.items()
+                   if is_current(saved.get(os.path.basename(p)), p)}
+        online = [ep for ep, e in sorted(current.items()) if e.get("op")]
+        audio = (f"found from the audio once there are {MIN_EPISODES} episodes "
+                 f"({len(files)} so far)")
+        if online:
+            return (f"Skip opening: ready for Ep {episode_spec(online)}, with times from "
+                    f"AniSkip; {audio}.")
+        if current:
+            return f"Skip opening: AniSkip has no times for these episodes yet; {audio}."
         return (f"Skip opening: needs {MIN_EPISODES} episodes in the folder to find the "
                 f"opening ({len(files)} so far).")
-    saved = read_skip_file(folder).get("episodes") or {}
     ready, none, todo = [], [], []
     for ep, path in sorted(files.items()):
         entry = saved.get(os.path.basename(path))
@@ -207,6 +221,11 @@ def _run():
             folder, force = _queue.pop(0)
             _current = folder
         try:
-            intro_detect.detect_folder(folder, force=force, should_stop=_stop.is_set)
+            found = intro_detect.detect_folder(folder, force=force, should_stop=_stop.is_set)
+            if found == -1 and not _stop.is_set():
+                # Fewer than three episodes, or no mpv.net to decode with: what
+                # AniSkip has, until the audio can be compared.
+                from utils import aniskip
+                aniskip.fill_folder(folder, force=force, should_stop=_stop.is_set)
         except Exception:
             traceback.print_exc()

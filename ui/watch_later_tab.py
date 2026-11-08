@@ -1167,7 +1167,7 @@ class EntryRow(SimpleCardWidget):
         if total:
             label += f"  ({found} / {total} found)"
         skips = Action(FIF.SKIP_FORWARD, label)
-        skips.setEnabled(total >= 3)          # two neighbours have to agree
+        skips.setEnabled(total >= 1)          # under 3 episodes: from AniSkip
         skips.triggered.connect(lambda: self.find_skips.emit(self.url))
         menu.addAction(skips)
         menu.addSeparator()
@@ -1354,7 +1354,8 @@ class WatchLaterWidget(QWidget):
         queued = sum(1 for f in folders if f and queue_folder(f, force=True))
         if queued:
             InfoBar.info("Finding openings and endings",
-                         "This runs in the background, about a second per episode. "
+                         "This runs in the background, about a second per episode "
+                         "(with fewer than 3 episodes, AniSkip is asked instead). "
                          "mpv.net offers \"Skip\" (K) once they're found.",
                          position=InfoBarPosition.TOP, duration=5000, parent=self.window())
         else:
