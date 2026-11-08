@@ -25,6 +25,75 @@ os.makedirs(_MPV_STATE_DIR, exist_ok=True)
 os.environ["AED_MPV_STATE_DIR"] = _MPV_STATE_DIR
 
 
+# No test reaches the internet. A connection or name lookup for anything but this
+# machine fails at once, and is recorded: app code often catches network errors
+# (a check that fails just keeps the old state), so the run's last test module
+# (test_zz_no_network.py) fails the run if anything tried. A leaked window timer
+# once had test runs quietly asking the real AniList.
+import socket as _socket
+import sys as _sys
+import traceback as _traceback
+
+import unittest as _unittest
+
+NETWORK_ATTEMPTS = []                  # (host, test running then, stack)
+_LOCAL = {"127.0.0.1", "::1", "localhost", "0.0.0.0", ""}
+_current = [""]
+_real_run = _unittest.TestCase.run
+
+
+def _run(self, *args, **kwargs):
+    # Which test is running, for the report: the calls come from background
+    # threads, whose stacks don't say who started them.
+    _current[0] = self.id()
+    return _real_run(self, *args, **kwargs)
+
+
+_unittest.TestCase.run = _run
+
+
+def _blocked(host):
+    host = str(host or "").strip("[]").lower()
+    if host in _LOCAL or host.startswith("127."):
+        return False
+    where = "".join(_traceback.format_stack(limit=8)[:-2])
+    NETWORK_ATTEMPTS.append((host, _current[0], where))
+    _sys.stderr.write(f"\n[tests] blocked a network call to {host} (during {_current[0]}):\n{where}\n")
+    return True
+
+
+class NetworkBlocked(OSError):
+    """A test tried to reach the internet (tests/__init__.py)."""
+
+
+_real_connect = _socket.socket.connect
+_real_connect_ex = _socket.socket.connect_ex
+_real_getaddrinfo = _socket.getaddrinfo
+
+
+def _guard_connect(self, address):
+    if isinstance(address, tuple) and _blocked(address[0]):
+        raise NetworkBlocked(f"tests must not reach the network ({address[0]})")
+    return _real_connect(self, address)
+
+
+def _guard_connect_ex(self, address):
+    if isinstance(address, tuple) and _blocked(address[0]):
+        raise NetworkBlocked(f"tests must not reach the network ({address[0]})")
+    return _real_connect_ex(self, address)
+
+
+def _guard_getaddrinfo(host, *args, **kwargs):
+    if _blocked(host):
+        raise NetworkBlocked(f"tests must not reach the network ({host})")
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+_socket.socket.connect = _guard_connect
+_socket.socket.connect_ex = _guard_connect_ex
+_socket.getaddrinfo = _guard_getaddrinfo
+
+
 def dispose_window(w):
     """Put away an AppWindow a test made. deleteLater() alone did nothing: it
     runs when an event loop starts, and a unittest run never starts one, so the

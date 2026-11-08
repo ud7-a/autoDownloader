@@ -556,10 +556,13 @@ class WitAnimeBrowserModeTests(unittest.TestCase):
         import core.selenium_engine as eng
         # Never a real WindowGuard in a test: with a mocked driver it ran its loop
         # over the user's real desktop for the rest of the run (see WindowGuardTests).
+        # No DNS either: the real flags look up every site and file host first.
         with mock.patch("selenium.webdriver.Chrome") as mock_chrome, \
              mock.patch("selenium.webdriver.chrome.service.Service"), \
+             mock.patch("utils.browser_flags.apply_dns_flags") as dns, \
              mock.patch("core.window_guard.WindowGuard") as guard:
             eng.create_browser("C:\\dummy", headless=True)
+            dns.assert_called_once()
             self.assertTrue(mock_chrome.called)
             guard.return_value.start_prelaunch.assert_called_once()
             guard.return_value.attach_driver.assert_called_once()
@@ -669,6 +672,7 @@ class WitAnimeBrowserModeTests(unittest.TestCase):
         import core.selenium_engine as eng
         with mock.patch("selenium.webdriver.Chrome") as mock_chrome, \
              mock.patch("selenium.webdriver.chrome.service.Service"), \
+             mock.patch("utils.browser_flags.apply_dns_flags"), \
              mock.patch("core.window_guard.WindowGuard"):
             eng.create_browser("C:\\dummy", headless=False)
             self.assertTrue(mock_chrome.called)

@@ -394,14 +394,21 @@ class CloudSyncHelperTests(unittest.TestCase):
         self.assertIn("not registered", msg)
 
     def test_cloud_unsubscribe_clears_credentials(self):
+        from unittest import mock
         from utils import config
         with config.config_lock:
             config.app_settings["cloud_notify_enabled"] = True
             config.app_settings["cloud_subscriber_id"] = "test-sub-123"
             config.app_settings["cloud_token"] = "test-tok-456"
 
-        ok, msg = config.cloud_unsubscribe()
+        # The request is checked, not sent: this used to DELETE on the live service.
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            ok, msg = config.cloud_unsubscribe()
         self.assertTrue(ok)
+        req = urlopen.call_args.args[0]
+        self.assertEqual("DELETE", req.get_method())
+        self.assertTrue(req.full_url.endswith("/v1/subscribers/test-sub-123"))
+        self.assertEqual("Bearer test-tok-456", req.get_header("Authorization"))
         with config.config_lock:
             self.assertFalse(config.app_settings["cloud_notify_enabled"])
             self.assertEqual(config.app_settings["cloud_subscriber_id"], "")
