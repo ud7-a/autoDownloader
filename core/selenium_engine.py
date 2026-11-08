@@ -673,19 +673,27 @@ def episode_filename(profile, ep, ext, final=False, copy=0):
     return name + ext
 
 
-def next_episode(retry_q, work, downloads_running):
+def next_episode(retry_q, work, downloads_running, set_aside=None, now=time.time):
     """The download loop's next move: ("ep", n) to fetch episode n, ("wait", None)
-    while downloads that could still fail are running, or ("done", None).
+    while downloads that could still fail are running or an episode is set aside,
+    or ("done", None).
 
-    Episodes sent back after a failed download come first, so a retry isn't stuck
-    behind the rest of a long run. The queue is checked again after the threads,
-    because a thread re-queues its episode right before it ends.
+    `set_aside`: [(time, episode)] to come back to -- an episode whose FHD isn't
+    out yet (core/hd_choice.py); one that is due comes first. Then episodes sent
+    back after a failed download, so a retry isn't stuck behind the rest of a long
+    run. The queue is checked again after the threads, because a thread re-queues
+    its episode right before it ends.
     """
+    if set_aside:
+        due = min(set_aside)
+        if due[0] <= now():
+            set_aside.remove(due)
+            return "ep", due[1]
     if retry_q:
         return "ep", retry_q.popleft()
     if work:
         return "ep", work.popleft()
-    if downloads_running():
+    if downloads_running() or set_aside:
         return "wait", None
     if retry_q:
         return "ep", retry_q.popleft()
@@ -1641,18 +1649,21 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
         work = collections.deque(episodes_list)
         retry_q = collections.deque()      # appended from download threads
         exclude_paths = {}                 # ep -> paths whose download already failed
+        set_aside = []                     # (when, ep): FHD not out yet, back to it then
+        awaiting_answer = set()            # set aside until the FHD/HD question is answered
         waiting_shown = False
 
         while True:
             action, x = next_episode(retry_q, work,
-                                     lambda: any(t.is_alive() for t in active_engine_threads))
+                                     lambda: any(t.is_alive() for t in active_engine_threads),
+                                     set_aside)
             if action == "done":
                 break
             if action == "wait":
                 # Nothing left to fetch, but a running download may still fail and
-                # send its episode back here.
+                # send its episode back here, or an episode waits for its FHD.
                 if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id): break
-                if not waiting_shown:
+                if not waiting_shown and not set_aside:
                     signals.update_status.emit(
                         "Status: All downloads triggered! Waiting for files to finish...", "#f39c12")
                     waiting_shown = True
@@ -1660,6 +1671,13 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                 continue
             waiting_shown = False
             if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id): break
+            if x in awaiting_answer:
+                # Set aside until "HD now or wait for FHD?" is answered: while it
+                # isn't, the episode needs the answer, not another load of its page.
+                if run_choice.pending():
+                    set_aside.append((time.time() + hd_choice.QUESTION_RECHECK_SECONDS, x))
+                    continue
+                awaiting_answer.discard(x)
 
             while pause_event.is_set() and not (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id):
                 time.sleep(1)
@@ -1678,6 +1696,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
 
             path_success = False
             no_server_left = False
+            was_set_aside = False
             ep_temp_dir = os.path.join(tempfile.gettempdir(), f"AnimeDL_{safe_site_name}_Ep_{x}")
             os.makedirs(ep_temp_dir, exist_ok=True)
             episode_temp_dirs[x] = ep_temp_dir
@@ -1750,14 +1769,18 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                     # priority order. A missing one used to cost ~20 s of waiting for
                     # a button that was never going to appear.
                     to_try, found = available_paths(driver, step_paths, fallback_only=hd_twins)
-                    def recheck_page():
-                        driver.refresh()
-                        time.sleep(3)
-                        return available_paths(driver, step_paths, fallback_only=hd_twins)
-                    to_try, found = hd_choice.settle(
-                        run_choice, site_key, x, to_try, found, hd_twins, recheck_page,
+                    to_try, found, retry_at = hd_choice.settle(
+                        run_choice, site_key, x, to_try, found, hd_twins,
                         stop=lambda: cancel_event.is_set() or CURRENT_TASK_ID != my_task_id,
                         status=lambda text, color: signals.update_status.emit(f"Status: {text}", color))
+                    if retry_at is not None:
+                        # FHD not out yet (or the question is open): back to this
+                        # episode later; the others carry on meanwhile.
+                        set_aside.append((retry_at, x))
+                        if run_choice.pending():
+                            awaiting_answer.add(x)
+                        was_set_aside = True
+                        break
                     if is_final_episode_page(driver):
                         final_eps.add(x)
                     tried = exclude_paths.get(x)
@@ -2162,7 +2185,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                         driver.switch_to.window(driver.window_handles[0])
                     time.sleep(2)
 
-            if not path_success:
+            if not path_success and not was_set_aside:
                 failed_eps.append(x)
                 # A retried episode still has the card from its failed download;
                 # without this it stayed in Active Tasks as if still running.

@@ -18,6 +18,8 @@ See [the release guide](docs/RELEASING.md).
   When a **Watchlist** or **Discord** download finds an episode with no FHD yet,
   the app asks: **Download HD now**, or **Wait for FHD**. Waiting looks at the
   page every 2 minutes for up to 10, then downloads HD if FHD still isn't there.
+  The other episodes keep downloading meanwhile, also while the question is
+  open.
 - **Do this every time** at the bottom of the question applies the same answer
   from then on. Change it in the Downloader tab, under **New Episode Not in FHD
   Yet**.

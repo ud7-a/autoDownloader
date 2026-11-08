@@ -100,7 +100,8 @@ class HdChoiceDialog(MessageBoxBase):
                            f"FHD (1080p) usually follows a few minutes later.")
         detail.setWordWrap(True)
         how = BodyLabel(f"Waiting looks at the page every {hd_choice.RECHECK_SECONDS // 60} minutes "
-                        f"for up to {wait_min}, then downloads HD if FHD still isn't there.")
+                        f"for up to {wait_min}, then downloads HD if FHD still isn't there. "
+                        "The other episodes keep downloading meanwhile.")
         how.setWordWrap(True)
         how.setStyleSheet("color: #999999;")
         self.check_always = CheckBox("Do this every time (you can change it in the Downloader tab)")

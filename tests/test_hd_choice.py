@@ -7,7 +7,6 @@ Run with: py -m unittest discover -s tests
 
 import os
 import sys
-import threading
 import time
 import unittest
 from unittest import mock
@@ -61,66 +60,70 @@ class PageTests(unittest.TestCase):
         self.assertIn(self.h.SETTING, app_settings)
 
 
+
 class RunChoiceTests(unittest.TestCase):
     def setUp(self):
         from core import hd_choice
         self.h = hd_choice
         self.clock = Clock()
 
-    def run_choice(self, ask=True, setting="ask", ask_user=None, answer_seconds=5):
+    def run_choice(self, ask=True, setting="ask", ask_user=None, answer_seconds=600):
         return self.h.RunChoice(ask, setting, ask_user, answer_seconds=answer_seconds,
                                 wait_seconds=600, now=self.clock.now)
 
     def test_started_by_hand_takes_hd_without_asking(self):
         asked = mock.Mock()
-        self.assertEqual(("hd", 0.0), self.run_choice(ask=False, ask_user=asked).decide("S", 1))
+        self.assertEqual(("hd", 0.0), self.run_choice(ask=False, ask_user=asked).poll("S", 1))
         asked.assert_not_called()
 
     def test_a_saved_choice_answers_without_asking(self):
         asked = mock.Mock()
-        self.assertEqual(("hd", 0.0), self.run_choice(setting="hd", ask_user=asked).decide("S", 1))
-        self.assertEqual(("wait", 1600.0), self.run_choice(setting="wait", ask_user=asked).decide("S", 1))
+        self.assertEqual(("hd", 0.0), self.run_choice(setting="hd", ask_user=asked).poll("S", 1))
+        self.assertEqual(("wait", 1600.0), self.run_choice(setting="wait", ask_user=asked).poll("S", 1))
         asked.assert_not_called()
 
-    def test_asked_once_per_run(self):
+    def test_asked_once_per_run_and_never_waits(self):
         requests = []
         rc = self.run_choice(ask_user=requests.append)
-        got = []
-
-        def episode(n):
-            got.append(rc.decide("Show", n))
-        first = threading.Thread(target=episode, args=(5,))
-        first.start()
-        while not requests:
-            time.sleep(0.01)
-        second = threading.Thread(target=episode, args=(6,))       # needs it meanwhile
-        second.start()
-        time.sleep(0.05)
+        start = time.monotonic()
+        self.assertIsNone(rc.poll("Show", 5))                          # asked; no answer yet
+        self.assertIsNone(rc.poll("Show", 6))                          # another episode: same question
+        self.assertLess(time.monotonic() - start, 0.5)
         self.assertEqual(1, len(requests))
         self.assertEqual(("Show", 5), (requests[0].profile, requests[0].episode))
+        self.assertTrue(rc.pending())
+        self.clock.sleep(60)
         requests[0].reply("wait", remember=True)
-        first.join(2)
-        second.join(2)
-        self.assertEqual([("wait", 1600.0)] * 2, got)
-        self.assertEqual(("wait", 1600.0), rc.decide("Show", 7))  # later ones too, unasked
+        self.assertFalse(rc.pending())
+        self.assertEqual(("wait", 1660.0), rc.poll("Show", 6))         # 10 min from the answer
+        self.assertEqual(("wait", 1660.0), rc.poll("Show", 7))         # later ones too, unasked
         self.assertEqual(1, len(requests))
         self.assertTrue(requests[0].remember)
 
     def test_hd_answer(self):
         rc = self.run_choice(ask_user=lambda r: r.reply("hd"))
-        self.assertEqual(("hd", 0.0), rc.decide("S", 1))
+        self.assertEqual(("hd", 0.0), rc.poll("S", 1))
 
     def test_nobody_answers(self):
         # A Discord download with nobody at the PC: counts as having waited, so
         # the deadline is now (the page is looked at once more).
-        rc = self.run_choice(ask_user=lambda r: None, answer_seconds=0.2)
-        self.assertEqual(("wait", 1000.0), rc.decide("S", 1))
+        rc = self.run_choice(ask_user=lambda r: None, answer_seconds=600)
+        self.assertIsNone(rc.poll("S", 1))
+        self.clock.sleep(599)
+        self.assertIsNone(rc.poll("S", 1))
+        self.clock.sleep(1)
+        self.assertEqual(("wait", 1600.0), rc.poll("S", 1))
+        self.assertFalse(rc.pending())
 
-    def test_cancelled_while_asking(self):
-        rc = self.run_choice(ask_user=lambda r: None, answer_seconds=5)
-        start = time.monotonic()
-        self.assertEqual(("hd", 0.0), rc.decide("S", 1, stop=lambda: True))
-        self.assertLess(time.monotonic() - start, 2)
+    def test_the_dialog_giving_up_counts_as_waited(self):
+        requests = []
+        rc = self.run_choice(ask_user=requests.append)
+        rc.poll("S", 1)
+        requests[0].reply(None)                                        # closed itself, no answer
+        self.assertEqual(("wait", 1000.0), rc.poll("S", 1))
+
+    def test_nothing_asked_nothing_pending(self):
+        self.assertFalse(self.run_choice().pending())
 
     def test_a_bad_reply_is_no_answer(self):
         r = self.h.Request("S", 1)
@@ -130,112 +133,123 @@ class RunChoiceTests(unittest.TestCase):
         self.assertTrue(r.answered)
 
 
-class WaitTests(unittest.TestCase):
-    def setUp(self):
-        from core import hd_choice
-        self.h = hd_choice
-        self.clock = Clock()
-
-    def wait(self, pages, deadline, stop=lambda: False):
-        looks = []
-
-        def recheck():
-            looks.append(self.clock.now())
-            found = pages[min(len(looks), len(pages)) - 1]
-            return [n for n, v in found.items() if v], found
-        status = []
-        result = self.h.wait_for_fhd(recheck, FHD, HD_TWINS, deadline, stop, status=status.append,
-                                     recheck_seconds=120, sleep=self.clock.sleep, now=self.clock.now)
-        return result, looks, status
-
-    def test_fhd_comes_out_while_waiting(self):
-        (to_try, found), looks, status = self.wait([FHD, WITH_FHD], deadline=1600)
-        self.assertEqual([1120, 1240], [round(t) for t in looks])           # every 2 min
-        self.assertIn("FHD - Google", to_try)
-        self.assertFalse(self.h.fhd_missing(found, HD_TWINS))
-        self.assertIn("Looking again in 2 min (waiting 10 more min at most)", status[0])
-
-    def test_never_comes_out(self):
-        (to_try, found), looks, _status = self.wait([FHD], deadline=1600)
-        self.assertEqual(5, len(looks))                                     # 2, 4, 6, 8, 10 min
-        self.assertEqual(1600, round(self.clock.now()))
-        self.assertTrue(self.h.fhd_missing(found, HD_TWINS))                # so: HD
-        self.assertEqual(["HD - Google"], to_try)
-
-    def test_a_deadline_already_passed_looks_once(self):
-        (_t, found), looks, status = self.wait([WITH_FHD], deadline=1000)
-        self.assertEqual([1000], looks)
-        self.assertEqual([], status)
-        self.assertFalse(self.h.fhd_missing(found, HD_TWINS))
-
-    def test_cancelled_while_waiting(self):
-        stops = iter([False, False, True])
-        (to_try, found), looks, _s = self.wait([FHD], deadline=1600, stop=lambda: next(stops, True))
-        self.assertIsNone(to_try)
-        self.assertEqual([], looks)
-        self.assertIs(FHD, found)
-
-
 class SettleTests(unittest.TestCase):
-    """The engine's one call (core/selenium_engine.py, after available_paths)."""
+    """The engine's one call (core/selenium_engine.py, after available_paths). It
+    never waits: (paths to try, found map, retry_at)."""
 
     def setUp(self):
         from core import hd_choice
         self.h = hd_choice
         self.clock = Clock()
 
-    def settle(self, rc, found, pages=(WITH_FHD,), answer_delay=0):
-        looks, status = [], []
-
-        def recheck():
-            looks.append(self.clock.now())
-            page = pages[min(len(looks), len(pages)) - 1]
-            return [n for n, v in page.items() if v], page
-        orig = rc.decide
-
-        def decide(*a, **k):
-            self.clock.sleep(answer_delay)
-            return orig(*a, **k)
-        rc.decide = decide
+    def settle(self, rc, found):
+        status = []
         to_try = [n for n, v in found.items() if v]
-        result = self.h.settle(rc, "Show", 5, to_try, found, HD_TWINS, recheck,
+        result = self.h.settle(rc, "Show", 5, to_try, found, HD_TWINS,
                                status=lambda t, c: status.append(t), now=self.clock.now,
-                               sleep=self.clock.sleep, recheck_seconds=120)
-        return result, looks, status
+                               recheck_seconds=120)
+        return result, status
 
-    def rc(self, ask=True, setting="ask", reply=None):
-        return self.h.RunChoice(ask, setting, (lambda r: r.reply(reply)) if reply else None,
-                                answer_seconds=1, wait_seconds=600, now=self.clock.now)
+    def rc(self, ask=True, setting="ask", reply=None, ask_user=None):
+        return self.h.RunChoice(ask, setting, ask_user or ((lambda r: r.reply(reply)) if reply else None),
+                                answer_seconds=600, wait_seconds=600, now=self.clock.now)
 
     def test_nothing_to_do(self):
         for rc, found in ((self.rc(ask=False), FHD), (self.rc(), WITH_FHD)):
-            (to_try, got), looks, status = self.settle(rc, found)
+            (to_try, got, retry_at), status = self.settle(rc, found)
             self.assertIs(found, got)
-            self.assertEqual(([], []), (looks, status))
+            self.assertIsNone(retry_at)
+            self.assertEqual([], status)
 
     def test_hd_now(self):
-        (to_try, found), looks, status = self.settle(self.rc(reply="hd"), FHD)
-        self.assertEqual(["HD - Google"], to_try)
-        self.assertEqual([], looks)
-        self.assertEqual(["Ep 5 is only out in HD so far..."], status)
+        (to_try, found, retry_at), status = self.settle(self.rc(reply="hd"), FHD)
+        self.assertEqual((["HD - Google"], None), (to_try, retry_at))
 
-    def test_wait_and_fhd_comes_out(self):
-        (to_try, found), looks, status = self.settle(self.rc(reply="wait"), FHD, pages=(FHD, WITH_FHD))
+    def test_the_question_open_sets_the_episode_aside(self):
+        requests = []
+        rc = self.rc(ask_user=requests.append)
+        (_t, _f, retry_at), status = self.settle(rc, FHD)
+        self.assertEqual(1000 + self.h.QUESTION_RECHECK_SECONDS, retry_at)
+        self.assertIn("waiting for your answer", status[-1])
+        self.assertIn("The other episodes carry on", status[-1])
+
+    def test_wait_sets_it_aside_until_fhd_comes_out(self):
+        rc = self.rc(reply="wait")
+        (_t, _f, retry_at), status = self.settle(rc, FHD)
+        self.assertEqual(1120, retry_at)                               # 2 min
+        self.assertIn("looking again in 2 min (waiting 10 min more at most)", status[-1])
+        self.clock.t = retry_at
+        (_t, _f, retry_at), _s = self.settle(rc, FHD)                 # still no FHD
+        self.assertEqual(1240, retry_at)
+        self.clock.t = retry_at
+        (to_try, found, retry_at), status = self.settle(rc, WITH_FHD)  # out now: an
+        self.assertIsNone(retry_at)                                    # ordinary FHD page
         self.assertIn("FHD - Google", to_try)
-        self.assertEqual(2, len(looks))
-        self.assertEqual("Ep 5: FHD is out, downloading it.", status[-1])
+        self.assertEqual([], status)
 
-    def test_wait_and_it_never_comes(self):
-        (to_try, found), looks, status = self.settle(self.rc(setting="wait"), FHD, pages=(FHD,))
+    def test_the_last_look_lands_on_the_deadline_then_hd(self):
+        rc = self.rc(setting="wait")
+        looks = []
+        while True:
+            (to_try, _f, retry_at), status = self.settle(rc, FHD)
+            if retry_at is None:
+                break
+            looks.append(round(retry_at))
+            self.clock.t = retry_at
+        self.assertEqual([1120, 1240, 1360, 1480, 1600], looks)        # 2, 4, 6, 8, 10 min
         self.assertEqual(["HD - Google"], to_try)
         self.assertEqual("Ep 5: still no FHD, downloading HD.", status[-1])
-        self.assertTrue(any("isn't out in FHD yet" in s for s in status))
 
-    def test_a_question_answered_late_looks_again_first(self):
-        # Answered "wait" after 3 minutes: FHD came out while the question was open.
-        (to_try, found), looks, status = self.settle(self.rc(reply="wait"), FHD, answer_delay=180)
-        self.assertEqual(1, len(looks))
+    def test_nobody_answering_looks_once_more(self):
+        rc = self.rc(ask_user=lambda r: None)
+        self.settle(rc, FHD)
+        self.clock.sleep(600)
+        (to_try, _f, retry_at), status = self.settle(rc, WITH_FHD)    # FHD out meanwhile
+        self.assertIsNone(retry_at)
         self.assertIn("FHD - Google", to_try)
+        rc2 = self.rc(ask_user=lambda r: None)
+        self.settle(rc2, FHD)
+        self.clock.sleep(600)
+        (to_try, _f, retry_at), status = self.settle(rc2, FHD)        # still not: HD
+        self.assertEqual((["HD - Google"], None), (to_try, retry_at))
+
+
+class QueueTests(unittest.TestCase):
+    """The engine's queue (selenium_engine.next_episode) with set-aside episodes:
+    a waiting episode no longer holds up the others."""
+
+    def setUp(self):
+        import collections
+        import core.selenium_engine as eng
+        self.eng, self.deque = eng, collections.deque
+        self.clock = Clock()
+
+    def nxt(self, work, set_aside, running=False, retry=()):
+        return self.eng.next_episode(self.deque(retry), work, lambda: running, set_aside, now=self.clock.now)
+
+    def test_the_others_go_first_while_one_waits(self):
+        work = self.deque([6, 7])
+        set_aside = [(1120, 5)]                                        # Ep 5: FHD at 2 min
+        self.assertEqual(("ep", 6), self.nxt(work, set_aside))
+        self.assertEqual(("ep", 7), self.nxt(work, set_aside))
+        self.assertEqual(("wait", None), self.nxt(work, set_aside))    # nothing else: wait for it
+        self.clock.t = 1120
+        self.assertEqual(("ep", 5), self.nxt(work, set_aside))
+        self.assertEqual([], set_aside)
+        self.assertEqual(("done", None), self.nxt(work, set_aside))
+
+    def test_a_due_episode_comes_before_the_rest(self):
+        work = self.deque([8, 9])
+        set_aside = [(1200, 6), (900, 5)]
+        self.assertEqual(("ep", 5), self.nxt(work, set_aside))         # the earliest due one
+        self.assertEqual(("ep", 8), self.nxt(work, set_aside))         # Ep 6 isn't due yet
+        self.assertEqual([(1200, 6)], set_aside)
+
+    def test_without_set_aside_episodes_nothing_changed(self):
+        work = self.deque([1])
+        self.assertEqual(("ep", 1), self.eng.next_episode(self.deque(), work, lambda: False))
+        self.assertEqual(("done", None), self.eng.next_episode(self.deque(), work, lambda: False))
+        self.assertEqual(("wait", None), self.eng.next_episode(self.deque(), work, lambda: True))
 
 
 class DownloaderTests(unittest.TestCase):
@@ -390,6 +404,12 @@ class EngineTests(unittest.TestCase):
         src = inspect.getsource(eng.run_selenium_task)
         self.assertIn("hd_choice.settle(", src)
         self.assertIn("ask_user=signals.hd_choice_needed.emit", src)
+        # Set aside, not slept on; not counted as failed; no page loads while the
+        # question is open.
+        self.assertIn("set_aside.append((retry_at, x))", src)
+        self.assertIn("if not path_success and not was_set_aside:", src)
+        self.assertIn("if run_choice.pending():", src)
+        self.assertNotIn("wait_for_fhd", src)
 
 
 if __name__ == "__main__":
