@@ -234,6 +234,105 @@ class ReconcileTests(Base):
         self.assertIn("wl.reconcile_statuses()", inspect.getsource(watch_later_tab.WatchLaterWidget.showEvent))
 
 
+def airing_news(next_at, episodes=12, next_ep=6, url=URL, kind="airing"):
+    return {url: {"anilist_id": 10, "state": {"kind": kind, "anilist_id": 10, "season_title": "Show",
+                                              "next_at": next_at, "next_ep": next_ep, "when": "Thu 12 Nov",
+                                              "episodes": episodes}}}
+
+
+class SeasonNewsTests(Base):
+    def test_anime_news_keeps_the_season_length_and_next_episode(self):
+        from utils import anime_news
+        from tests.test_news import m
+        media = dict(m(4, "Clover S2", status="RELEASING", start=(2026, 10, 3),
+                       next_ep={"episode": 6, "airingAt": 1_900_000_000}), episodes=13)
+        s = anime_news.describe(media, "RELEASING")
+        self.assertEqual((13, 6, 1_900_000_000), (s["episodes"], s["next_ep"], s["next_at"]))
+        self.assertIsNone(anime_news.describe(dict(media, episodes=None), "RELEASING")["episodes"])
+
+    def test_what_news_says_about_this_very_season(self):
+        entry = {"url": URL, "title": "Show", "parts": [{}]}
+        n = self.wl.season_news(entry, airing_news(1_900_000_000))
+        self.assertEqual((False, True, 1_900_000_000, 6, 12, "Thu 12 Nov"),
+                         (n["ended"], n["applies"], n["next_at"], n["next_ep"], n["episodes"], n["when"]))
+        later = news("airing", matched=10, newest=11, newest_title="Show 2nd Season")
+        n = self.wl.season_news(entry, later)                          # about another season
+        self.assertEqual((True, False, None, None), (n["ended"], n["applies"], n["next_at"], n["episodes"]))
+        self.assertEqual(None, self.wl.season_news(entry, {})["ended"])
+
+
+class AniListCountTests(Base):
+    def entry(self, watched=(9, 10)):
+        return {"url": URL, "title": "Show", "parts": [{"first_ep": 9, "max_ep": 10,
+                                                        "watched": list(watched)}]}
+
+    def test_fewer_episodes_than_anilist_lists_isnt_finished(self):
+        # BLEACH Kashin-tan: the site's list read early (Ep 9-10), AniList: 13.
+        self.assertFalse(self.wl.is_finished(self.entry(), ended=True, total=13))
+        self.assertTrue(self.wl.is_finished(self.entry(), ended=True, total=2))   # counted, not numbered
+        self.assertTrue(self.wl.is_finished(self.entry(), ended=True, total=None))
+
+    def test_the_library_moves_it_back(self):
+        from utils.watch_later import _load, _save
+        data = _load()
+        data["entries"].append(dict(self.entry(), status=self.wl.COMPLETED, domain="witanime.site",
+                                    history=[]))
+        _save(data)
+        self.shows = {URL: {"anilist_id": 10, "state": {"kind": "finished", "anilist_id": 10,
+                                                        "season_title": "Show", "episodes": 13}}}
+        self.assertEqual([URL], self.wl.reconcile_statuses())
+        self.assertEqual(self.wl.WATCHING, self.wl.find(URL)["status"])
+
+
+class AiringRefreshTests(Base):
+    def test_which_lists_are_read_again(self):
+        self.linked(max_ep=5)
+        now = 2_000_000_000
+        e = self.wl.find(URL)
+        checked = e["parts_checked_at"]                               # set_parts noted the read
+        self.assertGreater(checked, 0)
+        self.shows = airing_news(next_at=checked + 10)                 # a new episode since
+        self.assertEqual([URL], self.wl.airing_due(now=now))
+        self.shows = airing_news(next_at=checked - 10)                 # read after it aired
+        self.assertEqual([], self.wl.airing_due(now=now))
+        self.shows = airing_news(next_at=now + 3600)                   # not out yet
+        self.assertEqual([], self.wl.airing_due(now=now))
+        self.shows = airing_news(next_at=checked + 10, kind="finished")
+        self.assertEqual([], self.wl.airing_due(now=now))
+
+    def test_a_folder_only_anime_has_no_page_to_read(self):
+        from utils.watch_later import _load, _save
+        data = _load()
+        data["entries"].append({"url": "local://Show", "title": "Show", "status": "watching",
+                                "parts": [{"max_ep": 3}], "history": []})
+        _save(data)
+        self.shows = airing_news(next_at=1, url="local://Show")
+        self.assertEqual([], self.wl.airing_due(now=2_000_000_000))
+
+    def test_the_library_reads_them_one_at_a_time(self):
+        import types
+        from ui.watch_later_tab import WatchLaterWidget
+        self.linked(max_ep=5)
+        fake = types.SimpleNamespace(_detect=mock.Mock())
+        fake._next_airing = lambda: WatchLaterWidget._next_airing(fake)
+        with mock.patch.object(self.wl, "airing_due", return_value=[URL, "https://gone/", URL]):
+            WatchLaterWidget._refresh_airing(fake)
+            self.assertEqual(1, fake._detect.call_count)               # one browser at a time
+            WatchLaterWidget._refresh_airing(fake)                      # while busy: no second round
+            self.assertEqual(1, fake._detect.call_count)
+            after = fake._detect.call_args.kwargs["after"]
+            after()                                                    # done: the next one (gone skipped)
+            self.assertEqual(2, fake._detect.call_count)
+            fake._detect.call_args.kwargs["after"]()
+            self.assertFalse(fake._airing_busy)
+
+    def test_the_library_starts_it_when_it_opens(self):
+        import inspect
+        from ui import watch_later_tab
+        src = inspect.getsource(watch_later_tab.WatchLaterWidget.showEvent)
+        self.assertIn("self._refresh_airing", src)
+
+
 class SourcesTests(Base):
     def test_a_scanned_folder_knows_its_final_episode(self):
         from utils import library_scan

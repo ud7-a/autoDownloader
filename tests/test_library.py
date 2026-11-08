@@ -101,7 +101,7 @@ class WatchLaterTests(unittest.TestCase):
     def test_progress_log_ticks_episodes_and_completes(self):
         from unittest import mock
         wl = self.wl
-        p = mock.patch.object(wl, "season_ended", return_value=True)   # the anime is over
+        p = mock.patch.object(wl, "season_news", return_value={"ended": True, "episodes": None})  # over
         p.start()
         self.addCleanup(p.stop)
         profile = self._linked(max_ep=2)
@@ -215,7 +215,7 @@ class WatchLaterTests(unittest.TestCase):
     def test_manual_status_is_not_undone_by_a_recompute(self):
         from unittest import mock
         wl = self.wl
-        p = mock.patch.object(wl, "season_ended", return_value=True)   # the anime is over
+        p = mock.patch.object(wl, "season_news", return_value={"ended": True, "episodes": None})  # over
         p.start()
         self.addCleanup(p.stop)
         profile = self._linked(max_ep=1)

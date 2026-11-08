@@ -1291,6 +1291,8 @@ class WatchLaterWidget(QWidget):
         self._poll_progress(refresh=False)
         self.refresh()
         self._log_timer.start(LOG_POLL_MS)
+        # Airing anime with a new episode out: read their episode lists again.
+        QTimer.singleShot(3000, self._refresh_airing)
         # Finding mpv.net reads the registry: off the first paint, and once per
         # visit while it is missing -- never on the 5-second timer.
         QTimer.singleShot(0, self._check_mpv)
@@ -1623,8 +1625,9 @@ class WatchLaterWidget(QWidget):
                         position=InfoBarPosition.TOP, duration=3000, parent=self.window())
         self._detect(url)
 
-    def _detect(self, url, then=None):
-        """Look up the anime's seasons/episodes; `then(entry)` runs on success."""
+    def _detect(self, url, then=None, after=None):
+        """Look up the anime's seasons/episodes; `then(entry)` runs on success,
+        `after()` once it's over either way."""
         from ui.search_tab import AnimeDetailsThread
         th = AnimeDetailsThread(url)
         self.spinner.show()
@@ -1636,6 +1639,8 @@ class WatchLaterWidget(QWidget):
             entry = wl.find(url)
             if then and entry:
                 then(entry)
+            if after:
+                after()
 
         def failed(msg):
             self._thread_done(th)
@@ -1643,11 +1648,32 @@ class WatchLaterWidget(QWidget):
                 from ui.search_tab import friendly_browser_error
                 InfoBar.error("Couldn't find episodes", friendly_browser_error(msg, url),
                               position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+            if after:
+                after()
 
         th.finished.connect(done)
         th.error.connect(failed)
         self._threads.append(th)
         th.start()
+
+    def _refresh_airing(self):
+        """Read the episode list again of each airing anime with a new episode
+        out since the last read (wl.airing_due), quietly, one at a time: each read
+        opens a browser. Once per new episode -- set_parts notes the time."""
+        if getattr(self, "_airing_busy", False):
+            return                                   # a round is still going
+        self._airing_queue = wl.airing_due()
+        self._next_airing()
+
+    def _next_airing(self):
+        self._airing_busy = False
+        queue = getattr(self, "_airing_queue", None) or []
+        while queue:
+            url = queue.pop(0)
+            if wl.find(url) is not None:
+                self._airing_busy = True
+                self._detect(url, after=self._next_airing)
+                return
 
     def _thread_done(self, th):
         try:

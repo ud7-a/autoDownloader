@@ -304,7 +304,10 @@ def describe(newest, source):
     AniList link."""
     name = display_title(newest)
     status = newest.get("status")
+    # episodes: the season's length on AniList (None while unknown), for the
+    # Library's "Completed" (utils/watch_later.is_finished).
     base = {"season_title": name, "anilist_id": newest.get("id"),
+            "episodes": newest.get("episodes") or None,
             "site_url": newest.get("siteUrl") or f"https://anilist.co/anime/{newest.get('id')}"}
     if status == "RELEASING":
         nxt = newest.get("nextAiringEpisode") or {}
@@ -314,9 +317,11 @@ def describe(newest, source):
             when = _when_epoch(nxt["airingAt"])
         else:
             headline, when = f"{name} is airing.", ""
-        # next_at: when the next episode airs, for the tab's order (soonest first).
+        # next_at / next_ep: when the next episode airs and which it is, for the
+        # tab's order (soonest first) and the Library's "Airing" line.
         return {**base, "kind": AIRING, "headline": headline, "when": when,
                 "next_at": int(nxt["airingAt"]) if nxt.get("airingAt") else None,
+                "next_ep": nxt.get("episode"),
                 "detail": f"Started {started}" if started else "Airing now",
                 "key": f"{AIRING}|{newest.get('id')}"}
     if status == "NOT_YET_RELEASED":

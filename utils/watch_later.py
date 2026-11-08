@@ -312,6 +312,7 @@ def set_parts(url, detected):
         if e is None:
             return False
         e["parts"] = merge_parts(e.get("parts"), detected)
+        e["parts_checked_at"] = time.time()        # when the episode list was read (airing_due)
         _absorb_duplicates(data, e)
         _save(data)
         return True
@@ -576,14 +577,28 @@ def _grow_known(part, episodes):
         part["max_ep"] = top
 
 
-def season_ended(entry, shows=None):
-    """Has the anime stopped airing? True, False, or None when nothing says.
+def _news_shows(shows):
+    """anime_news's records, read from its file when not given ({} if it can't be)."""
+    if shows is not None:
+        return shows if isinstance(shows, dict) else {}
+    try:
+        from utils import anime_news
+        return anime_news.load()["shows"]
+    except Exception:
+        return {}
 
-    From Anime news (utils/anime_news.py), which knows the state of the anime's
-    NEWEST season on AniList. Which season this entry is comes from season
-    numbers, not from the AniList match: news matches a title to the anime's
-    first season ("Black Clover 2nd Season" -> "Black Clover") and follows the
-    sequels from there. So:
+
+def season_news(entry, shows=None):
+    """What Anime news knows about this entry's own season:
+        ended     True, False, or None when nothing says
+        applies   news describes this very season (so next_at, next_ep, when and
+                  episodes are about it)
+        kind, next_at, next_ep, when, episodes   from that state when it applies
+
+    Anime news knows the state of the anime's NEWEST season on AniList. Which
+    season this entry is comes from season numbers, not from the AniList match:
+    news matches a title to the anime's first season ("Black Clover 2nd Season" ->
+    "Black Clover") and follows the sequels from there. So:
       * the newest season is this one (same AniList entry, or the same season
         number, "2nd Season" = "Season 2" = "II"): its state decides -- airing or
         coming means it hasn't ended;
@@ -591,57 +606,84 @@ def season_ended(entry, shows=None):
         holds the newer seasons and the newest is still airing or coming;
       * anything else (on hiatus, cancelled, numbers that don't tell): None.
     `shows`: anime_news's records (read from its file when not given)."""
-    if shows is None:
-        try:
-            from utils import anime_news
-            shows = anime_news.load()["shows"]
-        except Exception:
-            return None
-    rec = shows.get(entry.get("url")) if isinstance(shows, dict) else None
+    out = {"ended": None, "applies": False, "kind": None, "next_at": None, "next_ep": None,
+           "when": "", "episodes": None}
+    rec = _news_shows(shows).get(entry.get("url"))
     state = (rec or {}).get("state") or {}
     kind = state.get("kind")
     if not rec or not rec.get("anilist_id") or kind not in ("airing", "coming", "finished", "waiting"):
-        return None
+        return out
     airing = kind in ("airing", "coming")
     if state.get("anilist_id") == rec.get("anilist_id"):
-        return not airing
-    from core.schedule import season_number
-    mine = season_number(entry.get("title") or "") or 1
-    newest = season_number(state.get("season_title") or "") or 1
-    if mine < newest:
-        return not (airing and len(entry.get("parts") or []) > 1)
-    if mine == newest > 1:
-        return not airing
-    return None
+        applies = True
+    else:
+        from core.schedule import season_number
+        mine = season_number(entry.get("title") or "") or 1
+        newest = season_number(state.get("season_title") or "") or 1
+        if mine < newest:
+            out["ended"] = not (airing and len(entry.get("parts") or []) > 1)
+            return out
+        applies = mine == newest > 1
+    if not applies:
+        return out
+    episodes = state.get("episodes")
+    out.update(ended=not airing, applies=True, kind=kind, when=state.get("when") or "",
+               next_at=state.get("next_at") if isinstance(state.get("next_at"), (int, float)) else None,
+               next_ep=state.get("next_ep"),
+               episodes=int(episodes) if isinstance(episodes, int) and episodes > 0 else None)
+    return out
+
+
+def season_ended(entry, shows=None):
+    """Has the anime stopped airing? True, False, or None (see season_news)."""
+    return season_news(entry, shows)["ended"]
+
+
+def _known_eps(part):
+    """A season's episodes known to exist: the site's count, and up to the one it
+    marked as the last."""
+    first = int(part.get("first_ep") or 1)
+    return set(_total_eps(part)) | set(range(first, int(part.get("final_ep") or 0) + 1))
 
 
 def all_watched(entry):
-    """Every episode known to exist is watched (and at least one is known): the
-    site's count, and up to the episode it marked as the last one."""
-    known = [(p, set(_total_eps(p)) | set(range(int(p.get("first_ep") or 1),
-                                                   int(p.get("final_ep") or 0) + 1)))
-             for p in entry.get("parts") or []]
+    """Every episode known to exist is watched (and at least one is known)."""
+    known = [(p, _known_eps(p)) for p in entry.get("parts") or []]
     if not any(eps for _p, eps in known):
         return False
     return all(eps <= set(p.get("watched", [])) for p, eps in known)
 
 
+def _short_of_anilist(entry, total):
+    """The season on AniList has more episodes than the Library knows of: its
+    list is stale (a season finished on AniList while the site's list was read
+    early -- BLEACH Kashin-tan, "2 of 2 watched" of 13). Counted, not numbered:
+    sites number some seasons on from the last (Ep 9 first)."""
+    parts = entry.get("parts") or []
+    return bool(total and parts and len(_known_eps(parts[-1])) < total)
+
+
 _ASK = object()
 
 
-def is_finished(entry, ended=_ASK):
+def is_finished(entry, ended=_ASK, total=_ASK):
     """Every episode is watched AND the anime is over.
 
     "Every known episode watched" alone moved airing anime to Completed: the
     known episodes of an airing season are only the ones out so far. So it also
-    takes knowing the season ended -- Anime news says so (season_ended), or the
-    site marked its last episode (part["final_ep"], from the "(Final)" download).
-    Anime news saying it is still airing wins over everything."""
+    takes knowing the season ended -- Anime news says so (season_news), or the
+    site marked its last episode (part["final_ep"], from the "(Final)" download)
+    -- and not knowing of more episodes than the Library has (AniList's count,
+    `total`). Anime news saying it is still airing wins over everything."""
     parts = entry.get("parts") or []
     if not all_watched(entry):
         return False
-    if ended is _ASK:
-        ended = season_ended(entry)
+    if ended is _ASK or total is _ASK:
+        news = season_news(entry)
+        ended = news["ended"] if ended is _ASK else ended
+        total = news["episodes"] if total is _ASK else total
+    if _short_of_anilist(entry, total):
+        return False
     if ended is not None:
         return ended
     return bool(parts and parts[-1].get("final_ep"))
@@ -663,17 +705,12 @@ def _on_watched(entry):
 
 def reconcile_statuses(shows=None):
     """Statuses the app set, put right with what is known now (the Library calls
-    this when it opens): an anime in Completed that is still airing, or has
-    episodes not watched yet (moved there while its count was stale), goes back
-    to Watching; one whose every episode is watched moves to Completed once it is
-    known to be over. A status the user chose is left alone. Returns the urls
-    that moved."""
-    if shows is None:
-        try:
-            from utils import anime_news
-            shows = anime_news.load()["shows"]
-        except Exception:
-            shows = {}
+    this when it opens): an anime in Completed that is still airing, has
+    episodes not watched yet (moved there while its count was stale), or has
+    fewer episodes than AniList lists goes back to Watching; one whose every
+    episode is watched moves to Completed once it is known to be over. A status
+    the user chose is left alone. Returns the urls that moved."""
+    shows = _news_shows(shows)
     moved, grown = [], False
     with _lock:
         data = _load()
@@ -686,11 +723,12 @@ def reconcile_statuses(shows=None):
                     grown |= int(part.get("max_ep") or 0) != before
             if e.get("status_by_user") or e.get("status") == LATER:
                 continue
-            ended = season_ended(e, shows)
-            finished = is_finished(e, ended)
+            news = season_news(e, shows)
+            finished = is_finished(e, news["ended"], news["episodes"])
             # Completed with nothing known either way and every episode watched:
             # left as it is (it may well be over).
-            if e.get("status") == COMPLETED and not finished and (ended is False or not all_watched(e)):
+            if e.get("status") == COMPLETED and not finished and (
+                    news["ended"] is False or not all_watched(e) or _short_of_anilist(e, news["episodes"])):
                 e["status"] = WATCHING
                 moved.append(e["url"])
             elif e.get("status") == WATCHING and finished:
@@ -699,6 +737,27 @@ def reconcile_statuses(shows=None):
         if moved or grown:
             _save(data)
     return moved
+
+
+def airing_due(shows=None, now=None):
+    """Library anime whose episode list to read again: airing (Anime news, this
+    very season), a new episode out since the list was last read (news' next
+    episode time has passed), and an anime page to read it from. The list is
+    otherwise only read on "Refresh episodes", so an airing anime's unwatched
+    new episodes stayed unknown to the Library."""
+    shows = _news_shows(shows)
+    now = time.time() if now is None else now
+    due = []
+    for e in entries():
+        url = e.get("url") or ""
+        if not url.startswith("http") or not e.get("parts"):
+            continue
+        news = season_news(e, shows)
+        if news["kind"] != "airing" or not news["next_at"] or news["next_at"] > now:
+            continue
+        if float(e.get("parts_checked_at") or 0) < news["next_at"]:
+            due.append(url)
+    return due
 
 
 def _locate_template(data, template):
