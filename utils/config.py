@@ -56,6 +56,13 @@ app_settings = {
     # A Watchlist or Discord download whose episode is only out in HD so far:
     # "ask", "hd" (download HD now) or "wait" (for FHD). See core/hd_choice.py.
     "hd_fallback_choice": "ask",
+    # Where the Downloader gets episodes: "site" (the profile's site) or "torrent"
+    # (Nyaa, core/torrent.py). Torrent episodes without an Arabic track get an
+    # Arabic subtitle file from SubDL, or translated by DeepL (utils/arabic_subs.py).
+    "download_source": "site",
+    "torrent_quality": "1080p",
+    "subdl_api_key": "",
+    "deepl_api_key": "",
     # Followed anime for the new-episode watcher. Each entry:
     # {"title", "url", "domain", "seen_max", "latest_template", "latest_max", "checked"}
     "watchlist": [],
@@ -65,6 +72,10 @@ app_settings = {
     "cloud_subscriber_id": "",
     "cloud_token": "",
 }
+
+# Kept obfuscated on disk (encrypt_webhook), cleartext in memory.
+OBFUSCATED_SETTINGS = ("discord_webhook", "cloud_token", "subdl_api_key", "deepl_api_key")
+
 
 def encrypt_webhook(url):
     if not url: return ""
@@ -263,11 +274,10 @@ def load_config():
                         w["domain"] = "witanime.site"
                         needs_save = True
 
-                # Decrypt webhook and cloud token back to cleartext in-memory
-                if app_settings.get("discord_webhook"):
-                    app_settings["discord_webhook"] = decrypt_webhook(app_settings["discord_webhook"])
-                if app_settings.get("cloud_token"):
-                    app_settings["cloud_token"] = decrypt_webhook(app_settings["cloud_token"])
+                # Decrypt webhook, cloud token and API keys back to cleartext in-memory
+                for key in OBFUSCATED_SETTINGS:
+                    if app_settings.get(key):
+                        app_settings[key] = decrypt_webhook(app_settings[key])
 
                 if "custom_sound_path" in saved_settings and saved_settings["custom_sound_path"]:
                     old_path = saved_settings["custom_sound_path"]
@@ -714,10 +724,9 @@ def save_config():
         with config_lock:
             # Create a safe deep copy to obfuscate webhook and tokens on-disk only
             settings_to_save = dict(app_settings)
-            if settings_to_save.get("discord_webhook"):
-                settings_to_save["discord_webhook"] = encrypt_webhook(settings_to_save["discord_webhook"])
-            if settings_to_save.get("cloud_token"):
-                settings_to_save["cloud_token"] = encrypt_webhook(settings_to_save["cloud_token"])
+            for key in OBFUSCATED_SETTINGS:
+                if settings_to_save.get(key):
+                    settings_to_save[key] = encrypt_webhook(settings_to_save[key])
 
             # Transient profiles (e.g. one-off Watchlist downloads) live in memory
             # only -- never persist them to disk.

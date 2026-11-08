@@ -533,6 +533,21 @@ def part_sources(part, download_dir):
     return out
 
 
+def note_downloaded(profile, episodes):
+    """Episodes of `profile` downloaded from somewhere other than its site (a
+    torrent): the Library's episode count grows, its site notes stay as they are."""
+    episodes = sorted({int(e) for e in episodes or []})
+    if not episodes:
+        return
+    with _lock:
+        data = _load()
+        _e, part = _locate_profile(data, profile)
+        if part is None:
+            return
+        _grow_known(part, episodes)
+        _save(data)
+
+
 def record_sources(profile, episodes, template, folder, final=None):
     """Downloads finished: note each episode's site on its Library entry (when the
     anime is there) and in its folder. Called from the download engine. `final`:

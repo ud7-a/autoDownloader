@@ -1,0 +1,429 @@
+"""The Downloader's Torrent source: Nyaa releases (core/torrent.py), the run
+(core/torrent_engine.py) and Arabic subtitles (utils/arabic_subs.py).
+
+Run with: py -m unittest discover -s tests
+"""
+
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+import zipfile
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+__import__("tests")
+
+from core import torrent  # noqa: E402
+from utils import arabic_subs as subs  # noqa: E402
+
+FRIEREN_10 = "[Erai-raws] Sousou no Frieren 2nd Season - 10 [1080p CR WEB-DL AVC AAC][MultiSub][5A357DEE]"
+SP_10 = "[SubsPlease] Sousou no Frieren S2 - 10 (1080p) [7D35515E].mkv"
+
+
+def rss(*items):
+    """A Nyaa RSS feed: items are (title, seeders, id)."""
+    body = "".join(
+        f"<item><title>{t}</title><link>https://nyaa.si/download/{i}.torrent</link>"
+        f"<guid isPermaLink=\"true\">https://nyaa.si/view/{i}</guid>"
+        f"<nyaa:seeders>{s}</nyaa:seeders><nyaa:infoHash>{i:040x}</nyaa:infoHash>"
+        f"<nyaa:size>1.4 GiB</nyaa:size></item>" for t, s, i in items)
+    return (f'<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>{body}'
+            "</channel></rss>").encode()
+
+
+class ParseTitleTests(unittest.TestCase):
+    def test_the_groups_patterns(self):
+        sp = torrent.parse_title(SP_10)
+        self.assertEqual(("SubsPlease", "Sousou no Frieren S2", 2, 10, "1080p", False),
+                         (sp["group"], sp["name"], sp["season"], sp["ep"], sp["res"], sp["multisub"]))
+        er = torrent.parse_title(FRIEREN_10)
+        self.assertEqual(("Erai-raws", 2, 10, True), (er["group"], er["season"], er["ep"], er["multisub"]))
+        old = torrent.parse_title("[Erai-raws] Sousou no Frieren - 05 [1080p][Multiple Subtitle] "
+                                  "[ENG][POR-BR][ARA][FRE]")
+        self.assertEqual((1, 5, True, True), (old["season"], old["ep"], old["multisub"], old["arabic_title"]))
+        self.assertEqual(1150, torrent.parse_title("[Erai-raws] One Piece - 1150 [1080p]")["ep"])
+        self.assertEqual(3, torrent.parse_title("[SubsPlease] Show - 03v2 (720p) [AB].mkv")["ep"])
+
+    def test_batches_and_unreadable_names_are_left_out(self):
+        self.assertIsNone(torrent.parse_title("[SubsPlease] Sousou no Frieren S2 (01-10) (1080p) [Batch]"))
+        self.assertIsNone(torrent.parse_title("Sousou no Frieren complete"))
+
+    def test_same_show_ignores_season_words(self):
+        self.assertTrue(torrent.same_show("Sousou no Frieren S2", ["Sousou no Frieren 2nd Season"]))
+        self.assertFalse(torrent.same_show("Sousou no Frieren", ["One Piece"]))
+
+
+class FindReleaseTests(unittest.TestCase):
+    NAMES = ["Sousou no Frieren 2nd Season"]
+
+    def fake(self, feed, pages=None):
+        calls = []
+
+        def get(url, timeout=None):
+            calls.append(url)
+            if "page=rss" in url:
+                return feed
+            return (pages or {}).get(url, b"")
+        return get, calls
+
+    def test_ranks_quality_then_group_then_seeders_and_skips_the_rest(self):
+        releases = torrent.search("x", self.fake(rss(
+            (SP_10, 600, 1), (FRIEREN_10, 500, 2),
+            ("[Erai-raws] Sousou no Frieren 2nd Season - 10 [720p][MultiSub]", 900, 3),
+            ("[Other] Sousou no Frieren S2 - 10 (1080p)", 2000, 4),
+            ("[SubsPlease] Sousou no Frieren S2 - 09 (1080p)", 700, 5),       # another episode
+            ("[SubsPlease] Sousou no Frieren - 10 (1080p)", 700, 6),          # season 1
+            ("[SubsPlease] One Piece - 10 (1080p)", 700, 7),                   # another show
+            ("[Erai-raws] Sousou no Frieren 2nd Season - 10 [1080p] dead", 0, 8)))[0])
+        ranked = torrent.candidates(releases, self.NAMES, 2, 10)
+        self.assertEqual([2, 1, 4, 3], [int(r["torrent"].split("/")[-1].split(".")[0]) for r in ranked])
+
+    def test_a_release_with_an_arabic_track_wins(self):
+        page = b'<div id="torrent-description">**English** (CR), ASS **Arabic** (CR), ASS</div>'
+        get, calls = self.fake(rss((SP_10, 900, 1), (FRIEREN_10, 500, 2)),
+                               {"https://nyaa.si/view/2": page})
+        r = torrent.find_release(self.NAMES, 2, 10, get=get, gap=0)
+        self.assertEqual((FRIEREN_10, True), (r["title"], r["arabic"]))
+        self.assertEqual("https://nyaa.si/download/2.torrent", r["torrent"])
+
+    def test_no_arabic_track_takes_the_best_and_nothing_found_is_none(self):
+        get, _ = self.fake(rss((SP_10, 900, 1), (FRIEREN_10, 500, 2)),
+                           {"https://nyaa.si/view/2": b'<div id="torrent-description">English</div>'})
+        r = torrent.find_release(self.NAMES, 2, 10, get=get, gap=0)
+        self.assertEqual((FRIEREN_10, False), (r["title"], r["arabic"]))        # Erai first anyway
+        get, calls = self.fake(rss())
+        self.assertIsNone(torrent.find_release(self.NAMES + ["Frieren"], 2, 10, get=get, gap=0))
+        self.assertEqual(2, len(calls))                                        # each name searched
+
+    def test_unreachable_or_unreadable_raises(self):
+        with self.assertRaises(torrent.TorrentError):
+            torrent.search("x", lambda url, timeout=None: b"<html>not rss")
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
+            with self.assertRaises(torrent.TorrentError):
+                torrent._get("https://nyaa.si/?page=rss")
+
+    def test_show_names_from_the_library(self):
+        from utils import watch_later as wl
+        tmp = tempfile.mkdtemp(prefix="aed_tor_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(wl, "FILE", os.path.join(tmp, "wl.json")):
+            data = wl._load()
+            data["entries"].append({"url": "u", "title": "Frieren", "parts": [
+                {"profile": "Sousou no Frieren S2", "label": "Season 2"}]})
+            wl._save(data)
+            self.assertEqual((["Sousou no Frieren S2", "Frieren"], 2),
+                             torrent.show_names("Sousou no Frieren S2"))
+            self.assertEqual((["Other 3rd Season"], 3), torrent.show_names("Other 3rd Season"))
+
+
+# ------------------------------------------------------------------ Matroska
+
+def ebml(eid, payload):
+    if isinstance(payload, int):
+        payload = payload.to_bytes(max(1, (payload.bit_length() + 7) // 8), "big")
+    if isinstance(payload, str):
+        payload = payload.encode()
+    return eid + b"\x01" + len(payload).to_bytes(7, "big") + payload
+
+
+def block(track, rel, data):
+    return bytes([0x80 | track]) + rel.to_bytes(2, "big", signed=True) + b"\x00" + data
+
+
+ASS_HEADER = ("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname\n"
+              "Style: Default,Arial\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, "
+              "MarginR, MarginV, Effect, Text")
+
+
+def make_mkv(path, arabic=False, lines=(("Hello", 1.0), ("{\\an8}Second\\Nline", 5.0))):
+    track = lambda n, kind, codec, lang, private=b"": ebml(b"\xAE", (                 # noqa: E731
+        ebml(b"\xD7", n) + ebml(b"\x83", kind) + ebml(b"\x86", codec) + ebml(b"\x22\xB5\x9C", lang)
+        + (ebml(b"\x63\xA2", private) if private else b"")))
+    tracks = track(1, 1, "V_MPEG4/ISO/AVC", "und") + track(2, 17, "S_TEXT/ASS", "eng", ASS_HEADER.encode())
+    if arabic:
+        tracks += track(3, 17, "S_TEXT/ASS", "ara", ASS_HEADER.encode())
+    groups = b"".join(
+        ebml(b"\xA0", ebml(b"\xA1", block(2, int(t * 1000) - 1000, f"{i},0,Default,,0,0,0,,{text}".encode()))
+             + ebml(b"\x9B", 2000))
+        for i, (text, t) in enumerate(lines))
+    cluster = ebml(b"\x1F\x43\xB6\x75", ebml(b"\xE7", 1000) + ebml(b"\xA3", block(1, 0, b"\0" * 5000))
+                   + groups)
+    segment = (ebml(b"\x15\x49\xA9\x66", ebml(b"\x2A\xD7\xB1", 1_000_000))
+               + ebml(b"\x16\x54\xAE\x6B", tracks) + cluster)
+    with open(path, "wb") as f:
+        f.write(ebml(b"\x1A\x45\xDF\xA3", ebml(b"\x42\x82", "matroska")) + ebml(b"\x18\x53\x80\x67", segment))
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="aed_subs_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.video = os.path.join(self.tmp, "Show Ep10.mkv")
+
+
+class MatroskaTests(Tmp):
+    def test_subtitle_tracks_and_their_lines(self):
+        make_mkv(self.video)
+        tracks = subs.subtitle_tracks(self.video)
+        self.assertEqual([(2, "S_TEXT/ASS", "eng")], [(t["number"], t["codec"], t["lang"]) for t in tracks])
+        self.assertFalse(any(subs.is_arabic(t) for t in tracks))
+        cues = subs.extract_track(self.video, 2)
+        self.assertEqual([(1.0, 3.0), (5.0, 7.0)], [(round(s, 3), round(e, 3)) for s, e, _d in cues])
+        ass = subs.track_to_ass(tracks[0], cues)
+        self.assertIn("[V4+ Styles]", ass)
+        self.assertIn("Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Hello", ass)
+        self.assertEqual([1.0, 5.0], subs.starts(ass))
+
+    def test_an_arabic_track_is_seen_and_other_files_have_none(self):
+        make_mkv(self.video, arabic=True)
+        self.assertTrue(any(subs.is_arabic(t) for t in subs.subtitle_tracks(self.video)))
+        mp4 = os.path.join(self.tmp, "x.mp4")
+        with open(mp4, "wb") as f:
+            f.write(b"\0" * 100)
+        self.assertEqual([], subs.subtitle_tracks(mp4))
+
+
+SRT = "1\n00:00:03,000 --> 00:00:05,000\nمرحبا\n\n2\n00:00:07,000 --> 00:00:09,000\nسطر\n"
+
+
+class TimingTests(unittest.TestCase):
+    def test_offset_found_and_shifted(self):
+        offset, share = subs.best_offset([1.0, 5.0, 9.0, 20.0], subs.starts(SRT))
+        self.assertEqual((-2.0, 1.0), (offset, share))
+        shifted = subs.shift(SRT, offset)
+        self.assertIn("00:00:01,000 --> 00:00:03,000", shifted)
+        self.assertEqual([1.0, 5.0], subs.starts(shifted))
+        ass = "Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,x"
+        self.assertIn("0:00:08.50,0:00:11.00", subs.shift(ass, -1.5))
+
+    def test_unrelated_timings_dont_agree(self):
+        _offset, share = subs.best_offset([1.0, 50.0], [3.0, 7.0, 13.0, 31.0])
+        self.assertLess(share, subs.ALIGN_NEEDED)
+        self.assertEqual((0.0, 0.0), subs.best_offset([], [1.0]))
+
+    def test_zip_with_the_season_picks_the_episode(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("Show - 09.srt", "x")
+            z.writestr("Show - 10.srt", SRT.encode("cp1256"))
+        text, ext = subs.subtitle_from_zip(buf.getvalue(), 10)
+        self.assertEqual(".srt", ext)
+        self.assertIn("مرحبا", text)                                       # cp1256 read right
+        self.assertIsNone(subs.subtitle_from_zip(b"not a zip", 10))
+
+
+class TranslateTests(unittest.TestCase):
+    def test_lines_translated_with_their_position_tags(self):
+        ass = ("[Events]\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Hello\\Nthere\n"
+               "Dialogue: 0,0:00:04.00,0:00:05.00,Sign,,0,0,0,,{\\p1}m 0 0 l 10 10\n"
+               "Dialogue: 0,0:00:06.00,0:00:07.00,Default,,0,0,0,,Bye, friend")
+        seen = []
+
+        def translate(lines):
+            seen.extend(lines)
+            return [f"AR({line})" for line in lines]
+        out = subs.translate_ass(ass, translate)
+        self.assertEqual(["Hello\nthere", "Bye, friend"], seen)
+        self.assertIn(",,{\\an8}AR(Hello\\Nthere)", out)
+        self.assertIn("{\\p1}m 0 0 l 10 10", out)                          # drawing untouched
+        self.assertIn(",,AR(Bye, friend)", out)
+
+    def test_deepl_free_key_host_and_batches(self):
+        calls = []
+
+        def request(url, data=None, headers=None):
+            body = json.loads(data)
+            calls.append((url, headers["Authorization"], len(body["text"]), body["target_lang"]))
+            return json.dumps({"translations": [{"text": "ع"} for _ in body["text"]]}).encode()
+        out = subs.deepl_translate("abc:fx", ["x"] * 120, request)
+        self.assertEqual(120, len(out))
+        self.assertEqual([50, 50, 20], [c[2] for c in calls])
+        self.assertEqual(("https://api-free.deepl.com/v2/translate", "DeepL-Auth-Key abc:fx", "AR"),
+                         (calls[0][0], calls[0][1], calls[0][3]))
+        subs.deepl_translate("pro-key", ["x"], request)
+        self.assertTrue(calls[-1][0].startswith("https://api.deepl.com/"))
+
+    def test_subdl_search(self):
+        seen = []
+
+        def request(url, data=None, headers=None):
+            seen.append(url)
+            return json.dumps({"subtitles": [
+                {"release_name": "[Erai-raws] Show - 10", "url": "/subtitle/1-2.zip", "episode": 10},
+                {"release_name": "other ep", "url": "/subtitle/3.zip", "episode": 9},
+                {"release_name": "season pack", "url": "/subtitle/4.zip", "episode": None}]}).encode()
+        found = subs.subdl_search("KEY", "Show", 2, 10, request)
+        self.assertEqual(["https://dl.subdl.com/subtitle/1-2.zip", "https://dl.subdl.com/subtitle/4.zip"],
+                         [s["url"] for s in found])
+        self.assertIn("languages=AR", seen[0])
+        self.assertIn("season_number=2", seen[0])
+
+
+class EnsureArabicTests(Tmp):
+    def zip_of(self, text, name="Show - 10.srt"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(name, text)
+        return buf.getvalue()
+
+    def request(self, srt, translated=None):
+        calls = []
+
+        def request(url, data=None, headers=None):
+            calls.append(url)
+            if "api.subdl.com" in url:
+                return json.dumps({"subtitles": [{"release_name": "x", "url": "/s.zip", "episode": 10}]}).encode()
+            if "dl.subdl.com" in url:
+                return self.zip_of(srt)
+            body = json.loads(data)
+            return json.dumps({"translations": [{"text": "مترجم"} for _ in body["text"]]}).encode()
+        return request, calls
+
+    def test_a_video_with_an_arabic_track_needs_nothing(self):
+        make_mkv(self.video, arabic=True)
+        self.assertEqual("track", subs.ensure_arabic(self.video, ["Show"], 1, 10, "k", "k",
+                                                     request=mock.Mock(side_effect=AssertionError)))
+
+    def test_subdl_lined_up_with_the_release(self):
+        make_mkv(self.video)                                           # English at 1 s and 5 s
+        request, _calls = self.request(SRT)                            # Arabic at 3 s and 7 s
+        self.assertEqual("subdl", subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request))
+        with open(subs.sidecar(self.video, ".srt"), encoding="utf-8-sig") as f:
+            self.assertEqual([1.0, 5.0], subs.starts(f.read()))
+        self.assertEqual("file", subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request))
+
+    def test_subdl_that_doesnt_line_up_falls_back_to_deepl(self):
+        make_mkv(self.video)
+        wrong = "1\n00:00:02,000 --> 00:00:03,000\nx\n\n2\n00:01:40,000 --> 00:01:41,000\ny\n"
+        request, calls = self.request(wrong)
+        self.assertEqual("deepl", subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "DL:fx",
+                                                     request=request))
+        with open(subs.sidecar(self.video, ".ass"), encoding="utf-8-sig") as f:
+            out = f.read()
+        self.assertIn("Default,,0,0,0,,مترجم", out)
+        self.assertIn("{\\an8}مترجم", out)
+        self.assertFalse(os.path.exists(subs.sidecar(self.video, ".srt")))
+
+    def test_no_keys_or_services_down_leave_it_alone(self):
+        make_mkv(self.video)
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10))
+        down = mock.Mock(side_effect=subs.SubsError("HTTP 403"))
+        notes = []
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "DL", request=down,
+                                             status=notes.append))
+        self.assertTrue(any("SubDL: HTTP 403" in n for n in notes))
+        self.assertTrue(any("DeepL: HTTP 403" in n for n in notes))
+
+
+# ------------------------------------------------------------------ the run
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="aed_torrun_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_seeding_stops_when_the_file_is_complete(self):
+        from core import torrent_engine as te
+        cmd = te.aria2_command("r.torrent", self.tmp)
+        self.assertIn("--seed-time=0", cmd)
+        self.assertIn("r.torrent", cmd)
+
+    def test_the_biggest_video_in_the_torrent(self):
+        from core import torrent_engine as te
+        os.makedirs(os.path.join(self.tmp, "sub"))
+        for name, size in (("a.mkv", 10), (os.path.join("sub", "b.mkv"), 50), ("c.txt", 99)):
+            with open(os.path.join(self.tmp, name), "wb") as f:
+                f.write(b"\0" * size)
+        self.assertTrue(te.video_in(self.tmp).endswith("b.mkv"))
+
+    def test_a_run_downloads_names_subtitles_and_reports(self):
+        from core import selenium_engine as se
+        from core import torrent_engine as te
+        from core.signals import signals
+        release = {"title": FRIEREN_10, "torrent": "https://nyaa.si/download/2.torrent", "hash": "ab" * 20,
+                   "group": "Erai-raws", "arabic": True}
+
+        def fake_download(ep, torrent_file, temp_dir, task_id):
+            with open(os.path.join(temp_dir, f"[Erai-raws] Show - {ep:02d}.mkv"), "wb") as f:
+                f.write(b"\0" * 100)
+            return True
+        finished, reports, history = [], [], []
+        signals.task_finished.connect(finished.append)
+        signals.run_report.connect(reports.append)
+        self.addCleanup(signals.task_finished.disconnect, finished.append)
+        self.addCleanup(signals.run_report.disconnect, reports.append)
+        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
+                mock.patch.object(te.torrent, "find_release",
+                                  side_effect=lambda n, s, ep, q, g: release if ep != 3 else None), \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
+                mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
+                mock.patch("utils.watch_later.note_downloaded") as noted, \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            te.run_torrent_task("Show", [1, 2, 3], self.tmp, "", "", 100,
+                                get=lambda url, timeout=None: b"d8:announce0:e")
+        folder = os.path.join(self.tmp, "Show")
+        self.assertEqual(["Show Ep1.mkv", "Show Ep2.mkv"], sorted(os.listdir(folder)))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, te.TEMP_DIR)))   # cleaned up
+        self.assertEqual([[3]], finished)
+        self.assertEqual([1, 2, 3], reports[0]["episodes"])
+        self.assertEqual(("Show", "1-3", "Partial"), history[0][:3])
+        self.assertIn("torrent", history[0][3])
+        noted.assert_called_once_with("Show", [1, 2])
+        self.assertFalse(se.cancel_event.is_set())
+
+    def test_subtitle_summary(self):
+        from core import torrent_engine as te
+        self.assertEqual("Arabic subtitles: in the video for Ep 1-2; translated by DeepL for Ep 3.",
+                         te.subtitle_summary({1: "track", 2: "track", 3: "deepl"}))
+        self.assertEqual("", te.subtitle_summary({}))
+
+
+class DownloaderTabTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_source_choice_shows_the_torrent_settings_and_starts_the_torrent_run(self):
+        from ui import downloader_tab as dt
+        from utils.config import app_settings
+        with mock.patch.object(dt, "save_config"):
+            tab = dt.DownloaderWidget()
+            tab._save_timer.stop()
+            self.addCleanup(tab.deleteLater)
+            tab.combo_source.setCurrentIndex(1)
+            self.assertEqual("torrent", app_settings["download_source"])
+            self.assertFalse(tab.torrent_box.isHidden())
+            tab.txt_deepl_key.setText(" key:fx ")
+            tab._save_torrent_settings()
+            self.assertEqual("key:fx", app_settings["deepl_api_key"])
+            started = threading.Event()
+            with mock.patch("core.torrent_engine.run_torrent_task",
+                            side_effect=lambda *a: started.set()) as run:
+                tab._begin_download({"site": "Show", "episodes_list": [1], "target_dir": self.tmp_dir(),
+                                     "headless": True, "webhook": "", "selected_sound": "", "volume": 100,
+                                     "concurrency": 1, "source": "torrent"})
+                self.assertTrue(started.wait(5))
+            self.assertEqual("Show", run.call_args[0][0])
+            self.assertEqual("torrent", app_settings["unfinished_session"]["source"])
+            tab.combo_source.setCurrentIndex(0)
+            self.assertTrue(tab.torrent_box.isHidden())
+            app_settings.pop("unfinished_session", None)
+
+    def tmp_dir(self):
+        d = tempfile.mkdtemp(prefix="aed_tab_")
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+
+if __name__ == "__main__":
+    unittest.main()

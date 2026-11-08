@@ -1,0 +1,493 @@
+"""Arabic subtitles for a torrent episode (core/torrent_engine.py).
+
+In order:
+  1. the file already has an Arabic track (Erai-raws' MultiSub releases carry
+     Crunchyroll's): nothing to do -- mpv.net picks it (slang in mpv.conf);
+  2. SubDL (a human translation, needs a free SubDL API key): its subtitle is
+     lined up with the release's own English track -- same lines at the same
+     moments, shifted by one offset -- and used only when most lines agree;
+  3. DeepL (machine translation, needs a DeepL API key): the release's English
+     track translated line by line, so it is always in sync.
+The result is saved beside the video as "<video name>.ar.ass" / ".ar.srt", which
+mpv.net loads on its own (sub-auto).
+
+Matroska is read here directly (tracks and subtitle blocks only; video and audio
+blocks are skipped over), so nothing needs installing.
+"""
+
+import io
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+from utils.config import APP_VERSION
+
+TIMEOUT = 30
+SUBDL_URL = "https://api.subdl.com/api/v1/subtitles"
+SUBDL_DOWNLOAD = "https://dl.subdl.com"
+SUBDL_TRIES = 3              # SubDL subtitles tried per episode
+ALIGN_TOLERANCE = 0.4        # s: a line "agrees" when it starts this close to an English one
+ALIGN_NEEDED = 0.6           # share of lines that must agree after the shift
+DEEPL_BATCH = 50             # lines per DeepL request
+
+ARABIC_CODES = ("ar", "ara", "arb")
+
+
+class SubsError(Exception):
+    """SubDL or DeepL couldn't be reached, refused the key, or ran out of quota."""
+
+
+# ------------------------------------------------------------------ Matroska
+
+_SEGMENT, _INFO, _SCALE = 0x18538067, 0x1549A966, 0x2AD7B1
+_TRACKS, _ENTRY, _NUMBER, _TYPE, _CODEC = 0x1654AE6B, 0xAE, 0xD7, 0x83, 0x86
+_LANG, _LANG_BCP, _NAME, _PRIVATE = 0x22B59C, 0x22B59D, 0x536E, 0x63A2
+_CLUSTER, _TIMESTAMP, _SIMPLE, _GROUP, _BLOCK, _DURATION = 0x1F43B675, 0xE7, 0xA3, 0xA0, 0xA1, 0x9B
+_TOP = {0x114D9B74, _INFO, _TRACKS, 0x1C53BB6B, _CLUSTER, 0x1941A469, 0x1043A770, 0x1254C367}
+_SUBTITLE_TYPE = 17
+
+
+def _vint(f, is_id):
+    from utils.library_scan import _ebml_vint
+    return _ebml_vint(f, is_id)
+
+
+def _children(f, start, end):
+    """(id, body start, size, unknown) of each element between start and end."""
+    pos = start
+    while pos < end:
+        f.seek(pos)
+        try:
+            eid, _ = _vint(f, True)
+            size, unknown = _vint(f, False)
+        except (EOFError, ValueError):
+            return
+        body = f.tell()
+        yield eid, body, size, unknown
+        if unknown:
+            return
+        pos = body + size
+
+
+def _uint(raw):
+    return int.from_bytes(raw, "big") if raw else 0
+
+
+def _segment(f):
+    """(body start, end) of the file's Segment, or None for a non-Matroska file."""
+    size = os.fstat(f.fileno()).st_size
+    if _vint(f, True)[0] != 0x1A45DFA3:
+        return None
+    head, _ = _vint(f, False)
+    f.seek(head, 1)
+    if _vint(f, True)[0] != _SEGMENT:
+        return None
+    seg, unknown = _vint(f, False)
+    body = f.tell()
+    return body, size if unknown else min(size, body + seg)
+
+
+def _read_tracks(f, body, size):
+    tracks = []
+    for eid, b, s, _u in _children(f, body, body + size):
+        if eid != _ENTRY:
+            continue
+        t = {"number": 0, "type": 0, "codec": "", "lang": "eng", "name": "", "private": b""}
+        for cid, cb, cs, _cu in _children(f, b, b + s):
+            f.seek(cb)
+            raw = f.read(min(cs, 1 << 20))
+            if cid == _NUMBER:
+                t["number"] = _uint(raw)
+            elif cid == _TYPE:
+                t["type"] = _uint(raw)
+            elif cid == _CODEC:
+                t["codec"] = raw.decode("ascii", "replace").rstrip("\0")
+            elif cid == _LANG:
+                t["lang"] = raw.decode("ascii", "replace").rstrip("\0")
+            elif cid == _LANG_BCP:
+                t["lang"] = raw.decode("ascii", "replace").rstrip("\0").split("-")[0]
+            elif cid == _NAME:
+                t["name"] = raw.decode("utf-8", "replace").rstrip("\0")
+            elif cid == _PRIVATE:
+                t["private"] = raw
+        tracks.append(t)
+    return tracks
+
+
+def subtitle_tracks(path):
+    """[{"number", "codec", "lang", "name", "private"}] for a Matroska file's
+    subtitle tracks ([] for anything else)."""
+    try:
+        with open(path, "rb") as f:
+            seg = _segment(f)
+            if not seg:
+                return []
+            for eid, body, size, unknown in _children(f, *seg):
+                if eid == _TRACKS and not unknown:
+                    return [t for t in _read_tracks(f, body, size) if t["type"] == _SUBTITLE_TYPE]
+                if eid == _CLUSTER:
+                    break
+    except (OSError, EOFError, ValueError):
+        pass
+    return []
+
+
+def is_arabic(track):
+    return (track.get("lang") or "").lower() in ARABIC_CODES or "arab" in (track.get("name") or "").lower()
+
+
+def _block(f, body, size, wanted):
+    """(track, relative timestamp, data) of a (Simple)Block, data only for `wanted`."""
+    f.seek(body)
+    number, _ = _vint(f, False)
+    if number != wanted:
+        return number, 0, None
+    head = f.read(3)
+    rel = int.from_bytes(head[:2], "big", signed=True)
+    data = f.read(size - (f.tell() - body))
+    return number, rel, data
+
+
+def extract_track(path, number):
+    """[(start s, end s, payload text)] of one subtitle track, in file order."""
+    cues = []
+    with open(path, "rb") as f:
+        seg = _segment(f)
+        if not seg:
+            return cues
+        scale = 1_000_000
+        for eid, body, size, unknown in _children(f, *seg):
+            if eid == _INFO and not unknown:
+                for cid, cb, cs, _u in _children(f, body, body + size):
+                    if cid == _SCALE:
+                        f.seek(cb)
+                        scale = _uint(f.read(cs)) or scale
+            if eid != _CLUSTER:
+                continue
+            end = seg[1] if unknown else body + size
+            cluster_ts = 0
+            for cid, cb, cs, cu in _children(f, body, end):
+                if cid in _TOP:
+                    break                       # an unknown-size cluster ended
+                if cid == _TIMESTAMP:
+                    f.seek(cb)
+                    cluster_ts = _uint(f.read(cs))
+                elif cid == _SIMPLE:
+                    _n, rel, data = _block(f, cb, cs, number)
+                    if data is not None:
+                        cues.append([(cluster_ts + rel) * scale / 1e9, None, data])
+                elif cid == _GROUP:
+                    data, rel, duration = None, 0, None
+                    for gid, gb, gs, _gu in _children(f, cb, cb + cs):
+                        if gid == _BLOCK:
+                            _n, rel, data = _block(f, gb, gs, number)
+                        elif gid == _DURATION:
+                            f.seek(gb)
+                            duration = _uint(f.read(gs))
+                    if data is not None:
+                        start = (cluster_ts + rel) * scale / 1e9
+                        end_s = start + duration * scale / 1e9 if duration is not None else None
+                        cues.append([start, end_s, data])
+                if cu:
+                    break
+    for c in cues:
+        if c[1] is None:
+            c[1] = c[0] + 3.0
+    return [(s, e, d.decode("utf-8", "replace")) for s, e, d in cues]
+
+
+# ------------------------------------------------------------------ ASS / SRT text
+
+def _ass_time(t):
+    t = max(0.0, t)
+    cs = int(round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _srt_time(t):
+    ms = int(round(max(0.0, t) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def track_to_ass(track, cues):
+    """A whole .ass file from a Matroska ASS track (header in CodecPrivate; each
+    block is "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text")."""
+    header = track["private"].decode("utf-8", "replace").rstrip()
+    if "[Events]" not in header:
+        header += "\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+    rows = []
+    for start, end, payload in cues:
+        parts = payload.split(",", 8)
+        if len(parts) < 9:
+            continue
+        try:
+            order = int(parts[0])
+        except ValueError:
+            order = len(rows)
+        rows.append((order, "Dialogue: " + ",".join(
+            [parts[1], _ass_time(start), _ass_time(end)] + parts[2:])))
+    rows.sort()
+    return header + "\n" + "\n".join(r for _o, r in rows) + "\n"
+
+
+_ASS_LINE = re.compile(r"^Dialogue:\s*([^,]*),(\d+:\d\d:\d\d[.:]\d\d),(\d+:\d\d:\d\d[.:]\d\d),(.*)$")
+_SRT_TIME = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})")
+
+
+def _parse_ass_time(s):
+    h, m, rest = s.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(rest.replace(":", "."))
+
+
+def starts(text):
+    """Every line's start time (s) in an .ass or .srt text, sorted."""
+    out = []
+    for line in text.splitlines():
+        m = _ASS_LINE.match(line.strip())
+        if m:
+            out.append(_parse_ass_time(m.group(2)))
+            continue
+        m = _SRT_TIME.search(line)
+        if m:
+            h, mi, s, ms = m.group(1, 2, 3, 4)
+            out.append(int(h) * 3600 + int(mi) * 60 + int(s) + int(ms.ljust(3, "0")) / 1000)
+    return sorted(out)
+
+
+def shift(text, offset):
+    """The same .ass / .srt text with every time moved by `offset` seconds."""
+    if not offset:
+        return text
+
+    def ass(m):
+        return (f"Dialogue: {m.group(1)},{_ass_time(_parse_ass_time(m.group(2)) + offset)},"
+                f"{_ass_time(_parse_ass_time(m.group(3)) + offset)},{m.group(4)}")
+
+    def srt(m):
+        g = [int(x) for x in m.groups()]
+        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
+        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
+        return f"{_srt_time(a + offset)} --> {_srt_time(b + offset)}"
+    lines = []
+    for line in text.splitlines():
+        if _ASS_LINE.match(line.strip()):
+            line = _ASS_LINE.sub(ass, line.strip())
+        else:
+            line = _SRT_TIME.sub(srt, line)
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def best_offset(reference, candidate):
+    """(offset s, share of candidate lines that then start within ALIGN_TOLERANCE
+    of a reference line). The offset is the most common gap between the two
+    timelines, so a subtitle made for a release with a different intro still fits."""
+    if not reference or not candidate:
+        return 0.0, 0.0
+    votes = {}
+    for c in candidate:
+        for r in reference:
+            d = r - c
+            if -600 <= d <= 600:
+                k = round(d * 5) / 5            # 0.2 s bins
+                votes[k] = votes.get(k, 0) + 1
+    if not votes:
+        return 0.0, 0.0
+    offset = max(votes, key=lambda k: (votes[k], -abs(k)))
+    import bisect
+    hit = 0
+    for c in candidate:
+        t = c + offset
+        i = bisect.bisect_left(reference, t - ALIGN_TOLERANCE)
+        if i < len(reference) and abs(reference[i] - t) <= ALIGN_TOLERANCE:
+            hit += 1
+    return offset, hit / len(candidate)
+
+
+def decode_text(raw):
+    for enc in ("utf-8-sig", "utf-16"):
+        try:
+            text = raw.decode(enc)
+            if enc == "utf-16" and not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                continue
+            return text
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("cp1256", "replace")          # Arabic Windows
+
+
+# ------------------------------------------------------------------ network
+
+def _request(url, data=None, headers=None, timeout=TIMEOUT):
+    req = urllib.request.Request(url, data=data, headers=dict(
+        {"User-Agent": f"AutoEpisodesDownloader/{APP_VERSION}"}, **(headers or {})))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        raise SubsError(f"HTTP {e.code}") from e
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise SubsError(type(e).__name__) from e
+
+
+def subdl_search(key, name, season, ep, request=_request):
+    """SubDL's Arabic subtitles for one episode: [{"release", "url"}]."""
+    q = urllib.parse.urlencode({"api_key": key, "film_name": name, "type": "tv",
+                                "season_number": season, "episode_number": ep,
+                                "languages": "AR", "subs_per_page": 30})
+    try:
+        data = json.loads(request(f"{SUBDL_URL}?{q}").decode("utf-8"))
+    except ValueError as e:
+        raise SubsError("SubDL answered with something unreadable") from e
+    out = []
+    for s in data.get("subtitles") or []:
+        if not isinstance(s, dict) or not s.get("url"):
+            continue
+        if s.get("episode") not in (None, ep) and not s.get("full_season"):
+            continue
+        out.append({"release": s.get("release_name") or s.get("name") or "",
+                    "url": SUBDL_DOWNLOAD + s["url"] if s["url"].startswith("/") else s["url"]})
+    return out
+
+
+_EP_IN_NAME = r"(?:\bE|\bEP?\s*|\s-\s|\[|\s)0*{ep}(?!\d)"
+
+
+def subtitle_from_zip(raw, ep):
+    """(text, ".ass" | ".srt") of the subtitle for episode `ep` in SubDL's zip."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        return None
+    files = [n for n in z.namelist() if n.lower().endswith((".ass", ".ssa", ".srt"))]
+    if len(files) > 1:
+        files = [n for n in files if re.search(_EP_IN_NAME.format(ep=ep), os.path.basename(n),
+                                               re.IGNORECASE)] or []
+    if not files:
+        return None
+    name = files[0]
+    ext = ".srt" if name.lower().endswith(".srt") else ".ass"
+    return decode_text(z.read(name)), ext
+
+
+def deepl_translate(key, lines, request=_request):
+    """The lines in Arabic. DeepL Free keys end in ":fx"."""
+    host = "api-free.deepl.com" if key.strip().endswith(":fx") else "api.deepl.com"
+    out = []
+    for i in range(0, len(lines), DEEPL_BATCH):
+        body = json.dumps({"text": lines[i:i + DEEPL_BATCH], "source_lang": "EN",
+                           "target_lang": "AR"}).encode("utf-8")
+        raw = request(f"https://{host}/v2/translate", data=body, headers={
+            "Authorization": f"DeepL-Auth-Key {key.strip()}", "Content-Type": "application/json"})
+        try:
+            got = [t["text"] for t in json.loads(raw.decode("utf-8"))["translations"]]
+        except (ValueError, KeyError, TypeError) as e:
+            raise SubsError("DeepL answered with something unreadable") from e
+        if len(got) != len(lines[i:i + DEEPL_BATCH]):
+            raise SubsError("DeepL returned a different number of lines")
+        out.extend(got)
+    return out
+
+
+_LEAD_TAGS = re.compile(r"^((?:\{[^}]*\})*)(.*)$", re.DOTALL)
+
+
+def translate_ass(ass_text, translate):
+    """The .ass with each line's text translated (positioning tags at its start
+    kept; drawings and empty lines left alone). `translate`: [str] -> [str]."""
+    lines = ass_text.splitlines()
+    todo = []                                   # (line index, fields before text, lead tags)
+    texts = []
+    for i, line in enumerate(lines):
+        if not line.startswith("Dialogue:"):
+            continue
+        fields = line.split(",", 9)
+        if len(fields) < 10:
+            continue
+        lead, body = _LEAD_TAGS.match(fields[9]).groups()
+        if re.search(r"\\p[1-9]", lead):
+            continue                            # a drawing, not words
+        plain = re.sub(r"\{[^}]*\}", "", body).replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        if not plain.strip():
+            continue
+        todo.append((i, ",".join(fields[:9]), lead))
+        texts.append(plain.strip())
+    if not texts:
+        return None
+    done = translate(texts)
+    for (i, head, lead), text in zip(todo, done):
+        lines[i] = f"{head},{lead}{text.replace(chr(10), chr(92) + 'N')}"
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ the whole thing
+
+def sidecar(video, ext):
+    return os.path.splitext(video)[0] + ".ar" + ext
+
+
+def existing_sidecar(video):
+    for ext in (".ass", ".srt"):
+        if os.path.exists(sidecar(video, ext)):
+            return sidecar(video, ext)
+    return None
+
+
+def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group="",
+                  request=_request, status=lambda text: None):
+    """Make sure `video` plays with Arabic subtitles. Returns where they come
+    from: "track", "file" (already beside it), "subdl", "deepl", or None."""
+    tracks = subtitle_tracks(video)
+    if any(is_arabic(t) for t in tracks):
+        return "track"
+    if existing_sidecar(video):
+        return "file"
+    english = next((t for t in tracks if (t["lang"] or "").lower() in ("eng", "en")
+                    and "ASS" in t["codec"].upper()), None)
+    english = english or next((t for t in tracks if "ASS" in t["codec"].upper()), None)
+    english_ass = track_to_ass(english, extract_track(video, english["number"])) if english else None
+    reference = starts(english_ass) if english_ass else []
+    if subdl_key:
+        status("Looking for Arabic subtitles on SubDL...")
+        try:
+            found = []
+            for name in names:
+                found = subdl_search(subdl_key, name, season, ep, request)
+                if found:
+                    break
+            # A subtitle made for this very release first.
+            found.sort(key=lambda s: group.lower() not in s["release"].lower() if group else 0)
+            for s in found[:SUBDL_TRIES]:
+                got = subtitle_from_zip(request(s["url"]), ep)
+                if not got:
+                    continue
+                text, ext = got
+                offset, share = best_offset(reference, starts(text))
+                if reference and share >= ALIGN_NEEDED:
+                    _write(sidecar(video, ext), shift(text, offset))
+                    return "subdl"
+                if not reference and group and group.lower() in s["release"].lower():
+                    _write(sidecar(video, ext), text)       # made for this release
+                    return "subdl"
+        except SubsError as e:
+            status(f"SubDL: {e}")
+    if deepl_key and english_ass:
+        status("Translating the English subtitles to Arabic (DeepL)...")
+        try:
+            out = translate_ass(english_ass, lambda lines: deepl_translate(deepl_key, lines, request))
+        except SubsError as e:
+            status(f"DeepL: {e}")
+            return None
+        if out:
+            _write(sidecar(video, ".ass"), out)
+            return "deepl"
+    return None
+
+
+def _write(path, text):
+    with open(path, "w", encoding="utf-8-sig", newline="\n") as f:
+        f.write(text)

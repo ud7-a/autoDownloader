@@ -562,6 +562,8 @@ class DownloaderWidget(QWidget):
         hd_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
         main_layout.addWidget(hd_hint)
 
+        self._build_source_options(main_layout)
+
         main_layout.addWidget(QLabel("Notification Sound:", styleSheet="font-weight: bold; margin-top: 5px;"))
         sound_layout = QHBoxLayout()
         
@@ -737,9 +739,15 @@ class DownloaderWidget(QWidget):
             
             signals.update_buttons.emit(False, True, False)
             signals.task_started.emit()
+            if session.get("source") == "torrent":
+                from core.torrent_engine import run_torrent_task
+                threading.Thread(target=run_torrent_task,
+                                 args=(site, episodes, target_dir, webhook, selected_sound, volume),
+                                 daemon=True).start()
+                return
             threading.Thread(
-                target=run_selenium_task, 
-                args=(site, episodes, target_dir, headless, webhook, selected_sound, volume, concurrency), 
+                target=run_selenium_task,
+                args=(site, episodes, target_dir, headless, webhook, selected_sound, volume, concurrency),
                 daemon=True
             ).start()
         else:
@@ -1293,6 +1301,10 @@ class DownloaderWidget(QWidget):
             step_paths = profile_data.get("step_paths", {})
             base_url = profile_data.get("url", "").strip()
 
+        if self.download_source() == "torrent":
+            self._start_torrent(site)
+            return
+
         if not base_url:
             InfoBar.warning(
                 title="URL Required",
@@ -1404,6 +1416,26 @@ class DownloaderWidget(QWidget):
             lambda ok, err: self._on_connection_checked(ok, err, params))
         self._conn_thread.start()
 
+    def _start_torrent(self, site):
+        """Start with the Torrent source: the profile names the anime and its
+        folder; no site, steps or connection check are needed."""
+        episodes_list, ep_err, _skipped = self.selected_episodes()
+        target_dir = self.txt_dir.text().strip()
+        problem = (ep_err or ("Every episode in this range is marked as filler." if not episodes_list else "")
+                   or ("" if target_dir and os.path.exists(target_dir)
+                       else "Please specify a valid and existing download folder path."))
+        if problem:
+            InfoBar.warning(title="Can't start", content=problem, orient=Qt.Orientation.Horizontal,
+                            isClosable=True, position=InfoBarPosition.TOP, duration=4000, parent=self)
+            return
+        params = {"site": site, "episodes_list": episodes_list, "target_dir": target_dir,
+                  "headless": True, "webhook": self.txt_webhook.text().strip(),
+                  "selected_sound": app_settings.get("selected_sound", ""),
+                  "volume": app_settings.get("volume", 100),
+                  "concurrency": app_settings.get("concurrency", 3), "source": "torrent"}
+        if self._confirm_disk_space(params):
+            self._begin_download(params)
+
     def _on_connection_checked(self, ok, err, params):
         self._checking = False
         self.btn_start.setText("Start Download")
@@ -1444,6 +1476,76 @@ class DownloaderWidget(QWidget):
         self.combo_hd.blockSignals(True)
         self.combo_hd.setCurrentIndex(self._hd_choices.index(value))
         self.combo_hd.blockSignals(False)
+
+    SOURCES = ("site", "torrent")
+    QUALITIES = ("1080p", "720p")
+
+    def _build_source_options(self, layout):
+        """Where episodes come from: the profile's site, or a torrent from Nyaa
+        (core/torrent_engine.py) with Arabic subtitles (utils/arabic_subs.py)."""
+        hint_style = "color: #888888; font-size: 11px; background: transparent;"
+        layout.addWidget(QLabel("Download From:", styleSheet="font-weight: bold; margin-top: 5px;"))
+        self.combo_source = ComboBox()
+        self.combo_source.addItems(["The profile's website (Arabic subs in the video)",
+                                    "Torrent from Nyaa (English release, Arabic subtitles added)"])
+        with config_lock:
+            source = app_settings.get("download_source", "site")
+            quality = app_settings.get("torrent_quality", "1080p")
+            subdl = app_settings.get("subdl_api_key", "")
+            deepl = app_settings.get("deepl_api_key", "")
+        self.combo_source.setCurrentIndex(self.SOURCES.index(source) if source in self.SOURCES else 0)
+        self.combo_source.currentIndexChanged.connect(self._on_source_changed)
+        layout.addWidget(self.combo_source)
+
+        self.torrent_box = QWidget()
+        box = QVBoxLayout(self.torrent_box)
+        box.setContentsMargins(0, 4, 0, 0)
+        box.setSpacing(8)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Quality:"))
+        self.combo_torrent_quality = ComboBox()
+        self.combo_torrent_quality.addItems(list(self.QUALITIES))
+        self.combo_torrent_quality.setCurrentIndex(
+            self.QUALITIES.index(quality) if quality in self.QUALITIES else 0)
+        self.combo_torrent_quality.currentIndexChanged.connect(self._save_torrent_settings)
+        row.addWidget(self.combo_torrent_quality)
+        row.addStretch(1)
+        box.addLayout(row)
+        self.txt_subdl_key = SecretLineEdit()
+        self.txt_subdl_key.setPlaceholderText("SubDL API key (free, subdl.com): human Arabic subtitles")
+        self.txt_subdl_key.setText(subdl)
+        self.txt_subdl_key.editingFinished.connect(self._save_torrent_settings)
+        box.addWidget(self.txt_subdl_key)
+        self.txt_deepl_key = SecretLineEdit()
+        self.txt_deepl_key.setPlaceholderText("DeepL API key (deepl.com): translates when SubDL has none")
+        self.txt_deepl_key.setText(deepl)
+        self.txt_deepl_key.editingFinished.connect(self._save_torrent_settings)
+        box.addWidget(self.txt_deepl_key)
+        hint = QLabel("Picks an Erai-raws release with Crunchyroll's Arabic track when there is one. "
+                      "Otherwise the Arabic subtitle comes from SubDL, lined up with the release, or "
+                      "is translated from its English one. Torrents share pieces with other people "
+                      "while they download; sharing stops when the episode is complete.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(hint_style)
+        box.addWidget(hint)
+        layout.addWidget(self.torrent_box)
+        self.torrent_box.setVisible(self.download_source() == "torrent")
+
+    def download_source(self):
+        return self.SOURCES[max(0, self.combo_source.currentIndex())]
+
+    def _on_source_changed(self, _index):
+        self.torrent_box.setVisible(self.download_source() == "torrent")
+        with config_lock:
+            app_settings["download_source"] = self.download_source()
+        save_config()
+
+    def _save_torrent_settings(self, *_args):
+        with config_lock:
+            app_settings["torrent_quality"] = self.QUALITIES[max(0, self.combo_torrent_quality.currentIndex())]
+            app_settings["subdl_api_key"] = self.txt_subdl_key.text().strip()
+            app_settings["deepl_api_key"] = self.txt_deepl_key.text().strip()
+        save_config()
 
     def _on_hd_choice_changed(self, index):
         from core import hd_choice
@@ -1505,11 +1607,20 @@ class DownloaderWidget(QWidget):
                 "selected_sound": p["selected_sound"],
                 "volume": p["volume"],
                 "concurrency": p["concurrency"],
+                "source": p.get("source", "site"),
             }
             save_config()
 
         signals.update_buttons.emit(False, True, False)
         signals.task_started.emit()
+        if p.get("source") == "torrent":
+            from core.torrent_engine import run_torrent_task
+            threading.Thread(
+                target=run_torrent_task,
+                args=(p["site"], p["episodes_list"], p["target_dir"], p["webhook"],
+                      p["selected_sound"], p["volume"]),
+                daemon=True).start()
+            return
         threading.Thread(
             target=run_selenium_task,
             args=(p["site"], p["episodes_list"], p["target_dir"], p["headless"],

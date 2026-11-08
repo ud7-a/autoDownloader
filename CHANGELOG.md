@@ -29,6 +29,20 @@ See [the release guide](docs/RELEASING.md).
 - Downloads you start yourself in the Downloader or the Library take HD without
   asking, as before.
 
+### 🧲 New: download from torrents, with Arabic subtitles
+<!-- app: The Downloader can now take episodes from Nyaa torrents, with Arabic subtitles: Crunchyroll's own when the release has them. -->
+- **Download From** in the Downloader: the profile's website as before, or
+  **Torrent from Nyaa**. The profile still names the anime and its folder.
+- Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
+  play with official Arabic subtitles; mpv.net now prefers Arabic tracks
+  (apply the presets on the Video Player tab).
+- Other releases get an Arabic subtitle file beside the episode: from
+  [SubDL](https://subdl.com), lined up with the release's timing, or else
+  translated from its English subtitles by [DeepL](https://www.deepl.com).
+  Each needs its own API key, entered under **Download From**.
+- Sharing stops as soon as an episode is complete. While a torrent downloads,
+  it shares pieces with other people; that's how BitTorrent works.
+
 ### ⏭️ Skip opening from the first episode
 <!-- app: "Skip opening" now works from a season's first episode: until there are 3 to compare, the times come from AniSkip. -->
 - Finding an opening from the audio needs 3 episodes in the folder, so the
