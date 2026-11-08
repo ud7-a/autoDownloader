@@ -577,7 +577,7 @@ def _grow_known(part, episodes):
         part["max_ep"] = top
 
 
-def _news_shows(shows):
+def news_records(shows):
     """anime_news's records, read from its file when not given ({} if it can't be)."""
     if shows is not None:
         return shows if isinstance(shows, dict) else {}
@@ -608,7 +608,7 @@ def season_news(entry, shows=None):
     `shows`: anime_news's records (read from its file when not given)."""
     out = {"ended": None, "applies": False, "kind": None, "next_at": None, "next_ep": None,
            "when": "", "episodes": None}
-    rec = _news_shows(shows).get(entry.get("url"))
+    rec = news_records(shows).get(entry.get("url"))
     state = (rec or {}).get("state") or {}
     kind = state.get("kind")
     if not rec or not rec.get("anilist_id") or kind not in ("airing", "coming", "finished", "waiting"):
@@ -710,7 +710,7 @@ def reconcile_statuses(shows=None):
     fewer episodes than AniList lists goes back to Watching; one whose every
     episode is watched moves to Completed once it is known to be over. A status
     the user chose is left alone. Returns the urls that moved."""
-    shows = _news_shows(shows)
+    shows = news_records(shows)
     moved, grown = [], False
     with _lock:
         data = _load()
@@ -745,7 +745,7 @@ def airing_due(shows=None, now=None):
     episode time has passed), and an anime page to read it from. The list is
     otherwise only read on "Refresh episodes", so an airing anime's unwatched
     new episodes stayed unknown to the Library."""
-    shows = _news_shows(shows)
+    shows = news_records(shows)
     now = time.time() if now is None else now
     due = []
     for e in entries():

@@ -333,6 +333,46 @@ class AiringRefreshTests(Base):
         self.assertIn("self._refresh_airing", src)
 
 
+class CardNoteTests(Base):
+    """The Library card says a season is still coming out: why a fully watched
+    anime stays in Watching."""
+
+    def test_the_words(self):
+        from ui.watch_later_tab import airing_note
+        n = {"applies": True, "kind": "airing", "next_ep": 6, "when": "Thu 12 Nov"}
+        self.assertEqual("Airing · Ep 6 on Thu 12 Nov", airing_note(n))
+        self.assertEqual("Airing", airing_note(dict(n, next_ep=None)))
+        self.assertEqual("Starts April 2027", airing_note(dict(n, kind="coming", when="April 2027")))
+        self.assertEqual("Not out yet", airing_note(dict(n, kind="coming", when="No date yet")))
+        self.assertEqual("", airing_note(dict(n, kind="finished")))
+        self.assertEqual("", airing_note(dict(n, applies=False)))       # about another season
+        self.assertEqual("", airing_note(None))
+
+    def test_on_the_card(self):
+        import os as _os
+        _os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        self._app = QApplication.instance() or QApplication([])
+        from ui import watch_later_tab as tab
+        self.linked(max_ep=5)
+        self.shows = airing_news(next_at=2_000_000_000)
+        entry = self.wl.find(URL)
+        with mock.patch.object(tab, "_download_dir", return_value=self.downloads):
+            row = tab.EntryRow(entry, news=self.wl.season_news(entry))
+            self.addCleanup(row.deleteLater)
+            self.assertEqual(" · Airing · Ep 6 on Thu 12 Nov", row.airing.text())
+            plain = tab.EntryRow(entry)
+            self.addCleanup(plain.deleteLater)
+            self.assertIsNone(plain.airing)
+
+    def test_the_list_reads_anime_news_once(self):
+        import inspect
+        from ui import watch_later_tab
+        src = inspect.getsource(watch_later_tab.WatchLaterWidget._build_rows)
+        self.assertIn("news=wl.season_news(e, shows)", src)
+        self.assertEqual(1, src.count("news_records("))
+
+
 class SourcesTests(Base):
     def test_a_scanned_folder_knows_its_final_episode(self):
         from utils import library_scan

@@ -116,6 +116,24 @@ def _fixed(button):
     return button
 
 
+ACCENT = "#4cc2ff"
+
+
+def airing_note(news):
+    """The card's word on a season still coming out (wl.season_news), or "":
+    "Airing · Ep 6 on Thu 12 Nov", "Starts April 2027"."""
+    if not news or not news.get("applies"):
+        return ""
+    when = news.get("when") or ""
+    if news.get("kind") == "airing":
+        if news.get("next_ep") and when:
+            return f"Airing · Ep {news['next_ep']} on {when}"
+        return "Airing"
+    if news.get("kind") == "coming":
+        return f"Starts {when}" if when and when != "No date yet" else "Not out yet"
+    return ""
+
+
 def _muted(text, size=12, wrap=False):
     label = QLabel(text)
     label.setTextFormat(Qt.TextFormat.PlainText)   # names and notes, never markup
@@ -1038,7 +1056,9 @@ class EntryRow(SimpleCardWidget):
     remove = pyqtSignal(str)             # url
     find_skips = pyqtSignal(str)         # url -- look for openings/endings again
 
-    def __init__(self, entry, parent=None):
+    def __init__(self, entry, parent=None, news=None):
+        """`news`: wl.season_news(entry) -- an airing season says so on the card,
+        which is why a fully watched anime can stay in Watching."""
         super().__init__(parent)
         self.url = entry.get("url", "")
         self._parts = entry.get("parts") or []
@@ -1072,7 +1092,18 @@ class EntryRow(SimpleCardWidget):
             bar.hide()
         from ui.search_tab import site_display_name, extract_domain
         domain = entry.get("domain") or ("" if is_local(self.url) else extract_domain(self.url))
-        info.addWidget(_muted(site_display_name(domain) if domain else "In your download folder", 11))
+        source = QHBoxLayout()
+        source.setSpacing(0)
+        source.addWidget(_muted(site_display_name(domain) if domain else "In your download folder", 11))
+        self.airing = None
+        note = airing_note(news)
+        if note:
+            self.airing = QLabel(f" · {note}")
+            self.airing.setTextFormat(Qt.TextFormat.PlainText)
+            self.airing.setStyleSheet(f"color: {ACCENT}; background: transparent; font-size: 11px;")
+            source.addWidget(self.airing)
+        source.addStretch(1)
+        info.addLayout(source)
 
         # Up to two actions: watch the next downloaded episode, and download the
         # ones the site has that aren't on disk yet. Whichever exists alone (or
@@ -1582,8 +1613,9 @@ class WatchLaterWidget(QWidget):
 
     def _build_rows(self, items):
         self._clear(self._rows)
+        shows = wl.news_records(None)           # Anime news, read once for every row
         for e in items:
-            row = EntryRow(e)
+            row = EntryRow(e, news=wl.season_news(e, shows))
             row.primary.connect(self.on_primary)
             row.download_missing.connect(self.on_download_missing)
             row.details.connect(self.open_details)
