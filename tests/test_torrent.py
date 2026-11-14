@@ -288,13 +288,29 @@ class TorrentioTests(unittest.TestCase):
             with self.assertRaisesRegex(torrent.TorrentError, "Torrentio couldn't"):
                 torrent._get("https://torrentio.strem.fun/stream/series/kitsu:1:1.json")
 
-    def test_a_torrentio_pick_is_looked_for_there_first(self):
-        get, calls = self.fake(stream_json=streams(
-            stream(FEIBANYAMA, "\U0001F464 98 \U0001F4BE 2.86 GB", "", "8a" * 20)))
-        pick = torrent.preference({"res": "2160p", "group": "Feibanyama", "codec": "HEVC", "source": "torrentio"})
+    def test_both_sites_are_ranked_together(self):
+        erai7 = ERAI_BC.replace(" - 01 ", " - 07 ")
+        nyaa = rss((erai7, 2910, 1)).replace(b"</nyaa:seeders>", b"</nyaa:seeders><nyaa:infoHash>"
+                                             + b"77" * 20 + b"</nyaa:infoHash>")
+        # What Torrentio really listed as season 2's Ep 7: a Spanish Ep 207.
+        cap = stream("Black Clover [HDTV 1080p][Cap.207]", "\U0001F464 6 \U0001F4BE 299.31 MB ⚙️ Wolfmax4k",
+                     "\U0001F1EA\U0001F1F8", "99" * 20, name="Torrentio\n1080p")
+        self.assertIsNone(self.tio.parse_stream(cap, 2, 7))
+        self.assertEqual(207, self.tio.episode_in("Black Clover [HDTV 1080p][Cap.207]"))
+        get, calls = self.fake(feed=nyaa, stream_json=streams(cap))
+        # A Torrentio pick no longer means "whatever Torrentio has".
+        pick = torrent.preference({"res": "1080p", "group": "Feibanyama", "codec": "HEVC", "source": "torrentio"})
         self.assertEqual("torrentio", pick["source"])
-        self.assertEqual(FEIBANYAMA, torrent.find_release(BC_NAMES, 2, 1, get=get, gap=0, prefer=pick)["title"])
-        self.assertFalse(any("nyaa.si" in c for c in calls))
+        self.assertEqual(erai7, torrent.find_release(BC_NAMES, 2, 7, get=get, gap=0, prefer=pick)["title"])
+        # Same group and resolution on both: the picked site's copy wins.
+        tio = streams(stream(FEIBANYAMA, "\U0001F464 98 \U0001F4BE 2.86 GB", "Multi Subs", "8a" * 20))
+        feib_nyaa = rss((FEIBANYAMA.replace("2160p", "2160p "), 500, 2))
+        get, _ = self.fake(feed=feib_nyaa, stream_json=tio)
+        pick["res"] = "2160p"
+        self.assertEqual("torrentio", torrent.find_release(BC_NAMES, 2, 1, get=get, gap=0, prefer=pick)["source"])
+        # A release that failed is skipped.
+        self.assertNotEqual("torrentio", torrent.find_release(BC_NAMES, 2, 1, get=get, gap=0, prefer=pick,
+                                                             skip=["8A" * 20]).get("source"))
 
     def test_a_magnet_download_picks_the_episodes_file(self):
         from core import torrent_engine as te
@@ -554,7 +570,7 @@ class EngineTests(unittest.TestCase):
         self.addCleanup(signals.run_report.disconnect, reports.append)
         with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
                 mock.patch.object(te.torrent, "find_release",
-                                  side_effect=lambda n, s, ep, q, g, prefer=None: release if ep != 3 else None), \
+                                  side_effect=lambda n, s, ep, q, g, prefer=None, skip=(): release if ep != 3 else None), \
                 mock.patch.object(te, "download_torrent", side_effect=fake_download), \
                 mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
                 mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
@@ -573,6 +589,39 @@ class EngineTests(unittest.TestCase):
         self.assertIn("torrent", history[0][3])
         noted.assert_called_once_with("Show", [1, 2])
         self.assertFalse(se.cancel_event.is_set())
+
+    def test_a_dead_torrent_gives_way_to_the_next_release(self):
+        from core import torrent_engine as te
+        dead = {"title": "dead", "torrent": "", "magnet": "magnet:?xt=urn:btih:" + "99" * 20,
+                "hash": "99" * 20, "group": "Wolfmax4k", "source": "torrentio"}
+        good = {"title": FRIEREN_10, "torrent": "https://nyaa.si/download/2.torrent", "hash": "ab" * 20,
+                "group": "Erai-raws"}
+        skips, sources = [], []
+
+        def find(n, s, ep, q, g, prefer=None, skip=()):
+            skips.append(list(skip))
+            return dead if not skip else good
+
+        def fake_download(ep, source, temp_dir, task_id, file_index=None):
+            sources.append(source)
+            if source.startswith("magnet:"):
+                return False                                   # never got its metadata
+            with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
+                f.write(b"\0")
+            return True
+        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
+                mock.patch.object(te.torrent, "find_release", side_effect=find), \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
+                mock.patch("utils.database.log_history"), \
+                mock.patch("utils.watch_later.note_downloaded"), \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            te.run_torrent_task("Show", [1], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
+        self.assertEqual([[], ["99" * 20]], skips)
+        self.assertTrue(sources[0].startswith("magnet:"))
+        self.assertEqual(["Show Ep1.mkv"], os.listdir(os.path.join(self.tmp, "Show")))
 
     def test_what_nobody_picks_follows_the_setting_or_the_last_pick(self):
         from core import torrent_engine as te
@@ -593,7 +642,7 @@ class EngineTests(unittest.TestCase):
         fallback = {"headless": True, "concurrency": 2, "step_paths_override": {"a": []}, "ask_hd": True}
         with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
                 mock.patch.object(te.torrent, "find_release",
-                                  side_effect=lambda n, s, ep, q, g, prefer=None:
+                                  side_effect=lambda n, s, ep, q, g, prefer=None, skip=():
                                   prefs.append((q, prefer)) or (release if ep == 1 else None)), \
                 mock.patch.object(te, "download_torrent", side_effect=fake_download), \
                 mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \

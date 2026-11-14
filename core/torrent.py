@@ -171,6 +171,7 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None):
                 bool(prefer.get("group")) and r["group"] != prefer["group"],
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
                 r.get("cat", "1_2") != "1_2",             # English subs before other languages
+                bool(prefer.get("source")) and r.get("source", "nyaa") != prefer["source"],
                 trusted, -r["seeders"])
     return sorted(hits, key=rank)
 
@@ -265,31 +266,20 @@ def preference(release):
     return out
 
 
-def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=None):
+def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=None, skip=()):
     """The release to download for one episode, with "arabic": True when its page
-    lists an Arabic track; None when neither Nyaa nor Torrentio has one. Nyaa
-    first, Torrentio when Nyaa has nothing (the other way round when the picked
-    release came from Torrentio). `prefer` (preference() of a release picked by
-    hand): the same group, resolution and codec first, and no switching to
-    another release for Arabic. Raises TorrentError when neither answers."""
+    lists an Arabic track; None when neither Nyaa nor Torrentio has one. Both
+    sites' releases are ranked together (candidates()). `prefer` (preference()
+    of a release picked by hand): the same group, resolution and codec first,
+    and no switching to another release for Arabic. Raises TorrentError when
+    neither site answers. skip: info hashes of releases that already failed."""
     if prefer and prefer.get("res"):
         quality = prefer["res"]
-    searches = [lambda: _episode_releases(names, season, ep, get, gap),
-                lambda: _torrentio_releases(names, season, ep, get)]
-    if prefer and prefer.get("source") == "torrentio":
-        searches.reverse()
-    best, errors = [], []
-    for search_ in searches:
-        try:
-            best = candidates(search_(), names, season, ep, quality, prefer)
-        except TorrentError as e:
-            errors.append(e)
-            continue
-        if best:
-            break
+    skip = {h.lower() for h in skip if h}
+    best = [r for r in candidates(_all_releases(names, season, ep, get, gap), names, season, ep,
+                                  quality, prefer)
+            if (r.get("hash") or "").lower() not in skip]
     if not best:
-        if len(errors) == len(searches):
-            raise errors[0]
         return None
     if prefer:
         return dict(best[0], arabic=best[0]["arabic_title"])

@@ -74,9 +74,22 @@ def magnet(info_hash, name, sources=()):
             + "".join(f"&tr={urllib.parse.quote(t, safe='')}" for t in trackers))
 
 
+_EP_WORD = re.compile(r"\b(?:cap(?:itulo)?|ep(?:isode)?)\.?\s*(\d{1,4})\b|\bE(\d{2,4})\b", re.IGNORECASE)
+
+
+def episode_in(text):
+    """The episode number a file or torrent name gives, or None."""
+    info = torrent.parse_title(text)
+    if info:
+        return info["ep"]
+    m = _EP_WORD.search(text or "")
+    return int(m.group(1) or m.group(2)) if m else None
+
+
 def parse_stream(stream, season, ep):
     """A Torrentio stream as a release dict like core.torrent.search's, or None
-    (no hash, or nobody seeds it)."""
+    (no hash, nobody seeds it, or its name says another episode: Torrentio's
+    Kitsu mapping is sometimes off, e.g. "[Cap.207]" listed as season 2's Ep 7)."""
     info_hash = (stream.get("infoHash") or "").lower()
     lines = [line.strip() for line in (stream.get("title") or "").split("\n")]
     stats = next((i for i, line in enumerate(lines) if "\U0001F464" in line or "\U0001F4BE" in line), None)
@@ -92,6 +105,10 @@ def parse_stream(stream, season, ep):
     title = lines[0]
     hints = stream.get("behaviorHints") or {}
     filename = hints.get("filename") or ""
+    # The file's name first: a season pack's title names no episode.
+    named = next((n for n in (episode_in(filename), episode_in(title)) if n is not None), None)
+    if named is not None and named != ep:
+        return None
     info = torrent.parse_title(title) or torrent.parse_title(filename) or {}
     group = info.get("group") or ""
     if not group:

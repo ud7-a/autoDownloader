@@ -29,7 +29,8 @@ from utils.config import ARIA2C_PATH, app_settings, config_lock
 from utils.naming import safe_folder_name
 
 CREATE_NO_WINDOW = 0x08000000
-STALL_SECONDS = 600          # no progress at all for this long: give up on the release
+STALL_SECONDS = 240          # no progress at all for this long: give up on the release
+RELEASE_TRIES = 3            # releases tried per episode before it counts as failed
 TEMP_DIR = ".aed-torrents"   # inside the download folder: the move is a rename
 
 
@@ -181,36 +182,46 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             signals.add_active_download.emit(ep)
             signals.update_active_download.emit(ep, "🔎 Looking on Nyaa and Torrentio...")
             status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
-            try:
-                release = torrent.find_release(names, season, ep, quality, get, prefer=prefer)
-            except torrent.TorrentError as e:
-                release = None
-                status(f"❌ {e}", "#e74c3c")
-            if not release:
-                signals.update_active_download.emit(ep, "❌ No torrent found for this episode.")
-                failed.append(ep)
-                signals.remove_active_download.emit(ep)
-                continue
-            via = " (Torrentio)" if release.get("source") == "torrentio" else ""
-            status(f"Ep {ep}: {release['title']}{via}", "#2ecc71")
-            temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
-            os.makedirs(temp_dir, exist_ok=True)
-            try:
-                if release.get("torrent"):
-                    source = os.path.join(temp_dir, "release.torrent")
-                    with open(source, "wb") as f:
-                        f.write(get(release["torrent"]))
-                else:
-                    source = release["magnet"]          # Torrentio: no .torrent file
-                ok = download_torrent(ep, source, temp_dir, task_id, file_index=release.get("file_index"))
-            except (torrent.TorrentError, OSError, KeyError) as e:
-                status(f"❌ Ep {ep}: {e}", "#e74c3c")
-                ok = False
-            video = video_in(temp_dir, release.get("filename")) if ok else None
+            tried, release, video, temp_dir = [], None, None, None
+            # A dead torrent (no peers, never gets its metadata) gives way to the
+            # next-best release, up to RELEASE_TRIES of them.
+            while len(tried) < RELEASE_TRIES and not _stopped(task_id, ep):
+                try:
+                    release = torrent.find_release(names, season, ep, quality, get, prefer=prefer,
+                                                   skip=tried)
+                except torrent.TorrentError as e:
+                    release = None
+                    status(f"❌ {e}", "#e74c3c")
+                if not release:
+                    break
+                tried.append(release.get("hash") or release.get("title"))
+                via = " (Torrentio)" if release.get("source") == "torrentio" else ""
+                status(f"Ep {ep}: {release['title']}{via}", "#2ecc71")
+                temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
+                os.makedirs(temp_dir, exist_ok=True)
+                try:
+                    if release.get("torrent"):
+                        source = os.path.join(temp_dir, "release.torrent")
+                        with open(source, "wb") as f:
+                            f.write(get(release["torrent"]))
+                    else:
+                        source = release["magnet"]          # Torrentio: no .torrent file
+                    ok = download_torrent(ep, source, temp_dir, task_id, file_index=release.get("file_index"))
+                except (torrent.TorrentError, OSError, KeyError) as e:
+                    status(f"❌ Ep {ep}: {e}", "#e74c3c")
+                    ok = False
+                video = video_in(temp_dir, release.get("filename")) if ok else None
+                if video:
+                    break
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                if not _stopped(task_id, ep):
+                    signals.update_active_download.emit(ep, "❌ That torrent didn't finish. Trying another...")
             if not video:
                 if not _stopped(task_id, ep):
                     failed.append(ep)
-                    signals.update_active_download.emit(ep, "❌ The torrent didn't finish.")
+                    signals.update_active_download.emit(
+                        ep, "❌ No torrent found for this episode." if not tried
+                        else "❌ The torrent didn't finish.")
                 signals.remove_active_download.emit(ep)
                 continue
             ext = os.path.splitext(video)[1]
