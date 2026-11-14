@@ -33,23 +33,31 @@ STALL_SECONDS = 600          # no progress at all for this long: give up on the 
 TEMP_DIR = ".aed-torrents"   # inside the download folder: the move is a rename
 
 
-def aria2_command(torrent_file, temp_dir):
-    return [ARIA2C_PATH, torrent_file, f"--dir={temp_dir}", "--seed-time=0",
-            "--bt-stop-timeout=" + str(STALL_SECONDS), "--summary-interval=1",
-            "--file-allocation=none", "--enable-dht=true", "--bt-enable-lpd=true",
-            "--follow-torrent=true", "--auto-file-renaming=false", "--allow-overwrite=true",
-            "--console-log-level=warn", "--disable-ipv6=true"]
+def aria2_command(torrent_file, temp_dir, file_index=None):
+    """aria2c's arguments for a .torrent file or a magnet link (Torrentio's).
+    file_index: the episode's file in a season pack (0-based, as Torrentio
+    counts); only that file is downloaded."""
+    cmd = [ARIA2C_PATH, torrent_file, f"--dir={temp_dir}", "--seed-time=0",
+           "--bt-stop-timeout=" + str(STALL_SECONDS), "--summary-interval=1",
+           "--file-allocation=none", "--enable-dht=true", "--bt-enable-lpd=true",
+           "--follow-torrent=true", "--auto-file-renaming=false", "--allow-overwrite=true",
+           "--console-log-level=warn", "--disable-ipv6=true"]
+    if file_index is not None:
+        cmd.append(f"--select-file={file_index + 1}")
+    return cmd
 
 
-def video_in(folder):
-    """The biggest video file aria2c left in `folder` (a single-episode torrent
-    holds one), or None."""
+def video_in(folder, name=None):
+    """The video aria2c left in `folder`: the file called `name` when there is
+    one (the episode's file of a season pack), else the biggest; or None."""
     from utils.naming import VIDEO_EXTENSIONS
     best = None
     for root, _dirs, files in os.walk(folder):
-        for name in files:
-            if name.lower().endswith(VIDEO_EXTENSIONS):
-                path = os.path.join(root, name)
+        for file in files:
+            if file.lower().endswith(VIDEO_EXTENSIONS):
+                path = os.path.join(root, file)
+                if name and file == os.path.basename(name):
+                    return path
                 if best is None or os.path.getsize(path) > os.path.getsize(best):
                     best = path
     return best
@@ -60,16 +68,17 @@ def _stopped(task_id, ep):
             or (se.ep_cancel_events.get(ep) and se.ep_cancel_events[ep].is_set()))
 
 
-def download_torrent(ep, torrent_file, temp_dir, task_id):
-    """Run aria2c until the file is complete. True when it is; False on a cancel
-    or a failure. Pause (all or this episode) stops aria2c; it picks up where it
-    left off on Resume (its .aria2 control file)."""
+def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None):
+    """Run aria2c until the file is complete (`torrent_file`: a .torrent path or
+    a magnet link). True when it is; False on a cancel or a failure. Pause (all
+    or this episode) stops aria2c; it picks up where it left off on Resume (its
+    .aria2 control file)."""
     while not _stopped(task_id, ep):
         if se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
             signals.update_active_download.emit(ep, "⏸ Paused")
             time.sleep(0.5)
             continue
-        proc = subprocess.Popen(aria2_command(torrent_file, temp_dir), stdout=subprocess.PIPE,
+        proc = subprocess.Popen(aria2_command(torrent_file, temp_dir, file_index), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", creationflags=CREATE_NO_WINDOW)
         se.active_aria2_processes.append(proc)
@@ -170,8 +179,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             se.ep_pause_events.setdefault(ep, threading.Event())
             se.ep_cancel_events.setdefault(ep, threading.Event())
             signals.add_active_download.emit(ep)
-            signals.update_active_download.emit(ep, "🔎 Looking on Nyaa...")
-            status(f"Looking for Ep {ep} on Nyaa...")
+            signals.update_active_download.emit(ep, "🔎 Looking on Nyaa and Torrentio...")
+            status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
             try:
                 release = torrent.find_release(names, season, ep, quality, get, prefer=prefer)
             except torrent.TorrentError as e:
@@ -182,18 +191,22 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 failed.append(ep)
                 signals.remove_active_download.emit(ep)
                 continue
-            status(f"Ep {ep}: {release['title']}", "#2ecc71")
+            via = " (Torrentio)" if release.get("source") == "torrentio" else ""
+            status(f"Ep {ep}: {release['title']}{via}", "#2ecc71")
             temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
             os.makedirs(temp_dir, exist_ok=True)
-            torrent_file = os.path.join(temp_dir, "release.torrent")
             try:
-                with open(torrent_file, "wb") as f:
-                    f.write(get(release["torrent"]))
-                ok = download_torrent(ep, torrent_file, temp_dir, task_id)
-            except (torrent.TorrentError, OSError) as e:
+                if release.get("torrent"):
+                    source = os.path.join(temp_dir, "release.torrent")
+                    with open(source, "wb") as f:
+                        f.write(get(release["torrent"]))
+                else:
+                    source = release["magnet"]          # Torrentio: no .torrent file
+                ok = download_torrent(ep, source, temp_dir, task_id, file_index=release.get("file_index"))
+            except (torrent.TorrentError, OSError, KeyError) as e:
                 status(f"❌ Ep {ep}: {e}", "#e74c3c")
                 ok = False
-            video = video_in(temp_dir) if ok else None
+            video = video_in(temp_dir, release.get("filename")) if ok else None
             if not video:
                 if not _stopped(task_id, ep):
                     failed.append(ep)
@@ -240,7 +253,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 log_history(site_key, se.compact_spec(done), "Success",
                             "Completed successfully. (torrent, Nyaa)")
                 _after_download(site_key, done, folder)
-            status(f"Not on Nyaa: getting Ep {se.compact_spec(failed)} from the site...", "#f39c12")
+            status(f"No torrent: getting Ep {se.compact_spec(failed)} from the site...", "#f39c12")
             se.run_selenium_task(site_key, sorted(failed), download_dir, site_fallback.get("headless", True),
                                  webhook_url, selected_sound, volume, site_fallback.get("concurrency", 3),
                                  site_fallback.get("step_paths_override"), bool(site_fallback.get("ask_hd")))

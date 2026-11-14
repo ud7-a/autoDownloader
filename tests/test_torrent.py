@@ -116,7 +116,9 @@ class FindReleaseTests(unittest.TestCase):
         self.assertEqual((FRIEREN_10, False), (r["title"], r["arabic"]))        # Erai first anyway
         get, calls = self.fake(rss())
         self.assertIsNone(torrent.find_release(self.NAMES + ["Frieren"], 2, 10, get=get, gap=0))
-        self.assertEqual(4, len(calls))                    # each name, in both naming styles
+        nyaa = [c for c in calls if "nyaa.si" in c]
+        self.assertEqual(4, len(nyaa))                     # each name, in both naming styles
+        self.assertTrue(any("kitsu" in c for c in calls))  # then Torrentio's turn
         self.assertTrue(any("S02E10" in c for c in calls))
 
     def test_both_styles_are_searched_and_raws_left_out(self):
@@ -177,6 +179,135 @@ class FindReleaseTests(unittest.TestCase):
             self.assertEqual((["Sousou no Frieren S2", "Frieren"], 2),
                              torrent.show_names("Sousou no Frieren S2"))
             self.assertEqual((["Other 3rd Season"], 3), torrent.show_names("Other 3rd Season"))
+
+
+# ------------------------------------------------------------------ Torrentio
+
+BC_NAMES = ["Black Clover 2nd Season"]
+KITSU = json.dumps({"data": [
+    {"id": "13209", "attributes": {"subtype": "TV", "canonicalTitle": "Black Clover",
+                                   "titles": {"en": "Black Clover"}}},
+    {"id": "44242", "attributes": {"subtype": "movie", "canonicalTitle": "Black Clover 2nd Season Movie"}},
+    {"id": "50024", "attributes": {"subtype": "TV", "canonicalTitle": "Black Clover 2nd Season",
+                                   "titles": {"en": "Black Clover Season 2", "ja_jp": "ブラッククローバー 第2期"}}},
+]}).encode()
+FEIBANYAMA = "[Feibanyama] Black Clover S02E01 [IQIYI WebRip 2160p H265 Veryslow AAC Multi-Subs]"
+ERAI_BC = "[Erai-raws] Black Clover 2nd Season - 01 [1080p CR WEB-DL AVC AAC][MultiSub][1A53D5EB]"
+
+
+def stream(title, info, langs, hash_, name="Torrentio\n4k", file_idx=0, filename=None, trackers=True):
+    s = {"name": name, "title": "\n".join(p for p in (title, info, langs) if p), "infoHash": hash_,
+         "fileIdx": file_idx, "behaviorHints": {"bingeGroup": "torrentio|4k|Feibanyama",
+                                                "filename": filename or title + ".mkv"}}
+    if trackers:
+        s["sources"] = ["tracker:udp://tracker.opentrackr.org:1337/announce", "dht:" + hash_]
+    return s
+
+
+def streams(*items):
+    return json.dumps({"streams": list(items)}).encode()
+
+
+class TorrentioTests(unittest.TestCase):
+    def setUp(self):
+        from core import torrentio
+        self.tio = torrentio
+        torrentio._IDS.clear()
+        self.addCleanup(torrentio._IDS.clear)
+
+    def fake(self, feed=None, stream_json=b'{"streams": []}', kitsu=KITSU):
+        calls = []
+
+        def get(url, timeout=None):
+            calls.append(url)
+            if "nyaa.si" in url:
+                return feed if feed is not None else rss()
+            if "kitsu.io" in url:
+                return kitsu
+            if "torrentio" in url:
+                return stream_json
+            raise AssertionError(url)
+        return get, calls
+
+    def test_the_seasons_kitsu_id(self):
+        get, calls = self.fake()
+        self.assertEqual("50024", self.tio.kitsu_id(BC_NAMES, 2, get))
+        self.assertEqual("50024", self.tio.kitsu_id(BC_NAMES, 2, get))       # asked once
+        self.assertEqual(1, len(calls))
+        self.assertEqual("13209", self.tio.kitsu_id(["Black Clover"], 1, get))
+        self.assertIsNone(self.tio.kitsu_id(["One Piece"], 1, get))
+
+    def test_a_stream_becomes_a_release(self):
+        r = self.tio.parse_stream(stream(
+            FEIBANYAMA, "\U0001F464 98 \U0001F4BE 2.86 GB \u2699\uFE0F NyaaSi",
+            "Multi Subs / \U0001F1EC\U0001F1E7 / \U0001F1F8\U0001F1E6", "8A" * 20), 2, 1)
+        self.assertEqual(("Feibanyama", "2160p", "HEVC", 98, "2.86 GB", "NyaaSi"),
+                         (r["group"], r["res"], r["codec"], r["seeders"], r["size"], r["tracker"]))
+        self.assertEqual((2, 1, True, True, "1_2", "torrentio", 0),
+                         (r["season"], r["ep"], r["arabic_title"], r["multisub"], r["cat"], r["source"],
+                          r["file_index"]))
+        self.assertTrue(r["magnet"].startswith("magnet:?xt=urn:btih:" + "8a" * 20))
+        self.assertIn("&tr=udp%3A%2F%2Ftracker.opentrackr.org", r["magnet"])
+        self.assertEqual("", r["torrent"])
+        # Resolution from the stream's name, French-only subtitles, nobody seeding.
+        fr = self.tio.parse_stream(stream("Black Clover S02E01 SUBFRENCH CR WEB-DL", "\U0001F464 3 \U0001F4BE 1 GB",
+                                          "\U0001F1EB\U0001F1F7", "47" * 20, name="Torrentio\n1080p"), 2, 1)
+        self.assertEqual(("1080p", "1_3", False), (fr["res"], fr["cat"], fr["arabic_title"]))
+        self.assertIsNone(self.tio.parse_stream(stream(FEIBANYAMA, "\U0001F464 0 \U0001F4BE 1 GB", "", "11" * 20), 2, 1))
+        self.assertIsNone(self.tio.parse_stream({"title": FEIBANYAMA, "infoHash": "x"}, 2, 1))
+
+    def test_the_list_adds_what_nyaa_lacks_once(self):
+        get, _ = self.fake(
+            feed=rss((ERAI_BC, 339, 1)).replace(b"</nyaa:seeders>", b"</nyaa:seeders><nyaa:infoHash>"
+                                                + b"26" * 20 + b"</nyaa:infoHash>"),
+            stream_json=streams(
+                stream(ERAI_BC, "\U0001F464 339 \U0001F4BE 1.68 GB \u2699\uFE0F nekoBT", "Multi Subs", "26" * 20),
+                stream(FEIBANYAMA, "\U0001F464 98 \U0001F4BE 2.86 GB \u2699\uFE0F NyaaSi", "Multi Subs", "8a" * 20)))
+        listed = torrent.list_releases(BC_NAMES, 2, 1, get=get, gap=0)
+        self.assertEqual([ERAI_BC, FEIBANYAMA], [r["title"] for r in listed])
+        self.assertNotIn("source", listed[0])                       # Nyaa's copy kept
+        self.assertEqual("torrentio", listed[1]["source"])
+
+    def test_torrentio_when_nyaa_has_nothing_or_is_down(self):
+        tio = streams(stream(FEIBANYAMA, "\U0001F464 98 \U0001F4BE 2.86 GB", "Multi Subs", "8a" * 20))
+        get, _ = self.fake(stream_json=tio)
+        r = torrent.find_release(BC_NAMES, 2, 1, quality="2160p", get=get, gap=0)
+        self.assertEqual((FEIBANYAMA, "torrentio"), (r["title"], r["source"]))
+
+        def nyaa_down(url, timeout=None):
+            if "nyaa.si" in url:
+                raise torrent.TorrentError("Nyaa couldn't be reached (URLError)")
+            return get(url)
+        self.assertEqual(FEIBANYAMA, torrent.find_release(BC_NAMES, 2, 1, get=nyaa_down, gap=0)["title"])
+
+        def all_down(url, timeout=None):
+            raise torrent.TorrentError("down")
+        with self.assertRaises(torrent.TorrentError):
+            torrent.find_release(BC_NAMES, 2, 1, get=all_down, gap=0)
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
+            with self.assertRaisesRegex(torrent.TorrentError, "Torrentio couldn't"):
+                torrent._get("https://torrentio.strem.fun/stream/series/kitsu:1:1.json")
+
+    def test_a_torrentio_pick_is_looked_for_there_first(self):
+        get, calls = self.fake(stream_json=streams(
+            stream(FEIBANYAMA, "\U0001F464 98 \U0001F4BE 2.86 GB", "", "8a" * 20)))
+        pick = torrent.preference({"res": "2160p", "group": "Feibanyama", "codec": "HEVC", "source": "torrentio"})
+        self.assertEqual("torrentio", pick["source"])
+        self.assertEqual(FEIBANYAMA, torrent.find_release(BC_NAMES, 2, 1, get=get, gap=0, prefer=pick)["title"])
+        self.assertFalse(any("nyaa.si" in c for c in calls))
+
+    def test_a_magnet_download_picks_the_episodes_file(self):
+        from core import torrent_engine as te
+        cmd = te.aria2_command("magnet:?xt=urn:btih:" + "8a" * 20, "C:/t", file_index=4)
+        self.assertEqual("--select-file=5", cmd[-1])
+        self.assertNotIn("--select-file", " ".join(te.aria2_command("r.torrent", "C:/t")))
+        tmp = tempfile.mkdtemp(prefix="aed_tio_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, size in (("Show - 01.mkv", 10), ("Show - 02.mkv", 500)):
+            with open(os.path.join(tmp, name), "wb") as f:
+                f.write(b"\0" * size)
+        self.assertTrue(te.video_in(tmp, "Show - 01.mkv").endswith("Show - 01.mkv"))
+        self.assertTrue(te.video_in(tmp).endswith("Show - 02.mkv"))
 
 
 # ------------------------------------------------------------------ Matroska
@@ -412,7 +543,7 @@ class EngineTests(unittest.TestCase):
         release = {"title": FRIEREN_10, "torrent": "https://nyaa.si/download/2.torrent", "hash": "ab" * 20,
                    "group": "Erai-raws", "arabic": True}
 
-        def fake_download(ep, torrent_file, temp_dir, task_id):
+        def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None):
             with open(os.path.join(temp_dir, f"[Erai-raws] Show - {ep:02d}.mkv"), "wb") as f:
                 f.write(b"\0" * 100)
             return True
@@ -454,7 +585,7 @@ class EngineTests(unittest.TestCase):
         from core import torrent_engine as te
         release = {"title": FRIEREN_10, "torrent": "t", "hash": "cd" * 20, "group": "Erai-raws", "arabic": True}
 
-        def fake_download(ep, torrent_file, temp_dir, task_id):
+        def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None):
             with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
                 f.write(b"\0")
             return True
@@ -626,7 +757,7 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(SP_10, d.chosen["title"])
         self.assertTrue(d.rows[0].selected and not d.rows[1].selected)
         d._found([])
-        self.assertIn("no seeded release of Ep 10", d.state_text.text())
+        self.assertIn("Neither Nyaa nor Torrentio has a seeded release of Ep 10", d.state_text.text())
         self.assertFalse(d.retry.isHidden())
         d._failed("Nyaa couldn't be reached (URLError)")
         self.assertIn("Check your connection", d.state_text.text())

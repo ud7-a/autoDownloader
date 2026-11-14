@@ -1,5 +1,7 @@
 """Find an episode's torrent on Nyaa (nyaa.si), for the Downloader's "Torrent"
-source (core/torrent_engine.py downloads it).
+source (core/torrent_engine.py downloads it). Torrentio (core/torrentio.py) is
+the second search: its releases join the picker's list, and it is asked when
+Nyaa has nothing.
 
 Nyaa's RSS feed gives each release's title, .torrent link, info hash and
 seeders. Release titles follow the groups' own patterns:
@@ -45,7 +47,10 @@ def _get(url, timeout=TIMEOUT):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
     except (urllib.error.URLError, OSError, ValueError) as e:
-        raise TorrentError(f"Nyaa couldn't be reached ({type(e).__name__})") from e
+        host = urllib.parse.urlsplit(url).hostname or ""
+        site = next((name for key, name in (("torrentio", "Torrentio"), ("kitsu", "Kitsu"))
+                     if key in host), "Nyaa")
+        raise TorrentError(f"{site} couldn't be reached ({type(e).__name__})") from e
 
 
 # ------------------------------------------------------------------ titles
@@ -156,8 +161,9 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None):
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
     trusted group, then the most seeders. Nothing nobody seeds."""
     prefer = prefer or {}
+    # Torrentio's releases are already this show's (asked by its Kitsu id).
     hits = [r for r in releases if r["ep"] == ep and r["season"] == season and r["seeders"] > 0
-            and same_show(r["name"], names)]
+            and (r.get("source") == "torrentio" or same_show(r["name"], names))]
 
     def rank(r):
         trusted = TRUSTED.index(r["group"]) if r["group"] in TRUSTED else len(TRUSTED)
@@ -209,11 +215,35 @@ def _episode_releases(names, season, ep, get, gap):
     return []
 
 
+def _torrentio_releases(names, season, ep, get):
+    from core import torrentio
+    return torrentio.releases(names, season, ep, get)
+
+
+def _all_releases(names, season, ep, get, gap):
+    """Nyaa's releases, then Torrentio's that Nyaa doesn't have (same info hash).
+    One of the two failing is fine; both failing raises the first error."""
+    errors, found = [], []
+    for search_ in (lambda: _episode_releases(names, season, ep, get, gap),
+                    lambda: _torrentio_releases(names, season, ep, get)):
+        try:
+            found.append(search_())
+        except TorrentError as e:
+            errors.append(e)
+            found.append([])
+    if len(errors) == 2:
+        raise errors[0]
+    nyaa, more = found
+    seen = {r["hash"].lower() for r in nyaa if r.get("hash")}
+    return nyaa + [r for r in more if r["hash"] not in seen]
+
+
 def list_releases(names, season, ep, get=_get, gap=1.0):
-    """The releases to choose from for one episode (the Downloader's picker), most
-    seeded first, each with "arabic": True / False / None (not looked at): named
-    in its title, or listed on its Nyaa page for the best few MultiSub ones."""
-    out = sorted(_episode_releases(names, season, ep, get, gap), key=lambda r: -r["seeders"])
+    """The releases to choose from for one episode (the Downloader's picker):
+    Nyaa's and Torrentio's, most seeded first, each with "arabic": True / False /
+    None (not looked at): named in its title (or Torrentio's language flags), or
+    listed on its Nyaa page for the best few MultiSub ones."""
+    out = sorted(_all_releases(names, season, ep, get, gap), key=lambda r: -r["seeders"])
     checks = ARABIC_CHECKS * 2
     for r in out:
         if r["arabic_title"]:
@@ -228,20 +258,38 @@ def list_releases(names, season, ep, get=_get, gap=1.0):
 
 def preference(release):
     """What to look for in the next episodes after picking this release."""
-    return {"res": release.get("res") or "", "group": release.get("group") or "",
-            "codec": release.get("codec") or ""}
+    out = {"res": release.get("res") or "", "group": release.get("group") or "",
+           "codec": release.get("codec") or ""}
+    if release.get("source"):
+        out["source"] = release["source"]
+    return out
 
 
 def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=None):
     """The release to download for one episode, with "arabic": True when its page
-    lists an Arabic track; None when Nyaa has none. `prefer` (preference() of a
-    release picked by hand): the same group, resolution and codec first, and no
-    switching to another release for Arabic. Raises TorrentError."""
+    lists an Arabic track; None when neither Nyaa nor Torrentio has one. Nyaa
+    first, Torrentio when Nyaa has nothing (the other way round when the picked
+    release came from Torrentio). `prefer` (preference() of a release picked by
+    hand): the same group, resolution and codec first, and no switching to
+    another release for Arabic. Raises TorrentError when neither answers."""
     if prefer and prefer.get("res"):
         quality = prefer["res"]
-    best = candidates(_episode_releases(names, season, ep, get, gap), names, season, ep,
-                      quality, prefer)
+    searches = [lambda: _episode_releases(names, season, ep, get, gap),
+                lambda: _torrentio_releases(names, season, ep, get)]
+    if prefer and prefer.get("source") == "torrentio":
+        searches.reverse()
+    best, errors = [], []
+    for search_ in searches:
+        try:
+            best = candidates(search_(), names, season, ep, quality, prefer)
+        except TorrentError as e:
+            errors.append(e)
+            continue
+        if best:
+            break
     if not best:
+        if len(errors) == len(searches):
+            raise errors[0]
         return None
     if prefer:
         return dict(best[0], arabic=best[0]["arabic_title"])

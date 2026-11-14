@@ -38,6 +38,10 @@ See [the release guide](docs/RELEASING.md).
   and whether they carry Arabic subtitles, with resolution and codec filters.
   The next episodes follow the same group, resolution and codec. Or set a fixed
   quality (2160p, 1080p, 720p, 480p) under **Torrent Quality**.
+- **Torrentio as the second search** (the add-on Harbor uses): its releases
+  from nekoBT, The Pirate Bay and other trackers join the list (4K re-encodes,
+  scene releases, the right episode out of a season pack), and an episode Nyaa
+  doesn't have is looked for there before giving up.
 - **Watchlist and Discord downloads try the torrent first**, with the quality
   you set or the release you picked last, and take any episode Nyaa doesn't
   have from the website in the same run. Switch back to the website only under

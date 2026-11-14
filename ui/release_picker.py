@@ -1,7 +1,7 @@
 """Choose the torrent release for a download (the Downloader's Torrent source,
 quality "Choose from the list").
 
-Nyaa's releases of the first episode, filtered by resolution and codec. Each row
+Nyaa's and Torrentio's releases of the first episode, filtered by resolution and codec. Each row
 says the group, resolution, codec, size, seeders and whether the file carries
 Arabic subtitles. The pick is that episode's release; its group, resolution and
 codec are looked for in the next episodes, and in Watchlist downloads
@@ -33,9 +33,12 @@ def human_size(n):
 def meta_line(r):
     """'1080p · HEVC · 821.5 MB · 1,361 seeders · Erai-raws'."""
     from core.torrent import size_bytes
+    torrentio = r.get("source") == "torrentio"
     parts = [r.get("res"), r.get("codec"), human_size(size_bytes(r.get("size"))),
              f"{r['seeders']:,} seeder{'s' if r['seeders'] != 1 else ''}", r.get("group"),
-             "listed under other languages" if r.get("cat") == "1_3" else ""]
+             (f"Torrentio ({r['tracker']})" if r.get("tracker") else "Torrentio") if torrentio else "",
+             ("other-language subtitles" if torrentio else "listed under other languages")
+             if r.get("cat") == "1_3" else ""]
     return " · ".join(p for p in parts if p)
 
 
@@ -176,7 +179,7 @@ class ReleasePickerDialog(MessageBoxBase):
         state.setContentsMargins(0, 8, 0, 8)
         self.ring = IndeterminateProgressRing()
         self.ring.setFixedSize(22, 22)
-        self.state_text = BodyLabel(f"Looking for Ep {ep} on Nyaa...")
+        self.state_text = BodyLabel(f"Looking for Ep {ep} on Nyaa and Torrentio...")
         self.retry = PushButton(FIF.SYNC, "Try again")
         self.retry.hide()
         state.addWidget(self.ring)
@@ -199,7 +202,7 @@ class ReleasePickerDialog(MessageBoxBase):
         self.retry.hide()
         self.ring.show()
         self.state.show()
-        self.state_text.setText(f"Looking for Ep {self.ep} on Nyaa...")
+        self.state_text.setText(f"Looking for Ep {self.ep} on Nyaa and Torrentio...")
         self.thread = ReleaseSearch(*self._args, lister=self._lister)
         self.thread.found.connect(self._found)
         self.thread.failed.connect(self._failed)
@@ -211,7 +214,7 @@ class ReleasePickerDialog(MessageBoxBase):
         self.releases = releases
         self.ring.hide()
         if not releases:
-            self.state_text.setText(f"Nyaa has no seeded release of Ep {self.ep} yet. "
+            self.state_text.setText(f"Neither Nyaa nor Torrentio has a seeded release of Ep {self.ep} yet. "
                                     "Try again later, or download from the site.")
             self.retry.show()
             return
