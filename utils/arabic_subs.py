@@ -424,6 +424,68 @@ def translate_ass(ass_text, translate):
     return "\n".join(lines) + "\n"
 
 
+# ------------------------------------------------------------------ direction
+#
+# mpv's subtitle renderer (libass) lays a line out left to right unless told
+# otherwise, so an Arabic line with an English word or a number in it comes out
+# scrambled: the words in the wrong order, the full stop on the wrong side.
+# Each Arabic line is wrapped in a right-to-left embedding (RLE ... PDF), which
+# libass honours and doesn't draw.
+
+RLE, PDF = "‫", "‬"
+_ARABIC = re.compile("[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+_SRT_TIMING = re.compile(r"^\d+:\d+:\d+[,.]\d+\s*-->")
+
+
+def _rtl(segment):
+    """One line of text (after any leading {tags}) wrapped right to left, when
+    it has Arabic letters and isn't wrapped already."""
+    lead, body = _LEAD_TAGS.match(segment).groups()
+    if not _ARABIC.search(body) or body.startswith(RLE):
+        return segment
+    return f"{lead}{RLE}{body}{PDF}"
+
+
+def fix_direction(text):
+    """Subtitle text (.srt or .ass) with each Arabic line made right to left.
+    Lines already done are left alone, so it can run on a file again."""
+    ass = bool(re.search(r"^\[(Script Info|Events)\]", text, re.MULTILINE))
+    out = []
+    for line in text.split("\n"):
+        end = "\r" if line.endswith("\r") else ""
+        line = line[:-1] if end else line
+        if ass:
+            if line.startswith("Dialogue:"):
+                fields = line.split(",", 9)
+                if len(fields) == 10:
+                    parts = re.split(r"(\\N|\\n)", fields[9])
+                    fields[9] = "".join(p if p in ("\\N", "\\n") else _rtl(p) for p in parts)
+                    line = ",".join(fields)
+        elif line.strip() and not line.strip().lstrip("﻿").isdigit() and not _SRT_TIMING.match(line):
+            line = _rtl(line)                     # an .srt cue's text line
+        out.append(line + end)
+    return "\n".join(out)
+
+
+def fix_sidecar(video):
+    """Make the Arabic file beside `video` (if any) right to left, in place.
+    True when it changed. For files saved before this fix (played from the
+    Library: utils/mpvnet.open_videos)."""
+    path = existing_sidecar(video)
+    if not path:
+        return False
+    try:
+        with open(path, "rb") as f:
+            text = decode_text(f.read())
+        fixed = fix_direction(text)
+        if fixed == text:
+            return False
+        _write(path, fixed)
+        return True
+    except OSError:
+        return False
+
+
 # ------------------------------------------------------------------ the whole thing
 
 def sidecar(video, ext):
@@ -445,6 +507,7 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     if any(is_arabic(t) for t in tracks):
         return "track"
     if existing_sidecar(video):
+        fix_sidecar(video)
         return "file"
     english = next((t for t in tracks if (t["lang"] or "").lower() in ("eng", "en")
                     and "ASS" in t["codec"].upper()), None)
@@ -468,10 +531,10 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
                 text, ext = got
                 offset, share = best_offset(reference, starts(text))
                 if reference and share >= ALIGN_NEEDED:
-                    _write(sidecar(video, ext), shift(text, offset))
+                    _write(sidecar(video, ext), fix_direction(shift(text, offset)))
                     return "subdl"
                 if not reference and group and group.lower() in s["release"].lower():
-                    _write(sidecar(video, ext), text)       # made for this release
+                    _write(sidecar(video, ext), fix_direction(text))   # made for this release
                     return "subdl"
         except SubsError as e:
             status(f"SubDL: {e}")
@@ -483,7 +546,7 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
             status(f"DeepL: {e}")
             return None
         if out:
-            _write(sidecar(video, ".ass"), out)
+            _write(sidecar(video, ".ass"), fix_direction(out))
             return "deepl"
     return None
 

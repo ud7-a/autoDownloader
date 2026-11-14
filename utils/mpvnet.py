@@ -356,6 +356,10 @@ def open_videos(files):
     files = [f for f in files if f]
     if not files:
         raise FileNotFoundError("nothing to play")
+    # Arabic subtitle files saved before they were made right to left.
+    from utils.arabic_subs import fix_sidecar
+    for f in files:
+        fix_sidecar(f)
     exe = find_mpvnet()[0] if play_in_mpvnet_enabled() else None
     if exe and all(os.path.isfile(f) for f in files):
         subprocess.Popen([exe, *files], close_fds=True)

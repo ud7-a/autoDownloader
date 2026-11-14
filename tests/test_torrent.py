@@ -428,6 +428,44 @@ class TimingTests(unittest.TestCase):
         self.assertIsNone(subs.subtitle_from_zip(b"not a zip", 10))
 
 
+class DirectionTests(unittest.TestCase):
+    RLE, PDF = "‫", "‬"
+
+    def test_arabic_ass_lines_become_right_to_left_once(self):
+        ass = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+               "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+               "Dialogue: 0,0:13:54.50,0:13:56.92,Q0,,0,0,0,,درجة خطر B…\n"
+               "Dialogue: 0,0:03:09.71,0:03:13.00,Q1,,0,0,0,,{\\pos(102,482)}{\\an7}الحلقة 1:\\Nثانٍ, ok\n"
+               "Dialogue: 0,0:00:01.00,0:00:02.00,Q0,,0,0,0,,English only\n")
+        fixed = subs.fix_direction(ass)
+        lines = fixed.split("\n")
+        self.assertTrue(lines[5].endswith(f",,{self.RLE}درجة خطر B…{self.PDF}"))
+        self.assertTrue(lines[6].endswith(
+            f"{{\\pos(102,482)}}{{\\an7}}{self.RLE}الحلقة 1:{self.PDF}\\N{self.RLE}ثانٍ, ok{self.PDF}"))
+        self.assertTrue(lines[7].endswith(",,English only"))               # no Arabic: as it was
+        self.assertEqual(fixed, subs.fix_direction(fixed))                  # a second run changes nothing
+
+    def test_srt_text_lines_only(self):
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nأحمد: Hello يا صديقي\n- 3 يونيو\n\n2\n00:00:03,000 --> 00:00:04,000\nOK\n"
+        lines = subs.fix_direction(srt).split("\n")
+        self.assertEqual(["1", "00:00:01,000 --> 00:00:02,000"], lines[:2])
+        self.assertEqual(f"{self.RLE}أحمد: Hello يا صديقي{self.PDF}", lines[2])
+        self.assertEqual(f"{self.RLE}- 3 يونيو{self.PDF}", lines[3])
+        self.assertEqual("OK", lines[7])
+
+    def test_a_saved_file_is_fixed_in_place(self):
+        tmp = tempfile.mkdtemp(prefix="aed_rtl_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        video = os.path.join(tmp, "Show Ep1.mkv")
+        self.assertFalse(subs.fix_sidecar(video))                           # nothing beside it
+        with open(subs.sidecar(video, ".srt"), "wb") as f:
+            f.write("1\r\n00:00:01,000 --> 00:00:02,000\r\nدرجة B\r\n".encode("utf-8-sig"))
+        self.assertTrue(subs.fix_sidecar(video))
+        self.assertFalse(subs.fix_sidecar(video))
+        with open(subs.sidecar(video, ".srt"), encoding="utf-8-sig") as f:
+            self.assertIn(f"{self.RLE}درجة B{self.PDF}", f.read())
+
+
 class TranslateTests(unittest.TestCase):
     def test_lines_translated_with_their_position_tags(self):
         ass = ("[Events]\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Hello\\Nthere\n"
@@ -516,8 +554,8 @@ class EnsureArabicTests(Tmp):
                                                      request=request))
         with open(subs.sidecar(self.video, ".ass"), encoding="utf-8-sig") as f:
             out = f.read()
-        self.assertIn("Default,,0,0,0,,مترجم", out)
-        self.assertIn("{\\an8}مترجم", out)
+        self.assertIn("Default,,0,0,0,,‫مترجم‬", out)
+        self.assertIn("{\\an8}‫مترجم‬", out)
         self.assertFalse(os.path.exists(subs.sidecar(self.video, ".srt")))
 
     def test_no_keys_or_services_down_leave_it_alone(self):
