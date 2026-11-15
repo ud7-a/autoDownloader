@@ -1443,15 +1443,14 @@ class DownloaderWidget(QWidget):
                   "selected_sound": app_settings.get("selected_sound", ""),
                   "volume": app_settings.get("volume", 100),
                   "concurrency": app_settings.get("concurrency", 3), "source": "torrent"}
-        if self.torrent_quality() == "choose":
-            release = self._pick_release(site, episodes_list[0])
-            if release is None:
-                return                                  # cancelled
-            from core.torrent import preference
-            params["prefer"] = preference(release)
-            with config_lock:
-                app_settings["torrent_pick"] = params["prefer"]      # Watchlist follows it
-            save_config()
+        release = self._pick_release(site, episodes_list[0])
+        if release is None:
+            return                                      # cancelled
+        from core.torrent import preference
+        params["prefer"] = preference(release)
+        with config_lock:
+            app_settings["torrent_pick"] = params["prefer"]          # Watchlist follows it
+        save_config()
         if self._confirm_disk_space(params):
             self._begin_download(params)
 
@@ -1507,9 +1506,6 @@ class DownloaderWidget(QWidget):
         self.combo_hd.blockSignals(False)
 
     SOURCES = ("site", "torrent")
-    QUALITIES = ("choose", "2160p", "1080p", "720p", "480p")
-    QUALITY_LABELS = ("Choose from the list (like Harbor)", "2160p (4K)", "1080p (FHD)",
-                      "720p (HD)", "480p")
 
     def _build_source_options(self, layout):
         """Where episodes come from: the profile's site, or a torrent from Nyaa
@@ -1521,9 +1517,7 @@ class DownloaderWidget(QWidget):
                                     "Torrent from Nyaa (English release, Arabic subtitles added)"])
         with config_lock:
             source = app_settings.get("download_source", "site")
-            quality = app_settings.get("torrent_quality", "1080p")
             subdl = app_settings.get("subdl_api_key", "")
-            deepl = app_settings.get("deepl_api_key", "")
         self.combo_source.setCurrentIndex(self.SOURCES.index(source) if source in self.SOURCES else 0)
         self.combo_source.currentIndexChanged.connect(self._on_source_changed)
         layout.addWidget(self.combo_source)
@@ -1543,30 +1537,15 @@ class DownloaderWidget(QWidget):
         box = QVBoxLayout(self.torrent_box)
         box.setContentsMargins(0, 4, 0, 0)
         box.setSpacing(8)
-        box.addWidget(QLabel("Torrent Quality:", styleSheet="font-weight: bold;"))
-        row = QHBoxLayout()
-        self.combo_torrent_quality = ComboBox()
-        self.combo_torrent_quality.addItems(list(self.QUALITY_LABELS))
-        self.combo_torrent_quality.setCurrentIndex(
-            self.QUALITIES.index(quality) if quality in self.QUALITIES else 0)
-        self.combo_torrent_quality.currentIndexChanged.connect(self._save_torrent_settings)
-        row.addWidget(self.combo_torrent_quality)
-        row.addStretch(1)
-        box.addLayout(row)
         self.txt_subdl_key = SecretLineEdit()
         self.txt_subdl_key.setPlaceholderText("SubDL API key (free, subdl.com): human Arabic subtitles")
         self.txt_subdl_key.setText(subdl)
         self.txt_subdl_key.editingFinished.connect(self._save_torrent_settings)
         box.addWidget(self.txt_subdl_key)
-        self.txt_deepl_key = SecretLineEdit()
-        self.txt_deepl_key.setPlaceholderText("DeepL API key (deepl.com): translates when SubDL has none")
-        self.txt_deepl_key.setText(deepl)
-        self.txt_deepl_key.editingFinished.connect(self._save_torrent_settings)
-        box.addWidget(self.txt_deepl_key)
-        hint = QLabel("Choosing from the list shows Nyaa's releases when you press Start; Watchlist "
+        hint = QLabel("Start shows Nyaa's and Torrentio's releases to choose from; Watchlist "
                       "downloads then look for the release you picked last. Releases with "
                       "Crunchyroll's Arabic track come first. Others get an Arabic subtitle from "
-                      "SubDL, lined up with the release, or translated from its English one. "
+                      "SubDL, lined up with the release. "
                       "Torrents share pieces with other people while they download; sharing stops "
                       "when the episode is complete.")
         hint.setWordWrap(True)
@@ -1591,14 +1570,9 @@ class DownloaderWidget(QWidget):
             app_settings["watchlist_source"] = self.watchlist_source()
         save_config()
 
-    def torrent_quality(self):
-        return self.QUALITIES[max(0, self.combo_torrent_quality.currentIndex())]
-
     def _save_torrent_settings(self, *_args):
         with config_lock:
-            app_settings["torrent_quality"] = self.torrent_quality()
             app_settings["subdl_api_key"] = self.txt_subdl_key.text().strip()
-            app_settings["deepl_api_key"] = self.txt_deepl_key.text().strip()
         save_config()
 
     def _on_hd_choice_changed(self, index):

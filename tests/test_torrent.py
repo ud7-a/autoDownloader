@@ -704,10 +704,11 @@ class EngineTests(unittest.TestCase):
 
     def test_what_nobody_picks_follows_the_setting_or_the_last_pick(self):
         from core import torrent_engine as te
-        self.assertEqual((None, "720p"), te.saved_preference({"torrent_quality": "720p"}))
         pick = {"res": "2160p", "group": "Erai-raws", "codec": "HEVC"}
-        self.assertEqual((pick, "2160p"), te.saved_preference({"torrent_quality": "choose", "torrent_pick": pick}))
-        self.assertEqual((None, "1080p"), te.saved_preference({"torrent_quality": "choose"}))
+        self.assertEqual((pick, "2160p"), te.saved_preference({"torrent_pick": pick}))
+        self.assertEqual((pick, "2160p"), te.saved_preference({"torrent_quality": "720p", "torrent_pick": pick}))
+        self.assertEqual((None, "1080p"), te.saved_preference({"torrent_quality": "720p"}))   # old setting
+        self.assertEqual((None, "1080p"), te.saved_preference({}))
 
     def test_episodes_nyaa_doesnt_have_come_from_the_site(self):
         from core import torrent_engine as te
@@ -763,9 +764,13 @@ class DownloaderTabTests(unittest.TestCase):
             tab.combo_source.setCurrentIndex(1)
             self.assertEqual("torrent", app_settings["download_source"])
             self.assertFalse(tab.torrent_box.isHidden())
-            tab.txt_deepl_key.setText(" key:fx ")
+            self.assertFalse(hasattr(tab, "txt_deepl_key"))         # removed: SubDL only
+            self.assertFalse(hasattr(tab, "combo_torrent_quality"))  # removed: always the list
+            saved_key = app_settings.get("subdl_api_key", "")
+            self.addCleanup(app_settings.__setitem__, "subdl_api_key", saved_key)
+            tab.txt_subdl_key.setText(" abc ")
             tab._save_torrent_settings()
-            self.assertEqual("key:fx", app_settings["deepl_api_key"])
+            self.assertEqual("abc", app_settings["subdl_api_key"])
             started = threading.Event()
             with mock.patch("core.torrent_engine.run_torrent_task",
                             side_effect=lambda *a, **k: started.set()) as run:
@@ -812,7 +817,6 @@ class DownloaderTabTests(unittest.TestCase):
             tab = dt.DownloaderWidget()
             tab._save_timer.stop()
             self.addCleanup(tab.deleteLater)
-            tab.combo_torrent_quality.setCurrentIndex(0)                     # Choose from the list
             begun = []
             tab._begin_download = begun.append
             tab._confirm_disk_space = lambda p: True

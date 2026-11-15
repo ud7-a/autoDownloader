@@ -117,16 +117,13 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None):
     return False
 
 
-QUALITY_CHOOSE = "choose"     # torrent_quality: pick the release from a list (Downloader)
 
 
 def saved_preference(settings):
     """The release to look for when nobody picks one (Watchlist, Discord, or the
-    episodes after the first): the quality setting, or -- set to "choose" -- the
-    release picked last time (group, resolution, codec)."""
-    quality = settings.get("torrent_quality") or "1080p"
-    if quality != QUALITY_CHOOSE:
-        return None, quality
+    episodes after the first): the release picked last time in the Downloader
+    (group, resolution, codec), else 1080p. (A torrent_quality saved by older
+    versions, when it had its own setting, is ignored.)"""
     pick = settings.get("torrent_pick")
     if isinstance(pick, dict) and pick.get("res"):
         return pick, pick["res"]

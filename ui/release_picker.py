@@ -48,7 +48,7 @@ def arabic_line(r):
         return "Arabic subtitles in the file", True
     if r.get("arabic") is None:
         return "Has several subtitle tracks; Arabic not checked", False
-    return "No Arabic track: SubDL or DeepL adds one", False
+    return "No Arabic track: SubDL adds one", False
 
 
 _RUNNING = set()     # searches still running after their dialog closed: kept alive until done

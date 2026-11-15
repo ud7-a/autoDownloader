@@ -36,14 +36,13 @@ See [the release guide](docs/RELEASING.md).
 - **Choose the release**, like in Harbor: on Start, Nyaa's releases of the
   first episode are listed with their resolution, codec, size, seeders, group
   and whether they carry Arabic subtitles, with resolution and codec filters.
-  The next episodes follow the same group, resolution and codec. Or set a fixed
-  quality (2160p, 1080p, 720p, 480p) under **Torrent Quality**.
+  The next episodes follow the same group, resolution and codec.
 - **Torrentio as the second search** (the add-on Harbor uses): its releases
   from nekoBT, The Pirate Bay and other trackers join the list (4K re-encodes,
   scene releases, the right episode out of a season pack), and an episode Nyaa
   doesn't have is looked for there before giving up.
-- **Watchlist and Discord downloads try the torrent first**, with the quality
-  you set or the release you picked last, and take any episode Nyaa doesn't
+- **Watchlist and Discord downloads try the torrent first**, looking for the
+  release you picked last (1080p before your first pick), and take any episode Nyaa doesn't
   have from the website in the same run. Switch back to the website only under
   **Watchlist and Discord Downloads From**.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
@@ -51,9 +50,8 @@ See [the release guide](docs/RELEASING.md).
   track on its own, even when the release marks English as the default.
 - Other releases get an Arabic subtitle file, kept in a **Subtitles** folder
   inside the anime's folder and loaded by mpv.net on its own: from
-  [SubDL](https://subdl.com), lined up with the release's timing, or else
-  translated from its English subtitles by [DeepL](https://www.deepl.com).
-  Each needs its own API key, entered under **Download From**.
+  [SubDL](https://subdl.com), lined up with the release's timing. SubDL needs
+  a free API key, entered under **Download From**.
 - Sharing stops as soon as an episode is complete. While a torrent downloads,
   it shares pieces with other people; that's how BitTorrent works.
 

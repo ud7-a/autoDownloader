@@ -54,7 +54,7 @@ Download **`AutoDownloader_Portable.zip`**, extract it, and run **`AutoDownloade
 
 - [witanime](https://witanime.site)
 - [animerco](https://eta.animerco.org)
-- Torrents from [Nyaa](https://nyaa.si), with [Torrentio](https://torrentio.strem.fun) as the second search, chosen under **Download From** in the Downloader. Releases with Crunchyroll's Arabic track are preferred; other episodes get an Arabic subtitle file from SubDL or a DeepL translation (each needs an API key). Sharing stops when an episode is complete.
+- Torrents from [Nyaa](https://nyaa.si), with [Torrentio](https://torrentio.strem.fun) as the second search, chosen under **Download From** in the Downloader. Releases with Crunchyroll's Arabic track are preferred; other episodes get an Arabic subtitle file from SubDL (needs a free API key). Sharing stops when an episode is complete.
 
 Downloads depend on the source site's availability and the mirrors it offers. **Profile Manager** lets you adjust automation paths, import or export profiles as JSON, and build paths with the Smart Browser Picker. The automation browser includes ad and popup blocking.
 
