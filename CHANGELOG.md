@@ -15,7 +15,9 @@ See [the release guide](docs/RELEASING.md).
 ### ⚙️ New: a simpler Downloader, and one place for settings
 <!-- app: The Downloader now only asks what to download. Folder, sounds, notifications and the rest moved to the new Settings page. -->
 - The **Downloader** asks only what to download: the anime, where from, and
-  which episodes.
+  which episodes. It shows the anime as your Library knows it (cover, episodes
+  downloaded and watched) with one click to select the episodes not downloaded
+  yet, where the episodes are saved, and your recent downloads.
 - **Settings**, at the bottom of the sidebar, holds everything else: the
   download folder, concurrent downloads, the hidden browser, the FHD/HD choice,
   where Watchlist downloads come from, the SubDL key, the notification sound,

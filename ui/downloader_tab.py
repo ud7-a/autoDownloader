@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDia
 # THE UPGRADE: We are using Fluent Widgets for everything!
 from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, CheckBox,
                             ComboBox, Slider, SmoothScrollArea, SpinBox, FluentIcon as FIF, ToolButton,
-                            InfoBar, InfoBarPosition)
+                            InfoBar, InfoBarPosition, TransparentPushButton)
 
 from utils.config import app_settings, sites_data, save_config, config_lock
 from core.signals import signals
@@ -536,6 +536,12 @@ class DownloaderWidget(QWidget):
         self.lbl_url = QLabel("No profile selected", self)
         self.lbl_url.hide()
 
+        # The chosen anime as the Library knows it (ui/downloader_overview.py).
+        from ui.downloader_overview import AnimeOverview, RecentDownloads
+        self.overview = AnimeOverview()
+        self.overview.missing_requested.connect(self._select_episodes)
+        main_layout.addWidget(self.overview)
+
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
 
@@ -683,14 +689,35 @@ class DownloaderWidget(QWidget):
         self.lbl_ep_feedback.setStyleSheet("font-size: 12px; background: transparent;")
         main_layout.addWidget(self.lbl_ep_feedback)
 
-        main_layout.addStretch()
-
         # Fluent Primary Button (Automatically uses accent color!)
         self.btn_start = PrimaryPushButton(FIF.DOWNLOAD, "Start Download")
         self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_start.setMinimumHeight(40)
         self.btn_start.clicked.connect(self.start_task)
         main_layout.addWidget(self.btn_start)
+
+        # Where the episodes go, with a shortcut to change it (the folder itself
+        # is a setting: Settings > Downloads).
+        where = QHBoxLayout()
+        where.setSpacing(6)
+        self.lbl_saving_to = QLabel()
+        self.lbl_saving_to.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_saving_to.setStyleSheet("color: #9a9a9a; font-size: 12px; background: transparent;")
+        where.addWidget(self.lbl_saving_to, 1)
+        btn_change_dir = TransparentPushButton(FIF.FOLDER, "Change")
+        btn_change_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_change_dir.clicked.connect(self.browse_folder)
+        where.addWidget(btn_change_dir)
+        main_layout.addLayout(where)
+        self.txt_dir.textChanged.connect(self._on_folder_changed)
+
+        recent_title = QLabel("Recent downloads")
+        recent_title.setStyleSheet("font-size: 18px; font-weight: 600; margin-top: 14px; background: transparent;")
+        main_layout.addWidget(recent_title)
+        self.recent = RecentDownloads()
+        main_layout.addWidget(self.recent)
+        main_layout.addStretch()
+        signals.history_updated.connect(self._on_history_updated)
 
         self.scroll.setWidget(self.content)
         outer_layout.addWidget(self.scroll)
@@ -700,6 +727,7 @@ class DownloaderWidget(QWidget):
         signals.paused_settings_changed.connect(self.on_paused_settings_changed)
         signals.profile_limits_changed.connect(self.on_profile_limits_changed)
         self.refresh_dropdown()
+        self._on_folder_changed(self.txt_dir.text())
         self._update_episode_feedback()   # populate the live preview for the initial value
         self.on_auto_concurrency_toggled()   # sync the spin box + hint to the saved mode
 
@@ -717,6 +745,33 @@ class DownloaderWidget(QWidget):
 
     def _note_download_started(self):
         self._download_started_this_launch = True
+
+    # ------------------------------------------------------------ overview
+
+    def _refresh_overview(self):
+        if not hasattr(self, "overview"):
+            return                       # on_site_select runs before it is built
+        profile = self.combo_site.currentText()
+        if profile == "No Profiles":
+            profile = ""
+        try:
+            self.overview.set_profile(profile, self.txt_dir.text())
+        except Exception:
+            pass                         # a broken Library file must not break the Downloader
+
+    def _on_folder_changed(self, folder):
+        self.lbl_saving_to.setText(f"Saving to {folder}" if folder else "No download folder set")
+        self._refresh_overview()
+
+    def _on_history_updated(self):
+        self.recent.refresh()
+        self._refresh_overview()
+
+    def _select_episodes(self, spec):
+        """The overview's "episodes not downloaded yet": select them."""
+        self.ep_picker.set_spec(spec)
+        self._update_episode_feedback()
+        self.save_settings()
 
     def check_and_prompt_resume(self):
         # A download already under way (typically one queued from Discord) replaces
@@ -1133,7 +1188,12 @@ class DownloaderWidget(QWidget):
                 self.combo_site.setCurrentIndex(0)
             self.on_site_select(self.combo_site.currentText())
         self.combo_site.blockSignals(False)
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_overview()         # the Library may have changed meanwhile
+
     def on_site_select(self, text):
+        self._refresh_overview()
         with config_lock:
             if text in sites_data: 
                 self.lbl_url.setText(unquote(sites_data[text].get("url", "")))

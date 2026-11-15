@@ -995,6 +995,37 @@ class DeferredTabsTests(unittest.TestCase):
         s.btn_profiles.click()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
 
+    def test_the_downloader_shows_the_anime_and_recent_downloads(self):
+        from unittest import mock
+        from ui import downloader_overview as ov
+        entry = {"title": "Frieren", "cover": "", "parts": [
+            {"profile": "Frieren S2", "template": "https://x/{x}", "max_ep": 12, "first_ep": 1,
+             "watched": [1, 2]}]}
+        tmp = tempfile.mkdtemp(prefix="aed_ov_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "Frieren S2"))
+        for ep in (1, 2, 3):
+            open(os.path.join(tmp, "Frieren S2", f"Frieren S2 Ep{ep}.mp4"), "wb").close()
+        title, details, missing = ov.describe(entry, entry["parts"][0], tmp)
+        self.assertEqual("Frieren", title)
+        self.assertEqual("3 of 12 episodes downloaded · 2 watched", details)
+        self.assertEqual(list(range(4, 13)), missing)
+        w = self._window()
+        d = w.downloader_interface
+        with mock.patch("utils.watch_later.entries", return_value=[entry]):
+            d.overview.set_profile("Frieren S2", tmp)
+        self.assertFalse(d.overview.btn_missing.isHidden())
+        self.assertIn("(4-12)", d.overview.btn_missing.text())
+        d.overview.btn_missing.click()
+        self.assertEqual("4-12", d.ep_picker.spec())
+        d.overview.set_profile("Unknown", tmp)
+        self.assertTrue(d.overview.btn_missing.isHidden())
+        with mock.patch.object(ov, "recent_downloads",
+                               return_value=[("Nov 15, 2026 • 10:00 PM", "Frieren S2", "1-3", "Success")]):
+            d.recent.refresh()
+        texts = [d.recent.lay.itemAt(0).layout().itemAt(i).widget().text() for i in range(4)]
+        self.assertEqual(["Frieren S2", "Ep 1-3", "Success", "Nov 15, 2026 • 10:00 PM"], texts)
+
     def test_a_put_away_window_leaves_no_timer_running(self):
         # A built window schedules the 20 s Anime news check; a test's window that
         # kept it fired the check inside a later test (tests/__init__.dispose_window).
