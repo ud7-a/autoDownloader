@@ -8,8 +8,9 @@ In order:
      moments, shifted by one offset -- and used only when most lines agree;
   3. DeepL (machine translation, needs a DeepL API key): the release's English
      track translated line by line, so it is always in sync.
-The result is saved beside the video as "<video name>.ar.ass" / ".ar.srt", which
-mpv.net loads on its own (sub-auto).
+The result is saved in a "Subtitles" folder inside the anime's folder, as
+"<video name>.ar.ass" / ".ar.srt"; mpv.net loads it from there through the
+app's aed-subs.lua.
 
 Matroska is read here directly (tracks and subtitle blocks only; video and audio
 blocks are skipped over), so nothing needs installing.
@@ -468,35 +469,71 @@ def fix_direction(text):
 
 
 def fix_sidecar(video):
-    """Make the Arabic file beside `video` (if any) right to left, in place.
-    True when it changed. For files saved before this fix (played from the
-    Library: utils/mpvnet.open_videos)."""
+    """Make the Arabic file of `video` (if any) right to left, in place, and
+    move one saved beside the video into the Subtitles folder. True when it
+    changed. For files saved before these fixes (played from the Library:
+    utils/mpvnet.open_videos)."""
     path = existing_sidecar(video)
     if not path:
         return False
+    moved = False
+    if os.path.dirname(path) != os.path.dirname(sidecar(video, ".ass")):
+        target = sidecar(video, os.path.splitext(path)[1])
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.replace(path, target)
+            path, moved = target, True
+        except OSError:
+            pass
     try:
         with open(path, "rb") as f:
             text = decode_text(f.read())
         fixed = fix_direction(text)
         if fixed == text:
-            return False
+            return moved
         _write(path, fixed)
         return True
     except OSError:
-        return False
+        return moved
 
 
 # ------------------------------------------------------------------ the whole thing
 
+SUBS_FOLDER = "Subtitles"     # inside the anime's folder; aed-subs.lua loads from it
+
+
 def sidecar(video, ext):
+    """Where `video`'s Arabic subtitle file goes: "<anime folder>/Subtitles/
+    <video name>.ar.ass"."""
+    folder, name = os.path.split(video)
+    return os.path.join(folder, SUBS_FOLDER, os.path.splitext(name)[0] + ".ar" + ext)
+
+
+def _beside(video, ext):
+    """Where files were saved before the Subtitles folder: next to the video."""
     return os.path.splitext(video)[0] + ".ar" + ext
 
 
 def existing_sidecar(video):
-    for ext in (".ass", ".srt"):
-        if os.path.exists(sidecar(video, ext)):
-            return sidecar(video, ext)
+    for place in (sidecar, _beside):
+        for ext in (".ass", ".srt"):
+            if os.path.exists(place(video, ext)):
+                return place(video, ext)
     return None
+
+
+def subdl_names(names):
+    """The names to search SubDL for: each as it is, then without its season
+    words. SubDL can hold a show twice -- "Tensei Shitara Ken Deshita II" is a
+    stub with one episode, while season 2 of "Reincarnated as a Sword" (found
+    as "Tensei Shitara Ken Deshita") has them all."""
+    from core.schedule import _SEASON_NOISE
+    out = []
+    for name in list(names) + [re.sub(r"\s+", " ", _SEASON_NOISE.sub(" ", n or "")).strip(" -:")
+                               for n in names]:
+        if name and name.lower() not in (o.lower() for o in out):
+            out.append(name)
+    return out
 
 
 def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group="",
@@ -517,25 +554,25 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     if subdl_key:
         status("Looking for Arabic subtitles on SubDL...")
         try:
-            found = []
-            for name in names:
-                found = subdl_search(subdl_key, name, season, ep, request)
-                if found:
-                    break
-            # A subtitle made for this very release first.
-            found.sort(key=lambda s: group.lower() not in s["release"].lower() if group else 0)
-            for s in found[:SUBDL_TRIES]:
-                got = subtitle_from_zip(request(s["url"]), ep)
-                if not got:
-                    continue
-                text, ext = got
-                offset, share = best_offset(reference, starts(text))
-                if reference and share >= ALIGN_NEEDED:
-                    _write(sidecar(video, ext), fix_direction(shift(text, offset)))
-                    return "subdl"
-                if not reference and group and group.lower() in s["release"].lower():
-                    _write(sidecar(video, ext), fix_direction(text))   # made for this release
-                    return "subdl"
+            seen = set()
+            for name in subdl_names(names):
+                found = [s for s in subdl_search(subdl_key, name, season, ep, request)
+                         if s["url"] not in seen]
+                seen.update(s["url"] for s in found)
+                # A subtitle made for this very release first.
+                found.sort(key=lambda s: group.lower() not in s["release"].lower() if group else 0)
+                for s in found[:SUBDL_TRIES]:
+                    got = subtitle_from_zip(request(s["url"]), ep)
+                    if not got:
+                        continue
+                    text, ext = got
+                    offset, share = best_offset(reference, starts(text))
+                    if reference and share >= ALIGN_NEEDED:
+                        _write(sidecar(video, ext), fix_direction(shift(text, offset)))
+                        return "subdl"
+                    if not reference and group and group.lower() in s["release"].lower():
+                        _write(sidecar(video, ext), fix_direction(text))   # made for this release
+                        return "subdl"
         except SubsError as e:
             status(f"SubDL: {e}")
     if deepl_key and english_ass:
@@ -552,5 +589,6 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
 
 
 def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8-sig", newline="\n") as f:
         f.write(text)

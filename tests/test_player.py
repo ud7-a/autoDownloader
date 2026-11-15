@@ -477,11 +477,11 @@ class ArabicSubtitleTests(unittest.TestCase):
     (Erai-raws marks CR_English) plays with its Arabic track. Run against mpv.net's
     own libmpv when it is installed."""
 
-    def selected_sub(self, scripts):
+    def selected_sub(self, scripts, folder_file=False):
         import ctypes
         import time
         from tests.test_torrent import make_mkv
-        from utils import intro_detect
+        from utils import arabic_subs, intro_detect
         dll = intro_detect.find_libmpv()
         if not dll:
             self.skipTest("mpv.net is not installed")
@@ -492,7 +492,10 @@ class ArabicSubtitleTests(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="aed_subs_mpv_")
         self.addCleanup(shutil.rmtree, tmp, True)
         video = os.path.join(tmp, "Show Ep6.mkv")
-        make_mkv(video, arabic=True)                 # English track first, Arabic after
+        make_mkv(video, arabic=not folder_file)      # English track first, Arabic after
+        if folder_file:                              # English only; Arabic in Subtitles/
+            arabic_subs._write(arabic_subs.sidecar(video, ".srt"),
+                               "1\n00:00:01,000 --> 00:00:03,000\n‫مرحبا‬\n")
         h = lib.mpv_create()
         self.addCleanup(lib.mpv_terminate_destroy, h)
         for k, v in {"config": "no", "load-scripts": "no", "scripts": scripts, "idle": "yes",
@@ -514,9 +517,15 @@ class ArabicSubtitleTests(unittest.TestCase):
         while time.monotonic() < deadline:
             lib.mpv_wait_event(h, 0.05)
             seen = lang()
-            if seen == "ara" or (seen and not scripts and time.monotonic() > deadline - 8):
+            if seen in ("ara", "ar") or (seen and not scripts and time.monotonic() > deadline - 8):
                 break
         return seen
+
+    def test_the_file_in_the_subtitles_folder_is_loaded_and_chosen(self):
+        from utils import mpvnet
+        script = os.path.join(mpvnet.bundle_dir(), "scripts", mpvnet.SUBS_SCRIPT)
+        self.assertEqual("ar", self.selected_sub(script, folder_file=True))
+        self.assertEqual("eng", self.selected_sub("", folder_file=True))   # mpv alone doesn't look there
 
     def test_the_arabic_track_is_chosen_over_the_default(self):
         from utils import mpvnet

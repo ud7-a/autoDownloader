@@ -49,7 +49,8 @@ See [the release guide](docs/RELEASING.md).
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
   play with official Arabic subtitles: mpv.net now switches to a file's Arabic
   track on its own, even when the release marks English as the default.
-- Other releases get an Arabic subtitle file beside the episode: from
+- Other releases get an Arabic subtitle file, kept in a **Subtitles** folder
+  inside the anime's folder and loaded by mpv.net on its own: from
   [SubDL](https://subdl.com), lined up with the release's timing, or else
   translated from its English subtitles by [DeepL](https://www.deepl.com).
   Each needs its own API key, entered under **Download From**.

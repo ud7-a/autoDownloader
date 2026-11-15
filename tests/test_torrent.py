@@ -458,12 +458,53 @@ class DirectionTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         video = os.path.join(tmp, "Show Ep1.mkv")
         self.assertFalse(subs.fix_sidecar(video))                           # nothing beside it
+        os.makedirs(os.path.dirname(subs.sidecar(video, ".srt")))
         with open(subs.sidecar(video, ".srt"), "wb") as f:
             f.write("1\r\n00:00:01,000 --> 00:00:02,000\r\nدرجة B\r\n".encode("utf-8-sig"))
         self.assertTrue(subs.fix_sidecar(video))
         self.assertFalse(subs.fix_sidecar(video))
         with open(subs.sidecar(video, ".srt"), encoding="utf-8-sig") as f:
             self.assertIn(f"{self.RLE}درجة B{self.PDF}", f.read())
+
+
+class SubsFolderTests(unittest.TestCase):
+    def test_files_go_in_the_subtitles_folder_and_old_ones_move_there(self):
+        tmp = tempfile.mkdtemp(prefix="aed_subdir_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        video = os.path.join(tmp, "Show Ep2.mkv")
+        self.assertEqual(os.path.join(tmp, "Subtitles", "Show Ep2.ar.ass"), subs.sidecar(video, ".ass"))
+        old = os.path.join(tmp, "Show Ep2.ar.srt")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("1\n00:00:01,000 --> 00:00:02,000\nمرحبا\n")
+        self.assertEqual(old, subs.existing_sidecar(video))
+        self.assertTrue(subs.fix_sidecar(video))
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(subs.sidecar(video, ".srt"), subs.existing_sidecar(video))
+        self.assertFalse(subs.fix_sidecar(video))                      # done: nothing more
+
+    def test_subdl_is_searched_without_the_season_words_too(self):
+        self.assertEqual(["Tensei Shitara Ken Deshita II", "Tensei Shitara Ken Deshita"],
+                         subs.subdl_names(["Tensei Shitara Ken Deshita II"]))
+        self.assertEqual(["Sousou no Frieren 2nd Season", "Frieren", "Sousou no Frieren"],
+                         subs.subdl_names(["Sousou no Frieren 2nd Season", "Frieren"]))
+
+    def test_the_stub_entry_doesnt_stop_the_search(self):
+        tmp = tempfile.mkdtemp(prefix="aed_stub_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        video = os.path.join(tmp, "Tensei Shitara Ken Deshita II Ep2.mkv")
+        asked = []
+        with mock.patch.object(subs, "subtitle_tracks", return_value=[]), \
+                mock.patch.object(subs, "subdl_search",
+                                  side_effect=lambda k, name, s, ep, r: asked.append(name) or (
+                                      [{"release": "[Mr-Shahers] Tensei Shitara Ken Deshita II - 02", "url": "u"}]
+                                      if "II" not in name else [])), \
+                mock.patch.object(subs, "subtitle_from_zip",
+                                  return_value=("1\n00:00:01,000 --> 00:00:02,000\nمرحبا\n", ".srt")):
+            got = subs.ensure_arabic(video, ["Tensei Shitara Ken Deshita II"], 2, 2, "key", "",
+                                     "Mr-Shahers", request=lambda url: b"zip")
+        self.assertEqual("subdl", got)
+        self.assertEqual(["Tensei Shitara Ken Deshita II", "Tensei Shitara Ken Deshita"], asked)
+        self.assertTrue(os.path.isfile(subs.sidecar(video, ".srt")))
 
 
 class TranslateTests(unittest.TestCase):
