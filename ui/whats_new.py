@@ -30,6 +30,7 @@ TARGETS = (
     ("free up space", "watch_later_interface", "Open the Library"),
     ("library", "watch_later_interface", "Open the Library"),
     ("watchlist", "watchlist_interface", "Open the Watchlist"),
+    ("settings", "settings_interface", "Open Settings"),
     ("search", "search_interface", "Open Search"),
     ("profile", "manager_interface", "Open Profile Manager"),
     ("witanime", "manager_interface", "Open Profile Manager"),
@@ -40,6 +41,7 @@ TARGETS = (
 # used: Windows draws them poorly). First match wins.
 ICONS = (
     ("what's new", FIF.TAG),
+    ("settings", FIF.SETTING),
     ("anime news", FIF.MEGAPHONE),
     ("skip opening", FIF.PAGE_RIGHT),         # SKIP_FORWARD draws "30 s"
     ("free up space", FIF.BROOM),

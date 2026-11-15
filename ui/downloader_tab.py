@@ -469,16 +469,35 @@ class DownloaderWidget(QWidget):
         self.content.setStyleSheet("QWidget { background: transparent; }")
         
         main_layout = QVBoxLayout(self.content)
-        main_layout.setSpacing(15) 
+        main_layout.setSpacing(15)
         main_layout.setContentsMargins(30, 20, 30, 20)
 
-        # Fluent Button
-        self.btn_profile = PushButton(FIF.GLOBE, "Open Browser (Extensions / Login)")
+        # The Downloader asks only what to download. Every preference is built
+        # here too (same widgets, same code) but into panels the Settings page
+        # shows (ui/settings_tab.py): download_settings, notify_settings and
+        # btn_profile. They stay hidden children of this page until then.
+        self.download_settings = QWidget(self)
+        settings_layout = QVBoxLayout(self.download_settings)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_layout.setSpacing(12)
+        self.notify_settings = QWidget(self)
+        notify_layout = QVBoxLayout(self.notify_settings)
+        notify_layout.setContentsMargins(0, 0, 0, 0)
+        notify_layout.setSpacing(12)
+        for panel in (self.download_settings, self.notify_settings):
+            panel.setStyleSheet("QWidget { background: transparent; }")
+            panel.hide()
+
+        title = QLabel("Downloader")
+        title.setStyleSheet("font-size: 26px; font-weight: 600; background: transparent;")
+        main_layout.addWidget(title)
+
+        self.btn_profile = PushButton(FIF.GLOBE, "Open Browser (Extensions / Login)", self)
         self.btn_profile.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_profile.clicked.connect(lambda: threading.Thread(target=launch_visible_browser, daemon=True).start())
-        main_layout.addWidget(self.btn_profile)
+        self.btn_profile.hide()
 
-        main_layout.addWidget(QLabel("Download Location:", styleSheet="font-weight: bold; margin-top: 10px;"))
+        settings_layout.addWidget(QLabel("Download Location:", styleSheet="font-weight: bold;"))
         dir_layout = QHBoxLayout()
         
         # Fluent LineEdit
@@ -491,11 +510,11 @@ class DownloaderWidget(QWidget):
         btn_browse_dir.setMinimumWidth(105)
         btn_browse_dir.clicked.connect(self.browse_folder)
         
-        dir_layout.addWidget(self.txt_dir, 1) 
+        dir_layout.addWidget(self.txt_dir, 1)
         dir_layout.addWidget(btn_browse_dir)
-        main_layout.addLayout(dir_layout)
+        settings_layout.addLayout(dir_layout)
 
-        main_layout.addWidget(QLabel("Active Website Profile:", styleSheet="font-weight: bold; margin-top: 5px;"))
+        main_layout.addWidget(QLabel("Anime:", styleSheet="font-weight: bold; margin-top: 5px;"))
         
         # Profile dropdown + a "Create Profile" button shown only when there are none.
         site_row = QHBoxLayout()
@@ -512,24 +531,20 @@ class DownloaderWidget(QWidget):
         site_row.addWidget(self.btn_goto_profiles)
         main_layout.addLayout(site_row)
         
-        self.lbl_url = QLabel("No profile selected")
-        self.lbl_url.setStyleSheet("color: #888888; font-size: 12px;")
-        main_layout.addWidget(self.lbl_url)
+        # The profile's address template ("https://site/episode/name-{x}"): for
+        # the Profile Manager, not here. Kept (code reads and writes it), not shown.
+        self.lbl_url = QLabel("No profile selected", self)
+        self.lbl_url.hide()
 
-        # Fluent CheckBox
-        self.chk_headless = CheckBox("Run Invisibly (Headless)")
-        self.chk_headless.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chk_headless.setChecked(app_settings.get("headless", True))
-        self.chk_headless.toggled.connect(self.save_settings)
-        main_layout.addWidget(self.chk_headless)
+        # Source first (it decides what Start does), then which episodes.
+        self._build_source_options(main_layout)
 
-
-        main_layout.addWidget(QLabel("Concurrent Downloads (Max Active Episode Downloading):", styleSheet="font-weight: bold; margin-top: 5px; background: transparent;"))
+        settings_layout.addWidget(QLabel("Concurrent Downloads (Max Active Episode Downloading):", styleSheet="font-weight: bold; margin-top: 8px; background: transparent;"))
         self.chk_auto_concurrency = CheckBox("Choose automatically from my connection speed")
         self.chk_auto_concurrency.setChecked(app_settings.get("concurrency_auto", True))
         self.chk_auto_concurrency.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_auto_concurrency.stateChanged.connect(self.on_auto_concurrency_toggled)
-        main_layout.addWidget(self.chk_auto_concurrency)
+        settings_layout.addWidget(self.chk_auto_concurrency)
 
         self.spin_concurrency = SpinBox()
         self.spin_concurrency.setRange(1, 6) # Allow 1 to 6 simultaneous downloads
@@ -537,34 +552,39 @@ class DownloaderWidget(QWidget):
         self.spin_concurrency.valueChanged.connect(self.save_settings)
         self.spin_concurrency.setFocusPolicy(Qt.FocusPolicy.StrongFocus) # Click and Tab focus only, no Wheel focus!
         self.spin_concurrency.wheelEvent = lambda e: e.ignore() # Pass scroll events to parent
-        main_layout.addWidget(self.spin_concurrency)
+        settings_layout.addWidget(self.spin_concurrency)
 
         self.lbl_concurrency_hint = QLabel("")
         self.lbl_concurrency_hint.setWordWrap(True)
         self.lbl_concurrency_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
-        main_layout.addWidget(self.lbl_concurrency_hint)
+        settings_layout.addWidget(self.lbl_concurrency_hint)
+
+        self.chk_headless = CheckBox("Run Invisibly (Headless)")
+        self.chk_headless.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_headless.setChecked(app_settings.get("headless", True))
+        self.chk_headless.toggled.connect(self.save_settings)
+        settings_layout.addWidget(self.chk_headless)
 
         # A new episode only out in HD so far, for Watchlist and Discord downloads
         # (core/hd_choice.py). "Do this every time" in that question sets it too.
         from core import hd_choice
-        main_layout.addWidget(QLabel("New Episode Not in FHD Yet (Watchlist and Discord Downloads):",
-                                     styleSheet="font-weight: bold; margin-top: 5px;"))
+        settings_layout.addWidget(QLabel("New Episode Not in FHD Yet (Watchlist and Discord Downloads):",
+                                         styleSheet="font-weight: bold; margin-top: 8px;"))
         self._hd_choices = [hd_choice.ASK, hd_choice.HD, hd_choice.WAIT]
         self.combo_hd = ComboBox()
         self.combo_hd.addItems(["Ask me each time", "Download the HD version right away",
                                 f"Wait up to {hd_choice.WAIT_SECONDS // 60} minutes for FHD"])
         self.sync_hd_choice()
         self.combo_hd.currentIndexChanged.connect(self._on_hd_choice_changed)
-        main_layout.addWidget(self.combo_hd)
+        settings_layout.addWidget(self.combo_hd)
         hd_hint = QLabel("Sites often put a new episode up in HD first and FHD a few minutes later. "
-                         "Downloads you start here always take HD when FHD isn't there.")
+                         "Downloads you start from the Downloader always take HD when FHD isn't there.")
         hd_hint.setWordWrap(True)
         hd_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
-        main_layout.addWidget(hd_hint)
+        settings_layout.addWidget(hd_hint)
+        settings_layout.addWidget(self.torrent_settings_box)
 
-        self._build_source_options(main_layout)
-
-        main_layout.addWidget(QLabel("Notification Sound:", styleSheet="font-weight: bold; margin-top: 5px;"))
+        notify_layout.addWidget(QLabel("Notification Sound:", styleSheet="font-weight: bold;"))
         sound_layout = QHBoxLayout()
         
         self.combo_sound = ComboBox()
@@ -591,8 +611,8 @@ class DownloaderWidget(QWidget):
         self.btn_delete_sound.setFixedSize(40, 40)
         self.btn_delete_sound.clicked.connect(self.delete_custom_sound)
         sound_layout.addWidget(self.btn_delete_sound)
-        
-        main_layout.addLayout(sound_layout)
+
+        notify_layout.addLayout(sound_layout)
         
         self.volume_container = QWidget()
         vol_layout = QHBoxLayout(self.volume_container)
@@ -620,27 +640,27 @@ class DownloaderWidget(QWidget):
         self.txt_vol.setFixedWidth(50) 
         self.txt_vol.textEdited.connect(self.on_volume_typed)
         vol_layout.addWidget(self.txt_vol)
-        
-        main_layout.addWidget(self.volume_container)
+
+        notify_layout.addWidget(self.volume_container)
 
         self.chk_win_notify = CheckBox("Show Windows notifications")
         self.chk_win_notify.setToolTip("When downloads finish or new episodes are found, "
                                        "while the app isn't the window you're using.")
         self.chk_win_notify.setChecked(bool(app_settings.get("windows_notifications", True)))
         self.chk_win_notify.toggled.connect(self._on_win_notify_toggled)
-        main_layout.addWidget(self.chk_win_notify)
+        notify_layout.addWidget(self.chk_win_notify)
 
         self.refresh_sound_dropdown()
         self.on_volume_change(self.slider_vol.value())
 
-        main_layout.addWidget(QLabel("Discord Webhook:", styleSheet="font-weight: bold; margin-top: 5px;"))
+        notify_layout.addWidget(QLabel("Discord Webhook:", styleSheet="font-weight: bold; margin-top: 8px;"))
         # Masked, with an eye button that toggles it visible: anyone holding this URL
         # can post to the channel, and it used to sit in plain text in every screenshot.
         self.txt_webhook = SecretLineEdit()
         self.txt_webhook.setText(app_settings.get("discord_webhook", ""))
         self.txt_webhook.setPlaceholderText("https://discord.com/api/webhooks/...")
         self.txt_webhook.textChanged.connect(self.save_settings)
-        main_layout.addWidget(self.txt_webhook)
+        notify_layout.addWidget(self.txt_webhook)
 
         main_layout.addWidget(QLabel("Episodes", styleSheet="font-weight: bold; margin-top: 5px;"))
         self.ep_picker = EpisodeRangePicker()
@@ -1509,7 +1529,9 @@ class DownloaderWidget(QWidget):
 
     def _build_source_options(self, layout):
         """Where episodes come from: the profile's site, or a torrent from Nyaa
-        (core/torrent_engine.py) with Arabic subtitles (utils/arabic_subs.py)."""
+        (core/torrent_engine.py) with Arabic subtitles (utils/arabic_subs.py).
+        "Download From" goes on the page (`layout`); the Watchlist's source and the
+        SubDL key into torrent_settings_box, for the Settings page."""
         hint_style = "color: #888888; font-size: 11px; background: transparent;"
         layout.addWidget(QLabel("Download From:", styleSheet="font-weight: bold; margin-top: 5px;"))
         self.combo_source = ComboBox()
@@ -1522,8 +1544,12 @@ class DownloaderWidget(QWidget):
         self.combo_source.currentIndexChanged.connect(self._on_source_changed)
         layout.addWidget(self.combo_source)
 
+        self.torrent_settings_box = QWidget()
+        layout = QVBoxLayout(self.torrent_settings_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         layout.addWidget(QLabel("Watchlist and Discord Downloads From:",
-                                styleSheet="font-weight: bold; margin-top: 5px;"))
+                                styleSheet="font-weight: bold; margin-top: 8px;"))
         self.combo_watch_source = ComboBox()
         self.combo_watch_source.addItems(["Torrent first, the website when Nyaa doesn't have it",
                                           "The website only"])

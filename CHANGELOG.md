@@ -12,6 +12,17 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### ⚙️ New: a simpler Downloader, and one place for settings
+<!-- app: The Downloader now only asks what to download. Folder, sounds, notifications and the rest moved to the new Settings page. -->
+- The **Downloader** asks only what to download: the anime, where from, and
+  which episodes.
+- **Settings**, at the bottom of the sidebar, holds everything else: the
+  download folder, concurrent downloads, the hidden browser, the FHD/HD choice,
+  where Watchlist downloads come from, the SubDL key, the notification sound,
+  Windows notifications, the Discord webhook and cloud notifications.
+- The **Profile Manager** left the sidebar. Open it from Settings, under
+  **Websites**, or with **Create Profile** in the Downloader.
+
 ### 🎞️ New: wait for FHD, or download HD now
 <!-- app: A new episode that's only out in HD so far? Watchlist and Discord downloads now ask whether to take HD or wait for FHD. -->
 - Sites often put a new episode up in HD first and FHD a few minutes later.
@@ -21,8 +32,7 @@ See [the release guide](docs/RELEASING.md).
   The other episodes keep downloading meanwhile, also while the question is
   open.
 - **Do this every time** at the bottom of the question applies the same answer
-  from then on. Change it in the Downloader tab, under **New Episode Not in FHD
-  Yet**.
+  from then on. Change it in **Settings**, under **New Episode Not in FHD Yet**.
 - Nobody at the PC? After 10 minutes without an answer, the app takes FHD if
   it's out by then, and HD if not. A Windows notification says the download is
   waiting for an answer.
@@ -51,7 +61,7 @@ See [the release guide](docs/RELEASING.md).
 - Other releases get an Arabic subtitle file, kept in a **Subtitles** folder
   inside the anime's folder and loaded by mpv.net on its own: from
   [SubDL](https://subdl.com), lined up with the release's timing. SubDL needs
-  a free API key, entered under **Download From**.
+  a free API key, entered in **Settings**.
 - Sharing stops as soon as an episode is complete. While a torrent downloads,
   it shares pieces with other people; that's how BitTorrent works.
 

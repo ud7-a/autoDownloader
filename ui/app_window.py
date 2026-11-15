@@ -258,6 +258,7 @@ class AppWindow(FluentWindow):
         self.watchlist_interface = None
         self.player_interface = None
         self.news_interface = None
+        self.settings_interface = None
         self._tabs_built = False
         self.notifier = Notifier(self)   # Windows notifications (finished runs, new episodes)
 
@@ -805,12 +806,18 @@ class AppWindow(FluentWindow):
         ("watchlist_interface", FIF.HEART, "Watchlist"),
         ("watch_later_interface", FIF.LIBRARY, "Library"),
         ("news_interface", FIF.MEGAPHONE, "Anime news"),
-        ("manager_interface", FIF.SETTING, "Profile Manager"),
         ("player_interface", FIF.VIDEO, "Video Player"),
     )
+    # Built with them, at the bottom of the sidebar: every preference lives here,
+    # so the Downloader only asks what to download.
+    SETTINGS_TAB = ("settings_interface", FIF.SETTING, "Settings")
+    # Built with them but not in the sidebar: XPaths and automation steps are not
+    # for everyday use. Opened from Settings, or the Downloader's Create Profile.
+    HIDDEN_PAGES = ("manager_interface",)
     DEFERRED_WIDTHS = {"search_interface": 1700, "watchlist_interface": 1300,
                        "watch_later_interface": 1300, "news_interface": 1300,
-                       "manager_interface": 1300, "player_interface": 1200}
+                       "manager_interface": 1300, "player_interface": 1200,
+                       "settings_interface": 1100}
     NEWS_CHECK_DELAY_MS = 20 * 1000          # first background check, after start-up
     NEWS_CHECK_EVERY_MS = 6 * 3600 * 1000    # then; each show is asked once a day
     WHATS_NEW_DELAY_MS = 1200                # after the tabs are built and painted
@@ -826,6 +833,11 @@ class AppWindow(FluentWindow):
                 routeKey=key, icon=icon, text=text, tooltip=text,
                 onClick=lambda _checked=False, k=key: self.open_tab(k),
                 position=NavigationItemPosition.TOP)
+        key, icon, text = self.SETTINGS_TAB
+        self.navigationInterface.addItem(
+            routeKey=key, icon=icon, text=text, tooltip=text,
+            onClick=lambda _checked=False, k=key: self.open_tab(k),
+            position=NavigationItemPosition.BOTTOM)
         # Not a page: runs the update check on demand (the startup one runs once).
         self.navigationInterface.addItem(
             routeKey="check_for_updates", icon=FIF.SYNC, text="Check for updates",
@@ -965,7 +977,11 @@ class AppWindow(FluentWindow):
         self._news_timer.timeout.connect(self.news_interface.check)
         self._news_timer.start(self.NEWS_CHECK_EVERY_MS)
         self._ensure_library()            # already built when started with --library
-        for key, _icon, _text in self.DEFERRED_TABS:
+        from ui.settings_tab import SettingsWidget
+        self.settings_interface = SettingsWidget(self.downloader_interface, self.watchlist_interface)
+        self.settings_interface.profiles_requested.connect(lambda: self.open_tab("manager_interface"))
+        page_keys = [k for k, _i, _t in self.DEFERRED_TABS] + [self.SETTINGS_TAB[0], *self.HIDDEN_PAGES]
+        for key in page_keys:
             if key == "watch_later_interface":
                 continue
             page = getattr(self, key)

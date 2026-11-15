@@ -975,6 +975,26 @@ class DeferredTabsTests(unittest.TestCase):
         w.downloader_interface.goto_profiles_signal.emit()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
 
+    def test_preferences_live_in_settings_and_profiles_off_the_sidebar(self):
+        w = self._window()
+        self.assertIsNotNone(w.navigationInterface.widget("settings_interface"))
+        with self.assertRaises(Exception):                 # no sidebar item for it
+            w.navigationInterface.widget("manager_interface")
+        w.open_tab("settings_interface")
+        d, s = w.downloader_interface, w.settings_interface
+        self.assertIs(w.stackedWidget.currentWidget(), s)
+        # The Downloader's own widgets, shown by Settings (same code saves them).
+        for widget in (d.download_settings, d.notify_settings, d.btn_profile, w.watchlist_interface.cloud_card):
+            self.assertTrue(s.isAncestorOf(widget), widget)
+        for widget in (d.txt_dir, d.chk_headless, d.combo_hd, d.combo_watch_source, d.txt_subdl_key,
+                       d.combo_sound, d.txt_webhook, d.chk_win_notify):
+            self.assertFalse(d.isAncestorOf(widget), widget)
+        # What stays on the Downloader: what to download.
+        for widget in (d.combo_site, d.combo_source, d.ep_picker, d.chk_skip_filler, d.btn_start):
+            self.assertTrue(d.isAncestorOf(widget), widget)
+        s.btn_profiles.click()
+        self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
+
     def test_a_put_away_window_leaves_no_timer_running(self):
         # A built window schedules the 20 s Anime news check; a test's window that
         # kept it fired the check inside a later test (tests/__init__.dispose_window).
