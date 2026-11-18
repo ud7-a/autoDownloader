@@ -69,9 +69,11 @@ def head_font(px, weight=700):
     f.setPixelSize(px)
     f.setWeight(QFont.Weight(weight))
     if _archivo and hasattr(f, "setVariableAxis"):
+        # The variable font's own axes: the canvas's 112 % width, and the weight
+        # exactly as asked (not the nearest named style).
         try:
-            from PyQt6.QtGui import QFont as _F
-            f.setVariableAxis(_F.Tag("wdth"), HEAD_STRETCH)
+            f.setVariableAxis(QFont.Tag("wdth"), float(HEAD_STRETCH))
+            f.setVariableAxis(QFont.Tag("wght"), float(weight))
         except Exception:
             pass
     return f
