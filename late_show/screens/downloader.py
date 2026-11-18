@@ -1,12 +1,12 @@
 """Downloader and Active Tasks."""
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QProgressBar, QSpinBox, QVBoxLayout,
+from PyQt6.QtWidgets import (QHBoxLayout, QProgressBar, QSpinBox, QVBoxLayout,
                              QWidget)
 
 from .. import data
 from ..theme import C, SIZE, SPACE
-from ..widgets import (Page, Panel, Row, Switch, button, date_block, heading, icon_button, label,
+from ..widgets import (Dropdown, Page, Panel, Row, Switch, button, date_block, heading, icon_button, label,
                        page_header, poster, status, text_column)
 
 RESULT_COLOR = {"Success": "success", "Partial": "waiting", "Failed": "error", "Cancelled": "finished"}
@@ -29,8 +29,7 @@ class DownloaderScreen(Page):
         form = QVBoxLayout()
         form.setSpacing(SPACE["m"])
         form.addWidget(field_label("Anime"))
-        self.combo = QComboBox()
-        self.combo.addItems(data.PROFILES)
+        self.combo = Dropdown(data.PROFILES)
         self.combo.currentTextChanged.connect(self._show_anime)
         form.addWidget(self.combo)
 
@@ -57,8 +56,7 @@ class DownloaderScreen(Page):
 
         form.addSpacing(6)
         form.addWidget(field_label("Download from"))
-        source = QComboBox()
-        source.addItems(data.SOURCES)
+        source = Dropdown(data.SOURCES)
         form.addWidget(source)
 
         form.addSpacing(6)

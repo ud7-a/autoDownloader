@@ -6,7 +6,6 @@ hex value of their own.
 """
 
 import os
-import tempfile
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen, QPixmap
@@ -88,29 +87,7 @@ def body_font(px=SIZE["body"], weight=400):
 
 # ------------------------------------------------------------------ stylesheet
 
-def _chevron(path, color):
-    """A small down chevron for combo boxes (QSS needs an image file)."""
-    dpr = 2
-    pm = QPixmap(12 * dpr, 12 * dpr)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor(color), 1.6 * dpr, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin)
-    p.setPen(pen)
-    line = QPainterPath(QPointF(3 * dpr, 4.5 * dpr))
-    line.lineTo(6 * dpr, 7.5 * dpr)
-    line.lineTo(9 * dpr, 4.5 * dpr)
-    p.drawPath(line)
-    p.end()
-    pm.setDevicePixelRatio(dpr)
-    pm.save(path)
-
-
 def stylesheet():
-    folder = os.path.join(tempfile.gettempdir(), "aed-late-show")
-    os.makedirs(folder, exist_ok=True)
-    chevron = os.path.join(folder, "chevron.png").replace("\\", "/")
-    _chevron(chevron, C["text2"])
     r, s = RADIUS, SIZE
     return f"""
     QWidget {{ color: {C['text']}; }}
@@ -120,20 +97,14 @@ def stylesheet():
     QLabel {{ background: transparent; }}
     QToolTip {{ background: {C['s3']}; color: {C['text']}; border: 0; padding: 6px 8px; }}
 
-    QLineEdit, QSpinBox, QComboBox {{
+    QLineEdit, QSpinBox {{
         background: {C['s2']}; border: 2px solid transparent; border-radius: {r['control']}px;
         min-height: {s['control_h'] - 4}px; padding: 0 12px;
         selection-background-color: {C['accent']}; selection-color: {C['on_accent']};
     }}
-    QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{ border-color: {C['accent']}; }}
-    QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: {C['text3']}; }}
+    QLineEdit:focus, QSpinBox:focus {{ border-color: {C['accent']}; }}
+    QLineEdit:disabled, QSpinBox:disabled {{ color: {C['text3']}; }}
     QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: 0; }}
-    QComboBox::drop-down {{ border: 0; width: 32px; }}
-    QComboBox::down-arrow {{ image: url("{chevron}"); width: 12px; height: 12px; }}
-    QComboBox QAbstractItemView {{
-        background: {C['s3']}; border: 0; border-radius: {r['control']}px; padding: 4px; outline: 0;
-        selection-background-color: {C['s4']}; selection-color: {C['text']};
-    }}
 
     QPushButton {{
         border: 0; border-radius: {r['control']}px; min-height: {s['button_h']}px; padding: 0 16px;

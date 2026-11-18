@@ -1,12 +1,12 @@
 """Settings, Video Player and the Profile Manager: the screens made of setting rows."""
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QSlider, QSpinBox, QVBoxLayout,
+from PyQt6.QtWidgets import (QHBoxLayout, QLineEdit, QSlider, QSpinBox, QVBoxLayout,
                              QWidget)
 
 from .. import data
 from ..theme import SIZE, SPACE
-from ..widgets import (Page, Panel, Row, Switch, button, heading, icon_button, label, page_header,
+from ..widgets import (Dropdown, Page, Panel, Row, Switch, button, heading, icon_button, label, page_header,
                        status, text_column)
 
 
@@ -36,8 +36,7 @@ def group(page, title, rows):
 
 
 def combo(items, width=300):
-    c = QComboBox()
-    c.addItems(items)
+    c = Dropdown(items)
     c.setFixedWidth(width)
     return c
 
@@ -78,16 +77,16 @@ class SettingsScreen(Page):
             setting("Hidden browser", "Websites open without a window while they download.", Switch(True)),
             setting("New episode only in HD so far",
                     "Watchlist and Discord downloads. Downloads you start yourself take HD when FHD isn't there.",
-                    combo(["Ask me each time", "Download HD right away", "Wait up to 10 minutes for FHD"])),
+                    combo(data.HD_CHOICES)),
             setting("Watchlist and Discord downloads from", "",
-                    combo(["Torrent first, then the website", "The website only"])),
+                    combo(data.WATCH_SOURCES)),
             setting("Arabic subtitles for torrents",
                     "A free SubDL key finds human translations, lined up with the release.", key),
         ])
 
         sound = QHBoxLayout()
         sound.setSpacing(8)
-        sound.addWidget(combo(["Default (built-in)", "None", "chime.wav"], 220))
+        sound.addWidget(combo(data.SOUNDS, 220))
         sound.addWidget(icon_button("play", "Play"))
         volume = QSlider(Qt.Orientation.Horizontal)
         volume.setRange(0, 100)
@@ -135,7 +134,7 @@ class PlayerScreen(Page):
         ])
         group(self, "Picture", [
             setting("Shaders", "Sharper anime upscaling (Anime4K). Uses the graphics card.",
-                    combo(["Anime4K · balanced", "Anime4K · quality", "Off"], 240)),
+                    combo(data.SHADERS, 260)),
             setting("Config folder", "", button("Open config folder", icon_name="folder")),
         ])
         self.finish()

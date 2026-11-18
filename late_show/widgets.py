@@ -1,51 +1,49 @@
 """The Late Show building blocks every screen is made of."""
 
-from PyQt6.QtCore import QByteArray, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
-from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .theme import C, RADIUS, SIZE, SPACE, body_font, head_font, rounded
 
-# 24-unit stroke icons (the canvas's set, plus the few the other screens need).
+# Icons: Windows 11's own icon font, Segoe Fluent Icons (Segoe MDL2 Assets on
+# Windows 10) -- Microsoft's current set, vector, sharp at any scale, already on
+# every PC. Codepoints checked against a rendered sheet.
+ICON_FONTS = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 ICONS = {
-    "search": "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-3.5-3.5",
-    "download": "M12 4v11m0 0-4-4m4 4 4-4M5 19h14",
-    "library": "M5 4v16M10 4v16M14.5 5l4 14.5",
-    "heart": "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.6-7 10-7 10z",
-    "bell": "M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4",
-    "play": "M7 5l12 7-12 7z",
-    "sliders": "M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4",
-    "refresh": "M19 12a7 7 0 1 1-2-5m2-3v4h-4",
-    "settings": "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8",
-    "pause": "M8 5v14M16 5v14",
-    "close": "M6 6l12 12M18 6 6 18",
-    "folder": "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
-    "plus": "M12 5v14M5 12h14",
-    "check": "M5 12.5l4.5 4.5L19 7.5",
-    "tasks": "M4 6h16M4 12h10M4 18h7",
-    "edit": "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
-    "globe": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18",
-    "more": "M6 12h.01M12 12h.01M18 12h.01",
-    "trash": "M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13",
-    "film": "M4 5h16v14H4zM4 9h16M9 5v14",
+    "search": 0xE721, "download": 0xE896, "library": 0xE8F1, "heart": 0xEB51, "heart_fill": 0xEB52,
+    "bell": 0xEA8F, "news": 0xE789, "play": 0xE768, "video": 0xE714, "sliders": 0xE765,
+    "refresh": 0xE72C, "sync": 0xE895, "settings": 0xE713, "pause": 0xE769, "close": 0xE711,
+    "folder": 0xE8B7, "plus": 0xE710, "check": 0xE73E, "tasks": 0xE9D5, "edit": 0xE70F,
+    "globe": 0xE774, "more": 0xE712, "trash": 0xE74D, "film": 0xE8B2, "back": 0xE72B,
+    "chevron_down": 0xE70D, "chevron_up": 0xE70E, "info": 0xE946, "calendar": 0xE787,
 }
 
 
-def icon(name, color=C["text2"], size=18, fill=False):
-    path = ICONS[name]
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" '
-           f'fill="{color if fill else "none"}" stroke="{color}" stroke-width="1.8" '
-           f'stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>')
-    renderer = QSvgRenderer(QByteArray(svg.encode()))
-    pm = QPixmap(size * 2, size * 2)
+def icon_pixmap(name, color=C["text2"], size=16, fill=False):
+    """The glyph drawn at twice its size (sharp on scaled screens)."""
+    from PyQt6.QtGui import QFont
+    code = ICONS["heart_fill" if fill and name == "heart" else name]
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
-    renderer.render(p)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    f = QFont()
+    f.setFamilies(ICON_FONTS)
+    f.setPixelSize(size * dpr)
+    p.setFont(f)
+    p.setPen(QColor(color))
+    p.drawText(QRectF(0, 0, size * dpr, size * dpr), Qt.AlignmentFlag.AlignCenter, chr(code))
     p.end()
-    pm.setDevicePixelRatio(2)
-    return QIcon(pm)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+def icon(name, color=C["text2"], size=16, fill=False):
+    return QIcon(icon_pixmap(name, color, size, fill))
 
 
 # ------------------------------------------------------------------ text
@@ -128,7 +126,8 @@ def page_header(title, subtitle="", actions=()):
 
 def button(text, kind="secondary", icon_name=None, icon_color=None, width=None):
     """A button. icon_color: a token name ("text2") or None for the kind's own."""
-    b = QPushButton(text)
+    # Qt puts no gap between a button's icon and its text; two thin spaces make one.
+    b = QPushButton(("  " + text) if icon_name and text else text)
     b.setProperty("kind", kind)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     if width:
@@ -241,6 +240,259 @@ class Segmented(QFrame):
             b.setStyleSheet(f"QPushButton:checked {{ background: {C['s4']}; }}")
             self.group.addButton(b, i)
             lay.addWidget(b)
+
+
+# ------------------------------------------------------------------ dropdown
+#
+# A QComboBox underneath (same API: currentText, currentIndexChanged, addItems),
+# drawn by hand and with its own popup: a raised s3 panel with a soft shadow,
+# items with an optional second line, the chosen one marked with a check, and
+# a short fade-and-drop as it opens. Up/Down, Enter, Esc and typing work.
+
+DESCRIPTION_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class _DropdownItem(QWidget):
+    clicked = pyqtSignal(int)
+
+    def __init__(self, index, text, description, selected, parent=None):
+        super().__init__(parent)
+        self.index, self.text, self.description, self.selected = index, text, description, selected
+        self.hot = False
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(54 if description else 38)
+
+    def set_hot(self, on):
+        if self.hot != on:
+            self.hot = on
+            self.update()
+
+    def enterEvent(self, e):
+        self.parent().set_hot(self.index)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.index)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect())
+        if self.hot:
+            path = QPainterPath()
+            path.addRoundedRect(r, RADIUS["small"], RADIUS["small"])
+            p.fillPath(path, QColor(C["s4"]))
+        right = 34                                   # room for the check
+        text_rect = r.adjusted(12, 0, -right, 0)
+        p.setFont(body_font(SIZE["body"], 600 if self.selected else 400))
+        p.setPen(QColor(C["text"]))
+        fm = p.fontMetrics()
+        if self.description:
+            top = text_rect.adjusted(0, 8, 0, -26)
+            p.drawText(top, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(self.text, Qt.TextElideMode.ElideRight, int(top.width())))
+            p.setFont(body_font(SIZE["caption"]))
+            p.setPen(QColor(C["text2"]))
+            low = text_rect.adjusted(0, 28, 0, -8)
+            p.drawText(low, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(self.description, Qt.TextElideMode.ElideRight, int(low.width())))
+        else:
+            p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(self.text, Qt.TextElideMode.ElideRight, int(text_rect.width())))
+        if self.selected:
+            p.drawPixmap(int(r.right() - right + 8), int(r.center().y() - 8),
+                         icon_pixmap("check", C["accent"], 16))
+
+
+class _DropdownPopup(QWidget):
+    SHADOW = 18                                      # transparent margin the shadow draws into
+    MAX_H = 340
+
+    def __init__(self, combo):
+        super().__init__(None, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        from PyQt6.QtWidgets import QGraphicsDropShadowEffect
+        self.combo = combo
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        outer = QVBoxLayout(self)
+        s = self.SHADOW
+        outer.setContentsMargins(s, s - 8, s, s + 4)
+        self.panel = QFrame()
+        self.panel.setObjectName("dropdownPanel")
+        self.panel.setStyleSheet(f"#dropdownPanel {{ background: {C['s3']}; border-radius: 10px; }}")
+        shadow = QGraphicsDropShadowEffect(self.panel)
+        shadow.setBlurRadius(28)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 150))
+        self.panel.setGraphicsEffect(shadow)
+        outer.addWidget(self.panel)
+        panel_lay = QVBoxLayout(self.panel)
+        panel_lay.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("background: transparent;")
+        self.list = QWidget()
+        self.list.set_hot = self.set_hot
+        lay = QVBoxLayout(self.list)
+        lay.setContentsMargins(5, 5, 5, 5)
+        lay.setSpacing(2)
+        self.items = []
+        for i in range(combo.count()):
+            item = _DropdownItem(i, combo.itemText(i), combo.itemData(i, DESCRIPTION_ROLE),
+                                 i == combo.currentIndex(), self.list)
+            item.clicked.connect(self.choose)
+            lay.addWidget(item)
+            self.items.append(item)
+        self.scroll.setWidget(self.list)
+        panel_lay.addWidget(self.scroll)
+        self.hot = -1
+        self.set_hot(max(0, combo.currentIndex()))
+        content_h = sum(i.height() for i in self.items) + 10 + 2 * (len(self.items) - 1)
+        self.panel.setFixedHeight(min(content_h, self.MAX_H))
+
+    def set_hot(self, index):
+        self.hot = index
+        for i, item in enumerate(self.items):
+            item.set_hot(i == index)
+        if 0 <= index < len(self.items):
+            self.scroll.ensureWidgetVisible(self.items[index], 0, 6)
+
+    def choose(self, index):
+        self.combo.setCurrentIndex(index)
+        self.close()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            step = 1 if k == Qt.Key.Key_Down else -1
+            self.set_hot(max(0, min(len(self.items) - 1, self.hot + step)))
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.choose(self.hot)
+        elif k == Qt.Key.Key_Escape:
+            self.close()
+        elif e.text().strip():
+            ch = e.text().lower()
+            order = list(range(self.hot + 1, len(self.items))) + list(range(0, self.hot + 1))
+            for i in order:
+                if self.items[i].text.lower().startswith(ch):
+                    self.set_hot(i)
+                    break
+        else:
+            super().keyPressEvent(e)
+
+    def open_below(self):
+        from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation
+        from PyQt6.QtGui import QGuiApplication
+        c = self.combo
+        s = self.SHADOW
+        w = c.width() + 2 * s
+        h = self.panel.height() + (s - 8) + (s + 4)
+        below = c.mapToGlobal(QPoint(-s, c.height() + 6 - (s - 8)))
+        screen = QGuiApplication.screenAt(below) or QGuiApplication.primaryScreen()
+        if screen and below.y() + h > screen.availableGeometry().bottom():
+            below = c.mapToGlobal(QPoint(-s, -h - 6 + (s + 4)))   # no room: open upwards
+        self.resize(w, h)
+        start = below - QPoint(0, 6)
+        self.move(start)
+        self.setWindowOpacity(0.0)
+        self.show()
+        self.setFocus()
+        self._anims = []
+        for prop, a, b in ((b"windowOpacity", 0.0, 1.0), (b"pos", start, below)):
+            anim = QPropertyAnimation(self, prop, self)
+            anim.setDuration(140)
+            anim.setStartValue(a)
+            anim.setEndValue(b)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.start()
+            self._anims.append(anim)
+
+    def closeEvent(self, e):
+        self.combo._popup_closed()
+        super().closeEvent(e)
+
+
+class Dropdown(QComboBox):
+    """A combo box in the Late Show style. add(text, description) gives an item
+    a second line in the list."""
+
+    def __init__(self, items=(), parent=None):
+        super().__init__(parent)
+        self._open = False
+        self._hover = False
+        self._popup = None
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(SIZE["control_h"])
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        for it in items:
+            if isinstance(it, (tuple, list)):
+                self.add(*it)
+            else:
+                self.addItem(it)
+
+    def add(self, text, description=None):
+        self.addItem(text)
+        if description:
+            self.setItemData(self.count() - 1, description, DESCRIPTION_ROLE)
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        widest = max([fm.horizontalAdvance(self.itemText(i)) for i in range(self.count())] or [80])
+        return QSize(widest + 14 + 44, SIZE["control_h"])
+
+    def minimumSizeHint(self):
+        return QSize(120, SIZE["control_h"])
+
+    def showPopup(self):
+        if self.count() == 0:
+            return
+        self._open = True
+        self.update()
+        self._popup = _DropdownPopup(self)
+        self._popup.open_below()
+
+    def hidePopup(self):
+        if self._popup is not None:
+            self._popup.close()
+
+    def _popup_closed(self):
+        self._popup = None
+        self._open = False
+        self.update()
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(r, RADIUS["control"], RADIUS["control"])
+        enabled = self.isEnabled()
+        p.fillPath(path, QColor(C["s3"] if (self._hover or self._open) and enabled else C["s2"]))
+        if self.hasFocus() or self._open:
+            from PyQt6.QtGui import QPen
+            p.setPen(QPen(QColor(C["accent"]), 2))
+            p.drawPath(path)
+        p.setFont(self.font())
+        p.setPen(QColor(C["text"] if enabled else C["text3"]))
+        text_rect = r.adjusted(14, 0, -40, 0)
+        p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight,
+                                              int(text_rect.width())))
+        chevron = icon_pixmap("chevron_up" if self._open else "chevron_down",
+                              C["text2"] if enabled else C["text3"], 12)
+        p.drawPixmap(int(r.right() - 26), int(r.center().y() - 6), chevron)
 
 
 # ------------------------------------------------------------------ pictures

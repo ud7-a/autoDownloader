@@ -41,7 +41,17 @@ OVERVIEW = {
     "Sousou no Frieren 2nd Season": ("Sousou no Frieren 2nd Season", 10, 10, 10, ""),
     "One Piece": ("One Piece", 0, 1150, 0, ""),
 }
-SOURCES = ["The website (Arabic subtitles in the video)", "Torrent (English release, Arabic subtitles added)"]
+SOURCES = [("The website", "Arabic subtitles in the video"),
+           ("Torrent", "Nyaa and Torrentio · Arabic subtitles added")]
+HD_CHOICES = [("Ask me each time", "A question when it happens"),
+              ("Download HD right away", "Don't wait for the better version"),
+              ("Wait up to 10 minutes for FHD", "Then HD if FHD still isn't there")]
+WATCH_SOURCES = [("Torrent first, then the website", "The website takes episodes no torrent has"),
+                 ("The website only", "Arabic subtitles in the video")]
+SHADERS = [("Anime4K · balanced", "Sharper upscaling, light on the graphics card"),
+           ("Anime4K · quality", "Sharpest, needs a stronger graphics card"),
+           ("Off", "The picture as it is")]
+SOUNDS = ["Default (built-in)", "None", "chime.wav"]
 RECENT = [  # day, month · time, anime, episodes, result
     ("16", "Nov · 9:46 PM", "Black Clover 2nd Season", "Ep 6", "Success"),
     ("15", "Nov · 1:12 AM", "Tensei Shitara Ken Deshita II", "Ep 1-7", "Success"),
