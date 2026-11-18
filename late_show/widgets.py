@@ -1,7 +1,7 @@
 """The Late Show building blocks every screen is made of."""
 
 from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
@@ -21,29 +21,57 @@ ICONS = {
 }
 
 
-def icon_pixmap(name, color=C["text2"], size=16, fill=False):
-    """The glyph drawn at twice its size (sharp on scaled screens)."""
+def draw_glyph(painter, rect, name, color, fill=False):
+    """Draw an icon as vector text into `rect` (logical pixels). The painter's
+    own scale (125 %, 150 % screens) applies, so the outline is rendered at the
+    screen's real pixel size -- never a bitmap shrunk or stretched to fit."""
     from PyQt6.QtGui import QFont
     code = ICONS["heart_fill" if fill and name == "heart" else name]
-    dpr = 2
-    pm = QPixmap(size * dpr, size * dpr)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    rect = QRectF(rect)
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     f = QFont()
     f.setFamilies(ICON_FONTS)
-    f.setPixelSize(size * dpr)
-    p.setFont(f)
-    p.setPen(QColor(color))
-    p.drawText(QRectF(0, 0, size * dpr, size * dpr), Qt.AlignmentFlag.AlignCenter, chr(code))
-    p.end()
-    pm.setDevicePixelRatio(dpr)
-    return pm
+    f.setPixelSize(max(1, round(min(rect.width(), rect.height()))))
+    painter.setFont(f)
+    painter.setPen(QColor(color))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, chr(code))
+    painter.restore()
+
+
+class GlyphIconEngine(QIconEngine):
+    """A QIcon that draws its glyph at whatever size and screen scale Qt asks
+    for. Disabled buttons get the dim text colour."""
+
+    def __init__(self, name, color, fill=False):
+        super().__init__()
+        self.name, self.color, self.fill = name, color, fill
+
+    def paint(self, painter, rect, mode, state):
+        color = C["text3"] if mode == QIcon.Mode.Disabled else self.color
+        draw_glyph(painter, rect, self.name, color, self.fill)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        w, h = max(1, round(size.width() * scale)), max(1, round(size.height() * scale))
+        pm = QPixmap(w, h)
+        pm.fill(Qt.GlobalColor.transparent)
+        pm.setDevicePixelRatio(scale)
+        p = QPainter(pm)
+        self.paint(p, QRectF(0, 0, size.width(), size.height()), mode, state)
+        p.end()
+        return pm
+
+    def pixmap(self, size, mode, state):
+        return self.scaledPixmap(size, mode, state, 1.0)
+
+    def clone(self):
+        return GlyphIconEngine(self.name, self.color, self.fill)
 
 
 def icon(name, color=C["text2"], size=16, fill=False):
-    return QIcon(icon_pixmap(name, color, size, fill))
+    """size is kept for callers; the engine draws at the size it's shown at."""
+    return QIcon(GlyphIconEngine(name, color, fill))
 
 
 # ------------------------------------------------------------------ text
@@ -301,8 +329,7 @@ class _DropdownItem(QWidget):
             p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        fm.elidedText(self.text, Qt.TextElideMode.ElideRight, int(text_rect.width())))
         if self.selected:
-            p.drawPixmap(int(r.right() - right + 8), int(r.center().y() - 8),
-                         icon_pixmap("check", C["accent"], 16))
+            draw_glyph(p, QRectF(r.right() - right + 8, r.center().y() - 8, 16, 16), "check", C["accent"])
 
 
 class _DropdownPopup(QWidget):
@@ -490,9 +517,8 @@ class Dropdown(QComboBox):
         p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight,
                                               int(text_rect.width())))
-        chevron = icon_pixmap("chevron_up" if self._open else "chevron_down",
-                              C["text2"] if enabled else C["text3"], 12)
-        p.drawPixmap(int(r.right() - 26), int(r.center().y() - 6), chevron)
+        draw_glyph(p, QRectF(r.right() - 26, r.center().y() - 6, 12, 12),
+                   "chevron_up" if self._open else "chevron_down", C["text2"] if enabled else C["text3"])
 
 
 # ------------------------------------------------------------------ pictures
