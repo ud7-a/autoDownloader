@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPix
 from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
+from . import motion
 from .theme import C, RADIUS, SIZE, SPACE, body_font, head_font, rounded
 
 # Icons: Microsoft's Fluent UI System Icons (MIT, late_show/icons/fluent/), the
@@ -197,8 +198,15 @@ def icon_button(name, tip, color=C["icon"]):
     return b
 
 
+def _mix(a, b, t):
+    a, b = QColor(a), QColor(b)
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t))
+
+
 class Switch(QAbstractButton):
-    """An on/off switch: ice blue with a dark knob when on."""
+    """An on/off switch: ice blue with a dark knob when on. The knob slides and
+    the colours blend as it flips."""
 
     def __init__(self, checked=False, parent=None):
         super().__init__(parent)
@@ -206,23 +214,65 @@ class Switch(QAbstractButton):
         self.setChecked(checked)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(42, 24)
+        self._t = 1.0 if checked else 0.0
+        self.toggled.connect(self._flip)
+
+    def _flip(self, on):
+        motion.tween(self, "knob", self._t, 1.0 if on else 0.0, self._set_t, "feedback")
+
+    def _set_t(self, t):
+        self._t = float(t)
+        self.update()
 
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        on = self.isChecked()
+        t = self._t
         track = QPainterPath()
         track.addRoundedRect(QRectF(0, 0, 42, 24), 12, 12)
-        p.fillPath(track, QColor(C["accent"] if on else C["s4"]))
+        p.fillPath(track, _mix(C["s4"], C["accent"], t))
         knob = QPainterPath()
-        knob.addEllipse(QRectF(22 if on else 4, 4, 16, 16))
-        p.fillPath(knob, QColor(C["on_accent"] if on else C["text2"]))
+        knob.addEllipse(QRectF(4 + 18 * t, 4, 16, 16))
+        p.fillPath(knob, _mix(C["text2"], C["on_accent"], t))
         if self.hasFocus():
             p.setPen(QColor(C["accent"]))
             p.drawRoundedRect(QRectF(0.5, 0.5, 41, 23), 12, 12)
 
     def sizeHint(self):
         return QSize(42, 24)
+
+
+class SlidingHighlight(QFrame):
+    """The selected item's background, as one shape that slides from item to
+    item (sidebar, tabs, the website switch) instead of jumping."""
+
+    def __init__(self, parent, color, radius=RADIUS["control"]):
+        super().__init__(parent)
+        self.setStyleSheet(f"background: {color}; border-radius: {radius}px;")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.lower()
+        self.target = None
+        self.hide()
+
+    def follow(self, widget, animate=True):
+        self.target = widget
+        if widget is None or not widget.isVisible():
+            self.hide()
+            return
+        from PyQt6.QtCore import QRect
+        top_left = widget.mapTo(self.parentWidget(), widget.rect().topLeft())
+        goal = QRect(top_left, widget.size())
+        if not self.isVisible() or not animate or self.geometry().isEmpty():
+            self.setGeometry(goal)
+            self.show()
+            self.lower()
+            return
+        motion.prop(self, b"geometry", goal, "move")
+
+    def refit(self):
+        """After a resize: snap to the selected item, no animation."""
+        if self.target is not None:
+            self.follow(self.target, animate=False)
 
 
 class Tabs(QWidget):
@@ -235,10 +285,12 @@ class Tabs(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         self.group = QButtonGroup(self)
+        self.highlight = SlidingHighlight(self, C["s3"])
         self.buttons, self.counts, self.names = [], [], []
         for i, (text, count) in enumerate(items):
             b = button("", "tab")
             b.setCheckable(True)
+            b.setStyleSheet("QPushButton:checked, QPushButton:checked:hover { background: transparent; }")
             inner = QHBoxLayout(b)
             inner.setContentsMargins(14, 0, 14, 0)
             inner.setSpacing(6)
@@ -264,26 +316,50 @@ class Tabs(QWidget):
             b.setChecked(on)
             self.names[j].setStyleSheet(f"color: {C['text'] if on else C['text2']};")
             self.counts[j].setStyleSheet(f"color: {C['accent'] if on else C['text3']};")
+        self.highlight.follow(self.buttons[i])
         self.changed.emit(i)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.highlight.follow(self.buttons[self.group.checkedId()], animate=False)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.highlight.refit()
 
 
 class Segmented(QFrame):
-    """Two or three choices in one rounded track (website switch)."""
+    """Two or three choices in one rounded track (website switch); the chosen
+    one's background slides across."""
 
     def __init__(self, items, parent=None):
         super().__init__(parent)
-        self.setStyleSheet(f"Segmented, QFrame {{ background: {C['s2']}; border-radius: {RADIUS['control']}px; }}")
+        self.setObjectName("segmented")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(f"#segmented {{ background: {C['s2']}; border-radius: {RADIUS['control']}px; }}")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(0)
         self.group = QButtonGroup(self)
+        self.highlight = SlidingHighlight(self, C["s4"], RADIUS["control"] - 2)
+        self.buttons = []
         for i, text in enumerate(items):
             b = button(text, "tab")
             b.setCheckable(True)
             b.setChecked(i == 0)
-            b.setStyleSheet(f"QPushButton:checked {{ background: {C['s4']}; }}")
+            b.setStyleSheet("QPushButton:checked, QPushButton:checked:hover { background: transparent; }")
             self.group.addButton(b, i)
             lay.addWidget(b)
+            self.buttons.append(b)
+        self.group.idClicked.connect(lambda i: self.highlight.follow(self.buttons[i]))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.highlight.follow(self.buttons[max(0, self.group.checkedId())], animate=False)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.highlight.refit()
 
 
 # ------------------------------------------------------------------ dropdown
@@ -428,7 +504,7 @@ class _DropdownPopup(QWidget):
             super().keyPressEvent(e)
 
     def open_below(self):
-        from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation
+        from PyQt6.QtCore import QPoint
         from PyQt6.QtGui import QGuiApplication
         c = self.combo
         s = self.SHADOW
@@ -441,18 +517,23 @@ class _DropdownPopup(QWidget):
         self.resize(w, h)
         start = below - QPoint(0, 6)
         self.move(start)
-        self.setWindowOpacity(0.0)
+        self.setWindowOpacity(0.0 if motion.ms("state") else 1.0)
         self.show()
         self.setFocus()
-        self._anims = []
-        for prop, a, b in ((b"windowOpacity", 0.0, 1.0), (b"pos", start, below)):
-            anim = QPropertyAnimation(self, prop, self)
-            anim.setDuration(140)
-            anim.setStartValue(a)
-            anim.setEndValue(b)
-            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            anim.start()
-            self._anims.append(anim)
+        self._closing = False
+        motion.prop(self, b"windowOpacity", 1.0, "state", start=0.0)
+        motion.prop(self, b"pos", below, "state", start=start)
+
+    def close(self):
+        """Fade out (quicker than it came in), then really close."""
+        if getattr(self, "_closing", False):
+            return False
+        self._closing = True
+        self.combo._popup_closing()
+        if motion.ms("exit") == 0:
+            return super().close()
+        motion.prop(self, b"windowOpacity", 0.0, "exit", finished=lambda: QWidget.close(self))
+        return True
 
     def closeEvent(self, e):
         self.combo._popup_closed()
@@ -468,6 +549,8 @@ class Dropdown(QComboBox):
         self._open = False
         self._hover = False
         self._popup = None
+        self._angle = 0.0                    # chevron: 0 closed, 180 open
+        self._bg = QColor(C["s2"])
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(SIZE["control_h"])
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -491,10 +574,10 @@ class Dropdown(QComboBox):
         return QSize(120, SIZE["control_h"])
 
     def showPopup(self):
-        if self.count() == 0:
+        if self.count() == 0 or self._popup is not None:
             return
         self._open = True
-        self.update()
+        self._settle()
         self._popup = _DropdownPopup(self)
         self._popup.open_below()
 
@@ -502,18 +585,36 @@ class Dropdown(QComboBox):
         if self._popup is not None:
             self._popup.close()
 
+    def _popup_closing(self):
+        self._open = False
+        self._settle()
+
     def _popup_closed(self):
         self._popup = None
         self._open = False
+        self._settle()
+
+    def _settle(self):
+        """Ease the chevron's turn and the background to the current state."""
+        motion.tween(self, "angle", self._angle, 180.0 if self._open else 0.0, self._set_angle, "state")
+        lit = (self._hover or self._open) and self.isEnabled()
+        motion.tween(self, "bg", QColor(self._bg), QColor(C["s3"] if lit else C["s2"]), self._set_bg, "feedback")
+
+    def _set_angle(self, a):
+        self._angle = float(a)
+        self.update()
+
+    def _set_bg(self, c):
+        self._bg = QColor(c)
         self.update()
 
     def enterEvent(self, e):
         self._hover = True
-        self.update()
+        self._settle()
 
     def leaveEvent(self, e):
         self._hover = False
-        self.update()
+        self._settle()
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -522,7 +623,7 @@ class Dropdown(QComboBox):
         path = QPainterPath()
         path.addRoundedRect(r, RADIUS["control"], RADIUS["control"])
         enabled = self.isEnabled()
-        p.fillPath(path, QColor(C["s3"] if (self._hover or self._open) and enabled else C["s2"]))
+        p.fillPath(path, self._bg if enabled else QColor(C["s2"]))
         if self.hasFocus() or self._open:
             from PyQt6.QtGui import QPen
             p.setPen(QPen(QColor(C["accent"]), 2))
@@ -533,8 +634,12 @@ class Dropdown(QComboBox):
         p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight,
                                               int(text_rect.width())))
-        draw_glyph(p, QRectF(r.right() - 30, r.center().y() - 9, SIZE["icon_small"], SIZE["icon_small"]),
-                   "chevron_up" if self._open else "chevron_down", C["text2"] if enabled else C["text3"])
+        s = SIZE["icon_small"]
+        p.save()
+        p.translate(r.right() - 30 + s / 2, r.center().y())
+        p.rotate(self._angle)                 # the chevron turns over as the list opens
+        draw_glyph(p, QRectF(-s / 2, -s / 2, s, s), "chevron_down", C["text2"] if enabled else C["text3"])
+        p.restore()
 
 
 # ------------------------------------------------------------------ pictures
@@ -589,15 +694,33 @@ def status(text, color_key, width=150):
 # ------------------------------------------------------------------ containers
 
 class Row(QFrame):
-    """A flat row: s1 surface, 12 px corners, lighter on hover. No border."""
+    """A flat row: s1 surface, 12 px corners, easing lighter on hover. No border."""
 
     def __init__(self, margins=(0, 10, 14, 10), spacing=SPACE["l"], parent=None):
         super().__init__(parent)
-        self.setObjectName("row")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._bg = QColor(C["s1"])
         self.lay = QHBoxLayout(self)
         self.lay.setContentsMargins(*margins)
         self.lay.setSpacing(spacing)
+
+    def _set_bg(self, c):
+        self._bg = QColor(c)
+        self.update()
+
+    def enterEvent(self, e):
+        motion.tween(self, "bg", QColor(self._bg), QColor(C["s2"]), self._set_bg, "feedback")
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        motion.tween(self, "bg", QColor(self._bg), QColor(C["s1"]), self._set_bg, "feedback")
+        super().leaveEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), RADIUS["row"], RADIUS["row"])
+        p.fillPath(path, self._bg)
 
 
 class Panel(QFrame):

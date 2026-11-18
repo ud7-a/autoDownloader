@@ -1,12 +1,13 @@
 """Downloader and Active Tasks."""
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QHBoxLayout, QProgressBar, QSpinBox, QVBoxLayout,
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QProgressBar, QSpinBox, QVBoxLayout,
                              QWidget)
 
-from .. import data
+from .. import data, motion
 from ..theme import C, SIZE, SPACE
-from ..widgets import (Dropdown, Page, Panel, Row, Switch, button, date_block, heading, icon_button, label,
+from ..widgets import (Dropdown, Page, Panel, Row, Switch, button, date_block, heading, icon, icon_button, label,
                        page_header, poster, status, text_column)
 
 RESULT_COLOR = {"Success": "success", "Partial": "waiting", "Failed": "error", "Cancelled": "finished"}
@@ -126,8 +127,9 @@ class DownloaderScreen(Page):
         self.title.setText(title)
         bits = [f"{have} of {total} episodes downloaded"] + ([f"{watched} watched"] if watched else [])
         self.details.setText(" · ".join(bits))
-        self.progress.setRange(0, max(total, 1))
-        self.progress.setValue(have)
+        # The bar glides to this anime's count (it says how far the season is).
+        self.progress.setRange(0, max(total, 1) * 10)
+        motion.prop(self.progress, b"value", have * 10, "move")
         self._missing = missing
         self.missing.setVisible(bool(missing))
         self.missing.setText(f"Select the episodes not downloaded yet ({missing})")
@@ -158,13 +160,14 @@ class TasksScreen(Page):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.lay.addLayout(page_header("Downloading", "Black Clover 2nd Season · Ep 7-9 · torrent"))
-        self.bars = []
+        self.episodes = []
         rows = QVBoxLayout()
         rows.setSpacing(8)
         self.lay.addLayout(rows)
         for ep, pct, line in data.TASK_EPISODES:
             row = Row(margins=(0, 12, 14, 12), spacing=16)
-            row.lay.addWidget(date_block(str(ep), "Episode", "accent" if pct else "text", width=86))
+            when = date_block(str(ep), "Episode", "accent" if pct else "text", width=86)
+            row.lay.addWidget(when)
             col = QVBoxLayout()
             col.setSpacing(8)
             top = QHBoxLayout()
@@ -174,15 +177,19 @@ class TasksScreen(Page):
             col.addLayout(top)
             bar = QProgressBar()
             bar.setTextVisible(False)
-            bar.setValue(pct)
+            bar.setRange(0, 1000)                  # fine steps, so the bar glides
+            bar.setValue(pct * 10)
             col.addWidget(bar)
             info = label(line, SIZE["small"], "text2")
             col.addWidget(info)
             row.lay.addLayout(col, 1)
-            row.lay.addWidget(icon_button("pause", "Pause this episode"))
-            row.lay.addWidget(icon_button("close", "Cancel this episode"))
+            pause = icon_button("pause", "Pause this episode")
+            cancel_ep = icon_button("close", "Cancel this episode")
+            row.lay.addWidget(pause)
+            row.lay.addWidget(cancel_ep)
             rows.addWidget(row)
-            self.bars.append((bar, pct_label, info))
+            self.episodes.append({"bar": bar, "pct": pct_label, "info": info, "value": pct, "done": False,
+                                  "number": when.findChildren(QLabel)[0], "pause": pause, "cancel": cancel_ep})
 
         footer = Panel(vertical=False, margins=(18, 14, 14, 14), spacing=12)
         words = QVBoxLayout()
@@ -211,16 +218,30 @@ class TasksScreen(Page):
 
     def _tick(self):
         finished = 0
-        for i, (bar, pct_label, info) in enumerate(self.bars):
-            v = bar.value()
+        first_done = self.episodes[0]["value"] >= 100
+        for i, e in enumerate(self.episodes):
+            v = e["value"]
             if v < 100:
-                step = 3 if i < 2 or self.bars[0][0].value() >= 100 else 0
-                v = min(100, v + step)
-                bar.setValue(v)
-                pct_label.setText(f"{v}%")
-                if v and v < 100:
-                    info.setText(f"{6 + i}.{v % 10} MB/s · {v}% of 1.6 GB")
+                step = 3 if i < 2 or first_done else 0
+                v = e["value"] = min(100, v + step)
+                motion.prop(e["bar"], b"value", v * 10, "move")
+                e["pct"].setText(f"{v}%")
+                if 0 < v < 100:
+                    e["info"].setText(f"{6 + i}.{v % 10} MB/s · {v}% of 1.6 GB")
             if v >= 100:
-                info.setText("Done · Arabic subtitles in the video")
                 finished += 1
+                if not e["done"]:
+                    self._finished(e)
         self.done.setText(f"{finished} of 3 episodes downloaded")
+
+    def _finished(self, e):
+        """The showtime ends: the episode number turns from ice blue to green
+        and its pause button becomes a check."""
+        e["done"] = True
+        e["info"].setText("Done · Arabic subtitles in the video")
+        number = e["number"]
+        motion.tween(number, "done", QColor(C["accent"]), QColor(C["success"]),
+                     lambda c: number.setStyleSheet(f"color: {QColor(c).name()};"), "focal")
+        e["pause"].setIcon(icon("check", C["success"]))
+        e["pause"].setToolTip("Downloaded")
+        e["cancel"].hide()

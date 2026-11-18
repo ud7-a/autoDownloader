@@ -131,12 +131,10 @@ def stylesheet():
         min-height: {s['nav_h']}px; font-weight: 500;
     }}
     QPushButton[kind="nav"]:hover {{ background: {C['s2']}; color: {C['text']}; }}
-    QPushButton[kind="nav"]:checked {{ background: {C['s3']}; color: {C['text']}; }}
+    QPushButton[kind="nav"]:checked, QPushButton[kind="nav"]:checked:hover {{ background: transparent; color: {C['text']}; }}
     QPushButton[kind="danger"] {{ background: transparent; color: {C['error']}; }}
     QPushButton[kind="danger"]:hover {{ background: {C['s2']}; }}
 
-    #row {{ background: {C['s1']}; border-radius: {r['row']}px; }}
-    #row:hover {{ background: {C['s2']}; }}
     #panel {{ background: {C['s1']}; border-radius: {r['row']}px; }}
 
     QSlider::groove:horizontal {{ height: 4px; background: {C['s4']}; border-radius: 2px; }}

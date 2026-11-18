@@ -2,14 +2,14 @@
 
 import sys
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QPoint, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QPalette
-from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QMainWindow,
-                             QStackedWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout,
+                             QMainWindow, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import data, theme
+from . import data, motion, theme
 from .theme import C, SIZE
-from .widgets import button, heading, icon, label
+from .widgets import SlidingHighlight, button, heading, icon, label
 
 NAV = [  # key, label, icon
     ("downloader", "Downloader", "download"),
@@ -36,6 +36,8 @@ class Sidebar(QFrame):
         lay.addWidget(name)
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
+        self.highlight = SlidingHighlight(self, C["s3"])   # slides to the page you pick
+        self.selected = None
         self.items = {}
         for key, text, ic in NAV:
             lay.addWidget(self._item(key, text, ic))
@@ -71,6 +73,14 @@ class Sidebar(QFrame):
             on = k == key or (key == "profiles" and k == "settings")
             b.setChecked(on)
             self._paint(b, on)
+            if on:
+                self.selected = b
+        # After the layout settles (Active Tasks may have just appeared or gone).
+        QTimer.singleShot(0, lambda: self.highlight.follow(self.selected, animate=self.isVisible()))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.highlight.refit()
 
 
 class Window(QMainWindow):
@@ -110,8 +120,26 @@ class Window(QMainWindow):
         self.show_page("downloader")
 
     def show_page(self, key):
-        self.stack.setCurrentWidget(self.pages[key])
+        page = self.pages[key]
+        changed = page is not self.stack.currentWidget()
+        self.stack.setCurrentWidget(page)
         self.sidebar.select(key)
+        if changed and self.isVisible():
+            self._enter(page)
+
+    def _enter(self, page):
+        """The new page fades in while rising 10 px into place (260 ms)."""
+        if not motion.ms("view"):
+            return
+        fade = QGraphicsOpacityEffect(page)
+        fade.setOpacity(0.25)                         # never a blank frame between pages
+        page.setGraphicsEffect(fade)
+
+        def done():
+            page.setGraphicsEffect(None)              # effects slow scrolling: drop it
+            page.setGeometry(self.stack.rect())
+        motion.tween(page, "enter", 0.25, 1.0, fade.setOpacity, "view", finished=done)
+        motion.prop(page, b"pos", QPoint(0, 0), "view", start=QPoint(0, 10))
 
     def _start(self):
         self.sidebar.tasks.show()
