@@ -24,6 +24,7 @@ C = {
     "text": "#f0f0f0",
     "text2": "#b0b0b0",
     "text3": "#8c8c8c",
+    "icon": "#cfcfcf",        # icons: a step brighter than text2, thin shapes need the contrast
     # The one accent.
     "accent": "#9cc9f5",
     "accent_hover": "#bcdcfa",

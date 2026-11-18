@@ -45,8 +45,8 @@ class Sidebar(QFrame):
         lay.addStretch(1)
         lay.addWidget(self._item("settings", "Settings", "settings"))
         updates = button("   Check for updates", "nav")
-        updates.setIcon(icon("refresh", C["text2"], 17))
-        updates.setIconSize(QSize(17, 17))
+        updates.setIcon(icon("refresh"))
+        updates.setIconSize(QSize(16, 16))
         lay.addWidget(updates)
         version = label(f"v{data.VERSION} · UI prototype", SIZE["caption"], "text3")
         version.setContentsMargins(12, 6, 0, 0)
@@ -55,7 +55,7 @@ class Sidebar(QFrame):
     def _item(self, key, text, ic):
         b = button("   " + text, "nav")
         b.setCheckable(True)
-        b.setIconSize(QSize(17, 17))
+        b.setIconSize(QSize(16, 16))
         b.setProperty("icon_name", ic)
         b.clicked.connect(lambda _c=False, k=key: self.window_.show_page(k))
         self.group.addButton(b)
@@ -64,7 +64,7 @@ class Sidebar(QFrame):
         return b
 
     def _paint(self, b, on):
-        b.setIcon(icon(b.property("icon_name"), C["accent"] if on else C["text2"], 17))
+        b.setIcon(icon(b.property("icon_name"), C["accent"] if on else C["icon"], fill=on))
 
     def select(self, key):
         for k, b in self.items.items():

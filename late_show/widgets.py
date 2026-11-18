@@ -1,5 +1,7 @@
 """The Late Show building blocks every screen is made of."""
 
+import os
+
 from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel,
@@ -7,41 +9,55 @@ from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, Q
 
 from .theme import C, RADIUS, SIZE, SPACE, body_font, head_font, rounded
 
-# Icons: Windows 11's own icon font, Segoe Fluent Icons (Segoe MDL2 Assets on
-# Windows 10) -- Microsoft's current set, vector, sharp at any scale, already on
-# every PC. Codepoints checked against a rendered sheet.
-ICON_FONTS = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
-ICONS = {
-    "search": 0xE721, "download": 0xE896, "library": 0xE8F1, "heart": 0xEB51, "heart_fill": 0xEB52,
-    "bell": 0xEA8F, "news": 0xE789, "play": 0xE768, "video": 0xE714, "sliders": 0xE765,
-    "refresh": 0xE72C, "sync": 0xE895, "settings": 0xE713, "pause": 0xE769, "close": 0xE711,
-    "folder": 0xE8B7, "plus": 0xE710, "check": 0xE73E, "tasks": 0xE9D5, "edit": 0xE70F,
-    "globe": 0xE774, "more": 0xE712, "trash": 0xE74D, "film": 0xE8B2, "back": 0xE72B,
-    "chevron_down": 0xE70D, "chevron_up": 0xE70E, "info": 0xE946, "calendar": 0xE787,
-}
+# Icons: Microsoft's Fluent UI System Icons (MIT, late_show/icons/fluent/), the
+# Windows 11 set as SVG. Each icon is drawn separately by Microsoft at 16, 20 and
+# 24 px; the drawing whose size matches the real pixel size is used (a 16 px icon
+# on a 125 % screen is 20 px: the 20 px drawing), so its lines sit on whole
+# pixels. Selected sidebar items and followed hearts use the filled drawing.
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "fluent")
+ICON_SIZES = (16, 20, 24)
+ICON_ALIASES = {"tasks": "sync"}      # Active Tasks: the sync arrows, as in the real app
+_renderers = {}
+
+
+def _icon_file(name, px, filled):
+    name = ICON_ALIASES.get(name, name)
+    size = next((s for s in ICON_SIZES if s >= px - 1), ICON_SIZES[-1])   # 15.x px -> 16
+    for style in (("filled", "regular") if filled else ("regular",)):
+        path = os.path.join(ICON_DIR, f"{name}_{size}_{style}.svg")
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _renderer(path, color):
+    key = (path, color)
+    if key not in _renderers:
+        from PyQt6.QtCore import QByteArray
+        from PyQt6.QtSvg import QSvgRenderer
+        with open(path, encoding="utf-8") as f:
+            text = f.read().replace("#212121", color)
+        _renderers[key] = QSvgRenderer(QByteArray(text.encode()))
+    return _renderers[key]
 
 
 def draw_glyph(painter, rect, name, color, fill=False):
-    """Draw an icon as vector text into `rect` (logical pixels). The painter's
-    own scale (125 %, 150 % screens) applies, so the outline is rendered at the
-    screen's real pixel size -- never a bitmap shrunk or stretched to fit."""
-    from PyQt6.QtGui import QFont
-    code = ICONS["heart_fill" if fill and name == "heart" else name]
+    """Draw an icon into `rect` (logical pixels), from the drawing made for the
+    real pixel size the painter will produce (its device's scale applied)."""
     rect = QRectF(rect)
+    device = painter.device()
+    scale = device.devicePixelRatioF() if device is not None else 1.0
+    path = _icon_file(name, round(min(rect.width(), rect.height()) * scale), fill)
+    if path is None:
+        return
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    f = QFont()
-    f.setFamilies(ICON_FONTS)
-    f.setPixelSize(max(1, round(min(rect.width(), rect.height()))))
-    painter.setFont(f)
-    painter.setPen(QColor(color))
-    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, chr(code))
+    _renderer(path, QColor(color).name()).render(painter, rect)
     painter.restore()
 
 
 class GlyphIconEngine(QIconEngine):
-    """A QIcon that draws its glyph at whatever size and screen scale Qt asks
+    """A QIcon that draws its icon at whatever size and screen scale Qt asks
     for. Disabled buttons get the dim text colour."""
 
     def __init__(self, name, color, fill=False):
@@ -69,7 +85,7 @@ class GlyphIconEngine(QIconEngine):
         return GlyphIconEngine(self.name, self.color, self.fill)
 
 
-def icon(name, color=C["text2"], size=16, fill=False):
+def icon(name, color=C["icon"], size=16, fill=False):
     """size is kept for callers; the engine draws at the size it's shown at."""
     return QIcon(GlyphIconEngine(name, color, fill))
 
@@ -169,12 +185,12 @@ def button(text, kind="secondary", icon_name=None, icon_color=None, width=None):
     return b
 
 
-def icon_button(name, tip, color=C["text2"]):
+def icon_button(name, tip, color=C["icon"]):
     b = QPushButton()
     b.setProperty("kind", "ghost")
     b.setFixedSize(36, 36)
     b.setIcon(icon(name, color, 18))
-    b.setIconSize(QSize(18, 18))
+    b.setIconSize(QSize(16, 16))
     b.setToolTip(tip)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     b.setStyleSheet("padding: 0;")
@@ -517,7 +533,7 @@ class Dropdown(QComboBox):
         p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight,
                                               int(text_rect.width())))
-        draw_glyph(p, QRectF(r.right() - 26, r.center().y() - 6, 12, 12),
+        draw_glyph(p, QRectF(r.right() - 28, r.center().y() - 8, 16, 16),
                    "chevron_up" if self._open else "chevron_down", C["text2"] if enabled else C["text3"])
 
 
