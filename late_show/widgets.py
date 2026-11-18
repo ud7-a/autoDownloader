@@ -181,16 +181,16 @@ def button(text, kind="secondary", icon_name=None, icon_color=None, width=None):
     if icon_name:
         color = icon_color or (C["on_accent"] if kind == "primary" else C["text"])
         b.setIcon(icon(icon_name, color, 16))
-        b.setIconSize(QSize(16, 16))
+        b.setIconSize(QSize(SIZE["icon_button"], SIZE["icon_button"]))
     return b
 
 
 def icon_button(name, tip, color=C["icon"]):
     b = QPushButton()
     b.setProperty("kind", "ghost")
-    b.setFixedSize(36, 36)
+    b.setFixedSize(38, 38)
     b.setIcon(icon(name, color, 18))
-    b.setIconSize(QSize(16, 16))
+    b.setIconSize(QSize(SIZE["icon_action"], SIZE["icon_action"]))
     b.setToolTip(tip)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     b.setStyleSheet("padding: 0;")
@@ -345,7 +345,7 @@ class _DropdownItem(QWidget):
             p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        fm.elidedText(self.text, Qt.TextElideMode.ElideRight, int(text_rect.width())))
         if self.selected:
-            draw_glyph(p, QRectF(r.right() - right + 8, r.center().y() - 8, 16, 16), "check", C["accent"])
+            draw_glyph(p, QRectF(r.right() - right + 6, r.center().y() - 9, SIZE["icon_small"], SIZE["icon_small"]), "check", C["accent"])
 
 
 class _DropdownPopup(QWidget):
@@ -533,7 +533,7 @@ class Dropdown(QComboBox):
         p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight,
                                               int(text_rect.width())))
-        draw_glyph(p, QRectF(r.right() - 28, r.center().y() - 8, 16, 16),
+        draw_glyph(p, QRectF(r.right() - 30, r.center().y() - 9, SIZE["icon_small"], SIZE["icon_small"]),
                    "chevron_up" if self._open else "chevron_down", C["text2"] if enabled else C["text3"])
 
 

@@ -41,7 +41,9 @@ C = {
 RADIUS = {"row": 12, "control": 8, "small": 6, "tag": 4}
 SPACE = {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 20, "xxl": 28, "page_x": 44, "page_top": 34}
 SIZE = {"h1": 30, "h2": 16, "body": 14, "small": 13, "caption": 12, "date": 26,
-        "control_h": 40, "button_h": 36, "nav_h": 40, "sidebar_w": 216, "page_max": 1180}
+        "control_h": 40, "button_h": 36, "nav_h": 40, "sidebar_w": 216, "page_max": 1180,
+        # Icons (logical px; the engine picks Microsoft's drawing for the real size).
+        "icon_nav": 20, "icon_action": 20, "icon_button": 18, "icon_small": 18}
 
 FONT_BODY = "Segoe UI Variable Text"
 FONT_HEAD = "Segoe UI Variable Display"    # replaced by Archivo when its font file is there

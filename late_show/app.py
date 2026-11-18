@@ -46,7 +46,7 @@ class Sidebar(QFrame):
         lay.addWidget(self._item("settings", "Settings", "settings"))
         updates = button("   Check for updates", "nav")
         updates.setIcon(icon("refresh"))
-        updates.setIconSize(QSize(16, 16))
+        updates.setIconSize(QSize(SIZE["icon_nav"], SIZE["icon_nav"]))
         lay.addWidget(updates)
         version = label(f"v{data.VERSION} · UI prototype", SIZE["caption"], "text3")
         version.setContentsMargins(12, 6, 0, 0)
@@ -55,7 +55,7 @@ class Sidebar(QFrame):
     def _item(self, key, text, ic):
         b = button("   " + text, "nav")
         b.setCheckable(True)
-        b.setIconSize(QSize(16, 16))
+        b.setIconSize(QSize(SIZE["icon_nav"], SIZE["icon_nav"]))
         b.setProperty("icon_name", ic)
         b.clicked.connect(lambda _c=False, k=key: self.window_.show_page(k))
         self.group.addButton(b)
