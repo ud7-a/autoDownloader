@@ -31,30 +31,39 @@ def _icon_file(name, px, filled):
     return None
 
 
-def _renderer(path, color):
-    key = (path, color)
-    if key not in _renderers:
+def _renderer(path):
+    """One renderer per icon file: the shape only. Colour is applied when drawn,
+    so a colour fade doesn't create a renderer per in-between colour."""
+    if path not in _renderers:
         from PyQt6.QtCore import QByteArray
         from PyQt6.QtSvg import QSvgRenderer
         with open(path, encoding="utf-8") as f:
-            text = f.read().replace("#212121", color)
-        _renderers[key] = QSvgRenderer(QByteArray(text.encode()))
-    return _renderers[key]
+            _renderers[path] = QSvgRenderer(QByteArray(f.read().encode()))
+    return _renderers[path]
 
 
 def draw_glyph(painter, rect, name, color, fill=False):
     """Draw an icon into `rect` (logical pixels), from the drawing made for the
-    real pixel size the painter will produce (its device's scale applied)."""
+    real pixel size the painter will produce (its device's scale applied),
+    tinted `color` at that real size."""
+    from PyQt6.QtGui import QImage
     rect = QRectF(rect)
     device = painter.device()
     scale = device.devicePixelRatioF() if device is not None else 1.0
     path = _icon_file(name, round(min(rect.width(), rect.height()) * scale), fill)
     if path is None:
         return
-    painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    _renderer(path, QColor(color).name()).render(painter, rect)
-    painter.restore()
+    w, h = max(1, round(rect.width() * scale)), max(1, round(rect.height() * scale))
+    shape = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    shape.fill(Qt.GlobalColor.transparent)
+    p = QPainter(shape)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    _renderer(path).render(p, QRectF(0, 0, w, h))
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    p.fillRect(shape.rect(), QColor(color))
+    p.end()
+    shape.setDevicePixelRatio(scale)
+    painter.drawImage(rect.topLeft(), shape)
 
 
 class GlyphIconEngine(QIconEngine):

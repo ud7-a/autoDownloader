@@ -62,11 +62,24 @@ class Sidebar(QFrame):
         b.clicked.connect(lambda _c=False, k=key: self.window_.show_page(k))
         self.group.addButton(b)
         self.items[key] = b
-        self._paint(b, False)
+        b.setProperty("on", False)
+        b.setProperty("tint", QColor(C["icon"]))
+        b.setIcon(icon(ic, C["icon"]))
         return b
 
     def _paint(self, b, on):
-        b.setIcon(icon(b.property("icon_name"), C["accent"] if on else C["icon"], fill=on))
+        """Grey <-> ice blue in a quick fade (150 ms); the shape turns filled
+        (or back to outline) as the fade starts."""
+        if b.property("on") == on:
+            return
+        b.setProperty("on", on)
+        name = b.property("icon_name")
+
+        def tint(c):
+            b.setProperty("tint", QColor(c))
+            b.setIcon(icon(name, QColor(c).name(), fill=on))
+        motion.tween(b, "tint", QColor(b.property("tint")), QColor(C["accent"] if on else C["icon"]),
+                     tint, "icon")
 
     def select(self, key):
         for k, b in self.items.items():

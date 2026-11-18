@@ -12,7 +12,7 @@ import sys
 
 from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QPointF, QPropertyAnimation, QVariantAnimation
 
-DURATION = {"feedback": 120, "state": 200, "move": 240, "view": 260, "exit": 90, "focal": 600}
+DURATION = {"feedback": 120, "icon": 150, "state": 200, "move": 240, "view": 260, "exit": 90, "focal": 600}
 
 
 def _windows_animations_on():
