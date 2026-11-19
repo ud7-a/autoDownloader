@@ -11,7 +11,9 @@ from qfluentwidgets import (CardWidget, IconWidget, SubtitleLabel, StrongBodyLab
                             SmoothScrollArea, SwitchButton, ComboBox, FluentIcon as FIF)
 
 from utils import mpvnet
-from utils.config import app_settings
+from utils.config import app_settings, config_lock, save_config
+
+QUIET_CHECK_EVERY = 7 * 24 * 3600    # s: the startup check for a newer mpv.net, at most weekly
 
 # Shown per shader in the profile panels: (name, what it does). Unknown shaders
 # fall back to their file name, so editing the bundled mpv.conf never breaks the tab.
@@ -149,6 +151,7 @@ def describe_default(status):
 class PlayerWidget(QWidget):
     """Video Player tab: install mpv.net through winget and apply the bundled
     quality-shader config (Anime4K for anime, FSRCNNX for series)."""
+    update_found = pyqtSignal(str, str)   # (newest, installed): the quiet weekly check found one
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -157,6 +160,7 @@ class PlayerWidget(QWidget):
         self._install_thread = None
         self._upgrading = False
         self._check_thread = None
+        self._quiet_thread = None
         self._update = None          # check_update's result while a newer mpv.net exists
 
         outer = QVBoxLayout(self)
@@ -705,6 +709,40 @@ class PlayerWidget(QWidget):
         self._check_thread = UpdateCheckThread(self._version, self)
         self._check_thread.done.connect(self._on_update_checked)
         self._check_thread.start()
+
+    def check_quietly(self, now=None):
+        """At start-up, at most once a week: ask GitHub whether a newer mpv.net is
+        out. A newer player fixes playback and security bugs (a damaged video file
+        can target an old one), so when there is one the Update button shows and
+        update_found asks the window to say so. Nothing on screen otherwise.
+        Returns True when a check was started."""
+        import time
+        now = time.time() if now is None else now
+        with config_lock:
+            last = float(app_settings.get("mpvnet_update_checked") or 0)
+        if now - last < QUIET_CHECK_EVERY:
+            return False
+        self.refresh_status()
+        if not self._exe or any(t is not None for t in (self._check_thread, self._quiet_thread,
+                                                        self._install_thread)):
+            return False
+        with config_lock:
+            app_settings["mpvnet_update_checked"] = now
+        save_config()
+        self._quiet_thread = UpdateCheckThread(self._version, self)
+        self._quiet_thread.done.connect(self._on_quiet_check)
+        self._quiet_thread.start()
+        return True
+
+    def _on_quiet_check(self, result):
+        thread, self._quiet_thread = self._quiet_thread, None
+        if thread is not None:
+            thread.deleteLater()
+        if result.get("status") != "newer":
+            return                      # up to date, unknown, or offline: say nothing
+        self._update = result
+        self.refresh_status()
+        self.update_found.emit(str(result["latest"]), str(result["installed"]))
 
     def _on_update_checked(self, result):
         thread, self._check_thread = self._check_thread, None

@@ -70,6 +70,19 @@ See [the release guide](docs/RELEASING.md).
 - Sharing stops as soon as an episode is complete. While a torrent downloads,
   it shares pieces with other people; that's how BitTorrent works.
 
+### 🔒 Safer downloads
+<!-- app: The app now checks its helper programs before running them, and tells you when a newer mpv.net is out. -->
+- **mpv.net update reminder:** once a week the app checks for a newer mpv.net
+  and, when there is one, says so with a notification. The **Update** button
+  in **Video Player** installs it. Newer versions fix playback and security
+  bugs.
+- The helper programs the app runs (aria2c for downloads and torrents, UnRAR
+  for RAR archives) are checked against a fingerprint before use, whether
+  installed, bundled or downloaded. A copy that doesn't match is replaced, and
+  a download that doesn't match is thrown away, never run.
+- Torrents no longer announce themselves to other devices on your home network.
+- Subtitle zips too big to be subtitles are skipped without being unpacked.
+
 ### ⏭️ Skip opening from the first episode
 <!-- app: "Skip opening" now works from a season's first episode: until there are 3 to compare, the times come from AniSkip. -->
 - Finding an opening from the audio needs 3 episodes in the folder, so the

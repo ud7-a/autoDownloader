@@ -40,7 +40,9 @@ def aria2_command(torrent_file, temp_dir, file_index=None):
     counts); only that file is downloaded."""
     cmd = [ARIA2C_PATH, torrent_file, f"--dir={temp_dir}", "--seed-time=0",
            "--bt-stop-timeout=" + str(STALL_SECONDS), "--summary-interval=1",
-           "--file-allocation=none", "--enable-dht=true", "--bt-enable-lpd=true",
+           # Local peer discovery off: it announces the torrent to every device on
+           # the home network and adds nothing for public anime torrents.
+           "--file-allocation=none", "--enable-dht=true", "--bt-enable-lpd=false",
            "--follow-torrent=true", "--auto-file-renaming=false", "--allow-overwrite=true",
            "--console-log-level=warn", "--disable-ipv6=true"]
     if file_index is not None:

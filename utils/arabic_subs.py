@@ -358,13 +358,22 @@ def subdl_search(key, name, season, ep, request=_request):
 _EP_IN_NAME = r"(?:\bE|\bEP?\s*|\s-\s|\[|\s)0*{ep}(?!\d)"
 
 
+ZIP_MAX = 20 * 1024 * 1024           # a subtitle zip is a few KB; anything this big is not one
+SUBTITLE_MAX = 10 * 1024 * 1024      # one subtitle file, unpacked
+
+
 def subtitle_from_zip(raw, ep):
-    """(text, ".ass" | ".srt") of the subtitle for episode `ep` in SubDL's zip."""
+    """(text, ".ass" | ".srt") of the subtitle for episode `ep` in SubDL's zip.
+    None for a zip or a file inside it too big to be a subtitle (a "zip bomb"
+    unpacks to gigabytes), so it is never unpacked into memory."""
+    if len(raw) > ZIP_MAX:
+        return None
     try:
         z = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile:
         return None
-    files = [n for n in z.namelist() if n.lower().endswith((".ass", ".ssa", ".srt"))]
+    files = [n for n in z.namelist() if n.lower().endswith((".ass", ".ssa", ".srt"))
+             and z.getinfo(n).file_size <= SUBTITLE_MAX]
     if len(files) > 1:
         files = [n for n in files if re.search(_EP_IN_NAME.format(ep=ep), os.path.basename(n),
                                                re.IGNORECASE)] or []

@@ -314,6 +314,40 @@ class MpvnetTests(unittest.TestCase):
         w.refresh_status()
         return w, state
 
+    def test_a_quiet_weekly_check_for_a_newer_mpvnet(self):
+        from unittest import mock
+        from ui import player_tab
+        from utils.config import app_settings
+        w, _state = self._player_tab("7.1.1.0")
+        saved = app_settings.get("mpvnet_update_checked")
+        self.addCleanup(lambda: app_settings.__setitem__("mpvnet_update_checked", saved or 0))
+        started, found = [], []
+        w.update_found.connect(lambda latest, have: found.append((latest, have)))
+
+        class FakeThread:
+            def __init__(self, installed, parent=None):
+                started.append(installed)
+                self.done = mock.Mock()
+
+            def start(self):
+                pass
+
+            def deleteLater(self):
+                pass
+        with mock.patch.object(player_tab, "UpdateCheckThread", FakeThread), \
+                mock.patch.object(player_tab, "save_config"):
+            app_settings["mpvnet_update_checked"] = 1000.0
+            self.assertFalse(w.check_quietly(now=1000.0 + 3600))            # checked an hour ago
+            self.assertTrue(w.check_quietly(now=1000.0 + 8 * 24 * 3600))    # a week later: yes
+            self.assertEqual(["7.1.1.0"], started)
+            self.assertFalse(w.check_quietly(now=1000.0 + 8 * 24 * 3600 + 5))   # one at a time
+            w._on_quiet_check({"status": "current", "latest": "7.1.1.0", "installed": "7.1.1.0"})
+            self.assertEqual([], found)                                      # up to date: silent
+            w._quiet_thread = FakeThread("7.1.1.0")
+            w._on_quiet_check({"status": "newer", "latest": "7.2.0.0", "installed": "7.1.1.0"})
+        self.assertEqual([("7.2.0.0", "7.1.1.0")], found)
+        self.assertEqual("7.2.0.0", w._update["latest"])                   # the Update button's data
+
     def test_skip_card_saves_what_the_player_does(self):
         from utils import skip_times
         w, _state = self._player_tab()

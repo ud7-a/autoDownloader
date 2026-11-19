@@ -1,9 +1,34 @@
+"""The helper programs the app runs: aria2c (downloads and torrents) and UnRAR
+(RAR episode archives).
+
+Each is pinned to a SHA-256 fingerprint. A copy is only ever used if it
+matches: the one already installed, the one bundled with the app, or -- when
+neither is there -- one downloaded from GitHub. A download lands in a ".part"
+file and is moved into place only after its fingerprint checks out, so a
+tampered or truncated file is never run (the download may fall back to
+unverified TLS; the fingerprint is what makes that safe).
+
+Updating a tool: replace the file in tools/ and its fingerprint below
+(PowerShell: Get-FileHash tools\\aria2c.exe -Algorithm SHA256).
+"""
+
+import hashlib
 import os
-import sys
 import shutil
-import urllib.request
 import ssl
-from utils.config import UNRAR_PATH, ARIA2C_PATH
+import sys
+import urllib.request
+
+from utils.config import ARIA2C_PATH, UNRAR_PATH
+
+# (bundled file name, download address, SHA-256)
+TOOLS = {
+    "aria2c": ("aria2c.exe", "https://github.com/ud7-a/files/raw/refs/heads/main/aria2c.exe",
+               "be2099c214f63a3cb4954b09a0becd6e2e34660b886d4c898d260febfe9d70c2"),
+    "unrar": ("unrar.exe", "https://github.com/ud7-a/unrar/raw/refs/heads/main/UnRAR.exe",
+              "a9333c4ea58a836259de7d23cb56b645ee56b7d04655e9e0da6b486f14de92c3"),
+}
+
 
 def _bundle_dir():
     """Directory holding the bundled tools: the frozen app's extract dir, or the repo when run from source."""
@@ -14,65 +39,87 @@ def _bundle_dir():
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(repo_root, "tools")
 
-def restore_from_bundle(filename, dest_path, min_size=100000):
-    """Copy a tool shipped inside the installer to its runtime location. Returns True on success."""
+
+def sha256(path):
+    """The file's SHA-256 (lowercase hex), or "" when it can't be read."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def matches(path, expected):
+    return bool(expected) and os.path.isfile(path) and sha256(path) == expected.lower()
+
+
+def restore_from_bundle(filename, dest_path, expected):
+    """Copy a tool shipped inside the installer to its runtime location, if the
+    bundled copy matches its fingerprint. Returns True on success."""
     src = os.path.join(_bundle_dir(), filename)
-    if not os.path.exists(src) or os.path.getsize(src) < min_size:
+    if not matches(src, expected):
         return False
     try:
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         shutil.copy2(src, dest_path)
-        return os.path.exists(dest_path) and os.path.getsize(dest_path) >= min_size
-    except Exception:
+        return matches(dest_path, expected)
+    except OSError:
         return False
 
-def download_file_safely(url, path, headers=None, timeout=15):
-    """Downloads a file safely, falling back to unverified SSL only if verification fails."""
-    if headers is None:
-        headers = {'User-Agent': 'Mozilla/5.0'}
+
+def download_file_safely(url, path, expected, headers=None, timeout=15):
+    """Download `url` to `path` only if the file's SHA-256 is `expected`.
+    Returns True when `path` now holds exactly that file."""
+    headers = headers or {"User-Agent": "Mozilla/5.0"}
+    part = path + ".part"
     req = urllib.request.Request(url, headers=headers)
+
+    def fetch(context=None):
+        with urllib.request.urlopen(req, timeout=timeout, context=context) as response, open(part, "wb") as out:
+            shutil.copyfileobj(response, out)
+
     try:
-        # Tier 1: Try secure standard system SSL/TLS verification first
-        with urllib.request.urlopen(req, timeout=timeout) as response, open(path, 'wb') as out_file:
-            shutil.copyfileobj(response, out_file)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        try:
+            fetch()
+        except Exception as first:
+            text = str(first).lower()
+            if not any(w in text for w in ("ssl", "cert", "handshake", "verification", "untrusted")):
+                raise
+            # A broken certificate store on some PCs. Safe only because the
+            # fingerprint below decides whether the file is kept.
+            fetch(ssl._create_unverified_context())
+        if not matches(part, expected):
+            return False
+        os.replace(part, path)
         return True
-    except Exception as first_err:
-        first_err_str = str(first_err).lower()
-        is_ssl_issue = any(word in first_err_str for word in ["ssl", "cert", "handshake", "verification", "untrusted"])
-        
-        if is_ssl_issue:
-            # Tier 2: Targeted SSL Bypass (only trigger if verified check failed due to TLS validation error)
+    except Exception:
+        return False
+    finally:
+        if os.path.exists(part):
             try:
-                context = ssl._create_unverified_context()
-                with urllib.request.urlopen(req, timeout=timeout, context=context) as response, open(path, 'wb') as out_file:
-                    shutil.copyfileobj(response, out_file)
-                return True
-            except Exception:
-                try: os.remove(path)
-                except: pass
-        else:
-            try: os.remove(path)
-            except: pass
-    return False
+                os.remove(part)
+            except OSError:
+                pass
+
+
+def _ensure(key, dest_path):
+    """Make sure `dest_path` holds the pinned copy of tool `key`. A copy that
+    doesn't match (outdated, damaged, replaced) is replaced. True when ready."""
+    filename, url, expected = TOOLS[key]
+    if matches(dest_path, expected):
+        return True
+    if restore_from_bundle(filename, dest_path, expected):
+        return True
+    return download_file_safely(url, dest_path, expected)
+
 
 def ensure_unrar():
-    if not os.path.exists(UNRAR_PATH) or os.path.getsize(UNRAR_PATH) < 100000:
-        # Prefer the copy bundled with the installer; only download if the bundle is unavailable.
-        if restore_from_bundle("unrar.exe", UNRAR_PATH):
-            return
-        url = "https://github.com/ud7-a/unrar/raw/refs/heads/main/UnRAR.exe"
-        if download_file_safely(url, UNRAR_PATH):
-            if os.path.exists(UNRAR_PATH) and os.path.getsize(UNRAR_PATH) < 100000:
-                try: os.remove(UNRAR_PATH)
-                except: pass
+    return _ensure("unrar", UNRAR_PATH)
+
 
 def ensure_aria2c():
-    if not os.path.exists(ARIA2C_PATH) or os.path.getsize(ARIA2C_PATH) < 100000:
-        # Prefer the copy bundled with the installer; only download if the bundle is unavailable.
-        if restore_from_bundle("aria2c.exe", ARIA2C_PATH):
-            return
-        url = "https://github.com/ud7-a/files/raw/refs/heads/main/aria2c.exe"
-        if download_file_safely(url, ARIA2C_PATH):
-            if os.path.exists(ARIA2C_PATH) and os.path.getsize(ARIA2C_PATH) < 100000:
-                try: os.remove(ARIA2C_PATH)
-                except: pass
+    return _ensure("aria2c", ARIA2C_PATH)

@@ -687,6 +687,14 @@ class AppWindow(FluentWindow):
             return
         self.switchTo(self.watchlist_interface)
 
+    def _on_mpvnet_update(self, latest, installed):
+        """A newer mpv.net is out: one Windows notification; clicking it opens the
+        Video Player tab, where the Update button now shows."""
+        self.notifier.notify(
+            "mpv.net update", f"mpv.net {latest} is out (you have {installed}). Newer versions fix "
+            "playback and security bugs. Update it in the Video Player tab.",
+            lambda: self.open_tab("player_interface"))
+
     def _on_news_changes(self, changes):
         """Anime news found a season announced, dated or starting: one Windows
         notification per show, or one summary when there are many."""
@@ -820,6 +828,7 @@ class AppWindow(FluentWindow):
                        "settings_interface": 1100}
     NEWS_CHECK_DELAY_MS = 20 * 1000          # first background check, after start-up
     NEWS_CHECK_EVERY_MS = 6 * 3600 * 1000    # then; each show is asked once a day
+    MPVNET_CHECK_DELAY_MS = 60 * 1000        # the weekly mpv.net update check, after start-up
     WHATS_NEW_DELAY_MS = 1200                # after the tabs are built and painted
 
     def init_navigation(self):
@@ -969,6 +978,10 @@ class AppWindow(FluentWindow):
         self.player_interface = PlayerWidget()
         self.news_interface = NewsWidget()
         self.news_interface.changes_found.connect(self._on_news_changes)
+        # mpv.net: a quiet check for a newer version a minute after start-up, at
+        # most weekly (ui/player_tab.check_quietly).
+        self.player_interface.update_found.connect(self._on_mpvnet_update)
+        self._later(self.MPVNET_CHECK_DELAY_MS, self.player_interface.check_quietly)
         self.news_interface.search_requested.connect(self._on_news_search)
         # Anime news: a background check soon after start-up, then every few hours.
         # Each show is asked at most once a day (utils/anime_news.MAX_AGE).
