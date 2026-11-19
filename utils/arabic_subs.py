@@ -522,6 +522,17 @@ def existing_sidecar(video):
     return None
 
 
+def subdl_has(key, names, season, ep, request=_request):
+    """Does SubDL list an Arabic subtitle for this episode yet? False without a
+    key, or when SubDL can't be reached (the caller then plays safe)."""
+    if not key:
+        return False
+    try:
+        return any(subdl_search(key, name, season, ep, request) for name in subdl_names(names))
+    except SubsError:
+        return False
+
+
 def subdl_names(names):
     """The names to search SubDL for: each as it is, then without its season
     words. SubDL can hold a show twice -- "Tensei Shitara Ken Deshita II" is a

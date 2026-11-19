@@ -180,6 +180,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             signals.update_active_download.emit(ep, "🔎 Looking on Nyaa and Torrentio...")
             status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
             tried, release, video, temp_dir = [], None, None, None
+            no_arabic = False
             # A dead torrent (no peers, never gets its metadata) gives way to the
             # next-best release, up to RELEASE_TRIES of them.
             while len(tried) < RELEASE_TRIES and not _stopped(task_id, ep):
@@ -192,6 +193,13 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 if not release:
                     break
                 tried.append(release.get("hash") or release.get("title"))
+                # Watchlist / Discord: a torrent is only worth it if the episode
+                # will have Arabic subtitles -- a track in the release, or SubDL
+                # already listing it. Otherwise the website (Arabic in the video).
+                if (site_fallback is not None and len(tried) == 1 and not release.get("arabic")
+                        and not arabic_subs.subdl_has(subdl_key, names, season, ep)):
+                    no_arabic = True
+                    break
                 via = " (Torrentio)" if release.get("source") == "torrentio" else ""
                 status(f"Ep {ep}: {release['title']}{via}", "#2ecc71")
                 temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
@@ -217,8 +225,12 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 if not _stopped(task_id, ep):
                     failed.append(ep)
                     signals.update_active_download.emit(
-                        ep, "❌ No torrent found for this episode." if not tried
+                        ep, "💬 No Arabic subtitles for the torrent yet: the website instead." if no_arabic
+                        else "❌ No torrent found for this episode." if not tried
                         else "❌ The torrent didn't finish.")
+                    if no_arabic:
+                        status(f"Ep {ep}: no Arabic subtitles for its torrent yet; the website has them "
+                               "in the video.", "#f39c12")
                 signals.remove_active_download.emit(ep)
                 continue
             ext = os.path.splitext(video)[1]
@@ -261,7 +273,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 log_history(site_key, se.compact_spec(done), "Success",
                             "Completed successfully. (torrent, Nyaa)")
                 _after_download(site_key, done, folder)
-            status(f"No torrent: getting Ep {se.compact_spec(failed)} from the site...", "#f39c12")
+            status(f"From the website: Ep {se.compact_spec(failed)}...", "#f39c12")
             se.run_selenium_task(site_key, sorted(failed), download_dir, site_fallback.get("headless", True),
                                  webhook_url, selected_sound, volume, site_fallback.get("concurrency", 3),
                                  site_fallback.get("step_paths_override"), bool(site_fallback.get("ask_hd")))

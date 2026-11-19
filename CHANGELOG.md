@@ -57,6 +57,9 @@ See [the release guide](docs/RELEASING.md).
   release you picked last (1080p before your first pick), and take any episode Nyaa doesn't
   have from the website in the same run. Switch back to the website only under
   **Watchlist and Discord Downloads From**.
+- A torrent is only taken when the episode will have Arabic subtitles: a track
+  in the release, or SubDL already listing it. Otherwise that episode comes
+  from the website, with Arabic in the video, in the same run.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
   play with official Arabic subtitles: mpv.net now switches to a file's Arabic
   track on its own, even when the release marks English as the default.

@@ -702,6 +702,57 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(sources[0].startswith("magnet:"))
         self.assertEqual(["Show Ep1.mkv"], os.listdir(os.path.join(self.tmp, "Show")))
 
+    def test_no_arabic_for_the_torrent_means_the_website(self):
+        from core import torrent_engine as te
+        release = {"title": "[SubsPlease] Show S2 - 07 (1080p)", "torrent": "t", "hash": "ee" * 20,
+                   "group": "SubsPlease", "arabic": False}
+        downloads, history = [], []
+
+        def fake_download(ep, source, temp_dir, task_id, file_index=None):
+            downloads.append(ep)
+            with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
+                f.write(b"\0")
+            return True
+        fallback = {"headless": True, "concurrency": 2, "step_paths_override": None, "ask_hd": False}
+        # SubDL has Ep 6 but not Ep 7 (as with Hyouken II on 2026-11-19).
+        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
+                mock.patch.object(te.torrent, "find_release", side_effect=lambda *a, **k: release), \
+                mock.patch("utils.arabic_subs.subdl_has", side_effect=lambda k, n, s, ep: ep == 6) as asked, \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value="subdl"), \
+                mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
+                mock.patch("utils.watch_later.note_downloaded"), \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te.se, "run_selenium_task") as site, \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            te.run_torrent_task("Show", [6, 7], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e",
+                                site_fallback=fallback)
+        self.assertEqual([6], downloads)                               # Ep 7 never downloaded as torrent
+        self.assertEqual([6, 7], [c.args[3] for c in asked.call_args_list])
+        self.assertEqual([7], site.call_args.args[1])                  # the website takes Ep 7
+        # Without a website to fall back on (a Downloader run), the torrent is taken.
+        downloads.clear()
+        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
+                mock.patch.object(te.torrent, "find_release", side_effect=lambda *a, **k: release), \
+                mock.patch("utils.arabic_subs.subdl_has", return_value=False), \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value=None), \
+                mock.patch("utils.database.log_history"), \
+                mock.patch("utils.watch_later.note_downloaded"), \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            te.run_torrent_task("Show", [7], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
+        self.assertEqual([7], downloads)
+
+    def test_subdl_has(self):
+        self.assertFalse(subs.subdl_has("", ["Show"], 2, 7))
+        with mock.patch.object(subs, "subdl_search", side_effect=lambda k, n, s, e, r: [] if "II" in n else [1]):
+            self.assertTrue(subs.subdl_has("k", ["Show II"], 2, 7))     # found under the plain name
+        with mock.patch.object(subs, "subdl_search", side_effect=subs.SubsError("HTTP 503")):
+            self.assertFalse(subs.subdl_has("k", ["Show"], 2, 7))
+
     def test_what_nobody_picks_follows_the_setting_or_the_last_pick(self):
         from core import torrent_engine as te
         pick = {"res": "2160p", "group": "Erai-raws", "codec": "HEVC"}
