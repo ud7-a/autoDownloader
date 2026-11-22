@@ -746,6 +746,49 @@ class EngineTests(unittest.TestCase):
             te.run_torrent_task("Show", [7], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
         self.assertEqual([7], downloads)
 
+    def test_an_episode_the_website_lacks_keeps_the_torrent(self):
+        """Black Clover S2 Ep 9 (2026-11-22): on Nyaa and Torrentio, the website
+        still ending at Ep 8. No Arabic yet must not send it to the website."""
+        from core import torrent_engine as te
+        release = {"title": "Black Clover S02E09 1080p CR WEB-DL AAC2.0 H.264-OhNo", "torrent": "t",
+                   "hash": "cc" * 20, "group": "OhNo", "arabic": False}
+        downloads = []
+
+        def fake_download(ep, source, temp_dir, task_id, file_index=None):
+            downloads.append(ep)
+            with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
+                f.write(b"\0")
+            return True
+        fallback = {"headless": True, "concurrency": 2, "step_paths_override": None, "ask_hd": False}
+        with mock.patch.dict("utils.config.sites_data", {"Show": {"episode_bounds": [1, 8]}}), \
+                mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
+                mock.patch.object(te.torrent, "find_release", side_effect=lambda *a, **k: release), \
+                mock.patch("utils.arabic_subs.subdl_has", return_value=False), \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value=None), \
+                mock.patch("utils.database.log_history"), \
+                mock.patch("utils.watch_later.note_downloaded"), \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te.se, "run_selenium_task") as site, \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            self.assertTrue(te.site_lists("Show", 8))
+            self.assertFalse(te.site_lists("Show", 9))
+            self.assertTrue(te.site_lists("Unknown", 9))                 # no bounds: assume it has it
+            te.run_torrent_task("Show", [8, 9], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e",
+                                site_fallback=fallback)
+        self.assertEqual([9], downloads)                               # Ep 9: the torrent
+        self.assertEqual([8], site.call_args.args[1])                  # Ep 8: the website has it
+
+    def test_torrent_source_lifts_the_websites_episode_limit(self):
+        from types import SimpleNamespace
+        from ui.downloader_tab import DownloaderWidget
+        with mock.patch.dict("ui.downloader_tab.sites_data", {"Show": {"episode_bounds": [1, 8]}}):
+            fake = SimpleNamespace(combo_source=True, download_source=lambda: "site")
+            self.assertEqual((1, 8), DownloaderWidget._profile_limits(fake, "Show"))
+            fake.download_source = lambda: "torrent"
+            self.assertIsNone(DownloaderWidget._profile_limits(fake, "Show"))
+
     def test_subdl_has(self):
         self.assertFalse(subs.subdl_has("", ["Show"], 2, 7))
         with mock.patch.object(subs, "subdl_search", side_effect=lambda k, n, s, e, r: [] if "II" in n else [1]):

@@ -132,6 +132,20 @@ def saved_preference(settings):
     return None, "1080p"
 
 
+def site_lists(site_key, ep):
+    """Whether profile `site_key`'s website listed Ep `ep` at its last check
+    (Search, or the Watchlist's half-hourly one). Unknown counts as yes.
+    Torrents often have an airing show's new episode first: Black Clover S2 Ep 9
+    was on Nyaa and Torrentio while the website still ended at Ep 8."""
+    from utils.config import sites_data
+    with config_lock:
+        bounds = (sites_data.get(site_key) or {}).get("episode_bounds")
+    try:
+        return int(ep) <= int(bounds[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return True
+
+
 def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selected_sound, volume,
                      get=None, prefer=None, site_fallback=None):
     """Download `episodes_list` of profile `site_key` from Nyaa. Same signals and
@@ -197,8 +211,10 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 tried.append(release.get("hash") or release.get("title"))
                 # Watchlist / Discord: a torrent is only worth it if the episode
                 # will have Arabic subtitles -- a track in the release, or SubDL
-                # already listing it. Otherwise the website (Arabic in the video).
+                # already listing it. Otherwise the website (Arabic in the video),
+                # if it has the episode yet -- if not, the torrent is all there is.
                 if (site_fallback is not None and len(tried) == 1 and not release.get("arabic")
+                        and site_lists(site_key, ep)
                         and not arabic_subs.subdl_has(subdl_key, names, season, ep)):
                     no_arabic = True
                     break

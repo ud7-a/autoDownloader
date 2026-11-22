@@ -1097,12 +1097,21 @@ class DownloaderWidget(QWidget):
         open here, let the boxes reach the new episodes now (not after a reselect)."""
         if self.combo_site.currentText() != name:
             return
-        from ui.search_tab import episode_bounds
         with config_lock:
-            limits = episode_bounds(sites_data.get(name, {}))
+            limits = self._profile_limits(name)
         if limits:
             self.ep_picker.set_limits(limits)
             self._update_episode_feedback()
+
+    def _profile_limits(self, name):
+        """The episode boxes' (first, last) for profile `name`: the episodes its
+        website lists, or no limit for a torrent -- Nyaa and Torrentio often have
+        an airing show's new episode first (Black Clover S2 Ep 9 was out while the
+        website still ended at Ep 8). The release picker says when there's none."""
+        from ui.search_tab import episode_bounds
+        if hasattr(self, "combo_source") and self.download_source() == "torrent":
+            return None
+        return episode_bounds(sites_data.get(name, {}))
 
     def on_paused_settings_changed(self, values):
         """Mirror what was changed on the paused screen, so these controls -- and the
@@ -1207,11 +1216,10 @@ class DownloaderWidget(QWidget):
                         spec = s if s == e else f"{s}-{e}"
                 spec = spec or "1"
                 if hasattr(self, 'ep_picker'):
-                    from ui.search_tab import episode_bounds
                     self.ep_picker.blockSignals(True)
                     # Profiles made from Search know the site's first/last episode;
                     # the boxes can't go outside them. Older profiles stay open.
-                    self.ep_picker.set_limits(episode_bounds(sites_data[text]))
+                    self.ep_picker.set_limits(self._profile_limits(text))
                     self.ep_picker.set_spec(spec)
                     self.ep_picker.blockSignals(False)
                 # Filler is per anime, so the setting and the cached list both
@@ -1651,10 +1659,15 @@ class DownloaderWidget(QWidget):
 
     def _on_source_changed(self, _index):
         self._show_torrent_box()
+        name = self.combo_site.currentText() if hasattr(self, "combo_site") else ""
         with config_lock:
             app_settings["download_source"] = self.download_source()
             app_settings["watchlist_source"] = self.watchlist_source()
+            limits = self._profile_limits(name) if name in sites_data else False
         save_config()
+        if limits is not False and hasattr(self, "ep_picker"):
+            self.ep_picker.set_limits(limits)       # a torrent can go past the website
+            self._update_episode_feedback()
 
     def _save_torrent_settings(self, *_args):
         with config_lock:

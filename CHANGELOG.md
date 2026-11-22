@@ -59,7 +59,10 @@ See [the release guide](docs/RELEASING.md).
   **Watchlist and Discord Downloads From**.
 - A torrent is only taken when the episode will have Arabic subtitles: a track
   in the release, or SubDL already listing it. Otherwise that episode comes
-  from the website, with Arabic in the video, in the same run.
+  from the website, with Arabic in the video, in the same run -- unless the
+  website doesn't have it yet; then the torrent is taken.
+- With **Torrent** chosen, the episode boxes go past the website's last
+  episode: torrents often have an airing show's new episode first.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
   play with official Arabic subtitles: mpv.net now switches to a file's Arabic
   track on its own, even when the release marks English as the default.
