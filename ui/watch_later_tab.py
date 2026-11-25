@@ -872,7 +872,7 @@ class EntryDialog(MessageBoxBase):
             if no_arabic:
                 btn_subs = PushButton(FIF.FONT, "Find Arabic subtitles")
                 btn_subs.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn_subs.setToolTip(f"No Arabic subtitles yet: Ep {compact_episode_spec(no_arabic)}. "
+                btn_subs.setToolTip(f"No human Arabic subtitles yet: Ep {compact_episode_spec(no_arabic)}. "
                                     "Looks them up on SubDL.")
                 btn_subs.clicked.connect(lambda _c, idx=i: (self.apply(), self.find_subtitles.emit(idx)))
                 head.addWidget(btn_subs)

@@ -403,6 +403,95 @@ def deepl_translate(key, lines, request=_request):
     return out
 
 
+GOOGLE_URL = "https://translate.googleapis.com/translate_a/t?client=gtx&sl=en&tl=ar&dt=t"
+GOOGLE_BATCH_CHARS = 3500    # text per request; the free endpoint refuses very long ones
+MACHINE_NOTE = "; Machine translation (Google Translate): replaced when SubDL has a human one."
+
+
+def google_translate(lines, request=_request):
+    """The lines in Arabic, from Google Translate's free endpoint (no key).
+    Many lines per request; a line's own line breaks survive."""
+    out, batch, size = [], [], 0
+
+    def flush():
+        if not batch:
+            return
+        body = urllib.parse.urlencode([("q", line) for line in batch]).encode("utf-8")
+        raw = request(GOOGLE_URL, data=body,
+                      headers={"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+        try:
+            got = json.loads(raw.decode("utf-8"))
+        except ValueError as e:
+            raise SubsError("Google Translate answered with something unreadable") from e
+        if isinstance(got, str):
+            got = [got]
+        got = [g[0] if isinstance(g, list) and g else g for g in got]
+        if len(got) != len(batch) or not all(isinstance(g, str) for g in got):
+            raise SubsError("Google Translate returned a different number of lines")
+        out.extend(got)
+        batch.clear()
+
+    for line in lines:
+        if batch and size + len(line) > GOOGLE_BATCH_CHARS:
+            flush()
+            size = 0
+        batch.append(line)
+        size += len(line)
+    flush()
+    return out
+
+
+def is_machine(path):
+    """Is this Arabic file one of the app's machine translations?"""
+    try:
+        with open(path, "rb") as f:
+            return MACHINE_NOTE.encode("utf-8") in f.read(4096)
+    except OSError:
+        return False
+
+
+def english_ass(video):
+    """The video's English (else first) ASS subtitle track as a whole .ass text,
+    or None."""
+    tracks = subtitle_tracks(video)
+    track = next((t for t in tracks if (t["lang"] or "").lower() in ("eng", "en")
+                  and "ASS" in t["codec"].upper()), None)
+    track = track or next((t for t in tracks if "ASS" in t["codec"].upper()), None)
+    return track_to_ass(track, extract_track(video, track["number"])) if track else None
+
+
+def machine_translate(video, request=_request):
+    """Translate `video`'s English subtitles to Arabic with Google Translate and
+    save them as its Arabic file, marked as a machine translation so SubDL's
+    human one replaces it later. Returns the file's path, or None when the video
+    has no English ASS track. Raises SubsError when Google can't be reached."""
+    source = english_ass(video)
+    if not source:
+        return None
+    out = translate_ass(source, lambda lines: google_translate(lines, request))
+    if not out:
+        return None
+    out = re.sub(r"^\[Script Info\][^\n]*\n", lambda m: m.group(0) + MACHINE_NOTE + "\n", out,
+                 count=1, flags=re.MULTILINE)
+    if MACHINE_NOTE not in out:
+        out = f"[Script Info]\n{MACHINE_NOTE}\n\n" + out
+    path = sidecar(video, ".ass")
+    _write(path, fix_direction(out))
+    return path
+
+
+def _retire_machine(video):
+    """A human subtitle is about to be saved: keep the machine translation as
+    "<name>.ar.machine.ass", where mpv.net doesn't load it."""
+    path = existing_sidecar(video)
+    if path and is_machine(path):
+        root, ext = os.path.splitext(path)
+        try:
+            os.replace(path, root + ".machine" + ext)
+        except OSError:
+            pass
+
+
 _LEAD_TAGS = re.compile(r"^((?:\{[^}]*\})*)(.*)$", re.DOTALL)
 
 
@@ -563,14 +652,12 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     tracks = subtitle_tracks(video)
     if any(is_arabic(t) for t in tracks):
         return "track"
-    if existing_sidecar(video):
+    existing = existing_sidecar(video)
+    if existing and not is_machine(existing):      # a machine translation: SubDL may beat it
         fix_sidecar(video)
         return "file"
-    english = next((t for t in tracks if (t["lang"] or "").lower() in ("eng", "en")
-                    and "ASS" in t["codec"].upper()), None)
-    english = english or next((t for t in tracks if "ASS" in t["codec"].upper()), None)
-    english_ass = track_to_ass(english, extract_track(video, english["number"])) if english else None
-    reference = starts(english_ass) if english_ass else []
+    english = english_ass(video) if tracks else None
+    reference = starts(english) if english else []
     if subdl_key:
         status("Looking for Arabic subtitles on SubDL...")
         try:
@@ -588,17 +675,19 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
                     text, ext = got
                     offset, share = best_offset(reference, starts(text))
                     if reference and share >= ALIGN_NEEDED:
+                        _retire_machine(video)
                         _write(sidecar(video, ext), fix_direction(shift(text, offset)))
                         return "subdl"
                     if not reference and group and group.lower() in s["release"].lower():
+                        _retire_machine(video)
                         _write(sidecar(video, ext), fix_direction(text))   # made for this release
                         return "subdl"
         except SubsError as e:
             status(f"SubDL: {e}")
-    if deepl_key and english_ass:
+    if deepl_key and english:
         status("Translating the English subtitles to Arabic (DeepL)...")
         try:
-            out = translate_ass(english_ass, lambda lines: deepl_translate(deepl_key, lines, request))
+            out = translate_ass(english, lambda lines: deepl_translate(deepl_key, lines, request))
         except SubsError as e:
             status(f"DeepL: {e}")
             return None
@@ -612,7 +701,8 @@ def needs_arabic(video):
     """True for an episode that has subtitle tracks but none in Arabic, and no
     Arabic file: a torrent episode SubDL can still help. Website episodes have
     their Arabic burned into the picture and no subtitle tracks, so they're out."""
-    if existing_sidecar(video):
+    existing = existing_sidecar(video)
+    if existing and not is_machine(existing):      # a machine translation still counts
         return False
     tracks = subtitle_tracks(video)
     return bool(tracks) and not any(is_arabic(t) for t in tracks)

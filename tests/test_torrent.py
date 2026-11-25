@@ -642,6 +642,50 @@ class SubtitleCheckTests(Tmp):
                              subs.check_subdl(videos, ["Show"], 2, "bad"))
         self.assertEqual(1, ens.call_count)                          # not once per episode
 
+    def test_google_translate_batches_and_checks_the_count(self):
+        sent = []
+
+        def request(url, data=None, headers=None):
+            qs = urllib.parse.parse_qs(data.decode("utf-8"))["q"]
+            sent.append(qs)
+            return json.dumps([f"ع{q}" for q in qs]).encode("utf-8")
+        import urllib.parse
+        lines = ["x" * 2000, "y" * 2000, "two\nlines"]
+        self.assertEqual(["ع" + line for line in lines], subs.google_translate(lines, request))
+        self.assertEqual(2, len(sent))                               # 4000+ chars: two requests
+        with self.assertRaises(subs.SubsError):
+            subs.google_translate(["a", "b"], lambda *a, **k: b'["only one"]')
+
+    def test_machine_translation_is_marked_and_a_human_one_replaces_it(self):
+        make_mkv(self.video)
+
+        def request(url, data=None, headers=None):
+            import urllib.parse
+            return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
+        path = subs.machine_translate(self.video, request)
+        self.assertEqual(subs.sidecar(self.video, ".ass"), path)
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+        self.assertIn(subs.MACHINE_NOTE, text)
+        self.assertIn(subs.RLE + "مرحبا" + subs.PDF, text)            # right to left
+        self.assertNotIn(",Hello", text)
+        self.assertTrue(subs.is_machine(path))
+        self.assertTrue(subs.needs_arabic(self.video))                # SubDL is still wanted
+        # SubDL now has a human one, lined up with the English track (1 s, 5 s).
+        human = "1\n00:00:01,000 --> 00:00:03,000\nأهلا\n\n2\n00:00:05,000 --> 00:00:07,000\nسطر\n"
+
+        def subdl(url, data=None, headers=None):
+            if url.startswith(subs.SUBDL_URL):
+                return json.dumps({"subtitles": [{"url": "/s/1.zip", "release_name": "x", "episode": 10}]}).encode()
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("ep10.srt", human)
+            return buf.getvalue()
+        self.assertEqual("subdl", subs.ensure_arabic(self.video, ["Show"], 1, 10, "k", request=subdl))
+        self.assertEqual(subs.sidecar(self.video, ".srt"), subs.existing_sidecar(self.video))
+        self.assertTrue(os.path.exists(os.path.splitext(path)[0] + ".machine.ass"))   # kept, not loaded
+        self.assertFalse(subs.needs_arabic(self.video))
+
     def test_the_library_jobs_and_the_message(self):
         from ui import watch_later_tab as wlt
         folder = os.path.join(self.tmp, "Show II")
