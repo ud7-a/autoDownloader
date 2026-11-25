@@ -219,6 +219,74 @@ class PosterThread(QThread):
                 self.linked.emit(new_url)
 
 
+def subtitle_jobs(entry, part_index=None):
+    """[(season label, names, season, {ep: path})]: the downloaded episodes of
+    `entry` (or of one part) that still need Arabic subtitles -- a torrent's
+    English release without an Arabic track or file (arabic_subs.needs_arabic)."""
+    from core import torrent
+    from utils import arabic_subs
+    parts = entry.get("parts") or []
+    jobs = []
+    for i, part in enumerate(parts):
+        if part_index is not None and i != part_index:
+            continue
+        files = wl.episode_files(wl.part_folder(part, _download_dir()))
+        videos = {ep: path for ep, path in files.items() if arabic_subs.needs_arabic(path)}
+        if not videos:
+            continue
+        names, season = torrent.show_names(part["profile"])
+        label = part.get("label") or ("" if len(parts) == 1 else f"Season {i + 1}")
+        jobs.append((label, names, season, videos))
+    return jobs
+
+
+def describe_subtitle_check(results):
+    """(InfoBar kind, title, body) for SubsCheckThread's results
+    [(label, {"added", "missing", "error"})]."""
+    from ui.downloader_tab import compact_episode_spec
+
+    def eps(label, found):
+        return f"{label + ' ' if label else ''}Ep {compact_episode_spec(sorted(found))}"
+    added = "; ".join(eps(lbl, r["added"]) for lbl, r in results if r["added"])
+    missing = "; ".join(eps(lbl, r["missing"]) for lbl, r in results if r["missing"])
+    error = next((r["error"] for _l, r in results if r["error"]), None)
+    if error:
+        hint = (" Check the SubDL key in Settings." if error.startswith(("HTTP 401", "HTTP 403"))
+                else " Try again later.")
+        body = f"SubDL: {error}.{hint}" + (f" Added before that: {added}." if added else "")
+        return "error", "Couldn't check SubDL", body
+    if added and missing:
+        return ("success", "Arabic subtitles added",
+                f"{added}. Not on SubDL yet: {missing}; check again in a day or so.")
+    if added:
+        return "success", "Arabic subtitles added", f"{added}. They play in mpv.net from now on."
+    return ("info", "Not on SubDL yet",
+            f"No Arabic subtitle for {missing} yet. New episodes usually get one within a day or two.")
+
+
+class SubsCheckThread(QThread):
+    """Looks SubDL up for episodes without Arabic subtitles, off the GUI thread."""
+    progress = pyqtSignal(str)
+    done = pyqtSignal(object)         # [(label, {"added", "missing", "error"})]
+
+    def __init__(self, jobs, key):
+        super().__init__()
+        self.jobs, self.key = jobs, key
+
+    def run(self):
+        from utils import arabic_subs
+        results = []
+        for label, names, season, videos in self.jobs:
+            try:
+                r = arabic_subs.check_subdl(videos, names, season, self.key, status=self.progress.emit)
+            except Exception as e:                       # a broken file must not kill the thread
+                r = {"added": [], "missing": sorted(videos), "error": str(e) or type(e).__name__}
+            results.append((label, r))
+            if r["error"]:
+                break
+        self.done.emit(results)
+
+
 class ShortcutThread(QThread):
     """Writes (or removes) shortcuts off the GUI thread: replacing one waits for
     Explorer to let go of the old keys and register the new ones."""
@@ -722,6 +790,7 @@ class EntryDialog(MessageBoxBase):
     """One anime: status, watched episodes per season, and its download history."""
     download_part = pyqtSignal(int)    # part index
     refresh_parts = pyqtSignal()
+    find_subtitles = pyqtSignal(int)   # part index
 
     def __init__(self, entry, parent=None, catch_up=None):
         super().__init__(parent)
@@ -798,6 +867,15 @@ class EntryDialog(MessageBoxBase):
             if not files and not part.get("profile"):
                 head.addWidget(_muted("Not downloaded yet — no profile until you download.", 11))
             head.addStretch(1)
+            from utils import arabic_subs
+            no_arabic = sorted(ep for ep, path in files.items() if arabic_subs.needs_arabic(path))
+            if no_arabic:
+                btn_subs = PushButton(FIF.FONT, "Find Arabic subtitles")
+                btn_subs.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_subs.setToolTip(f"No Arabic subtitles yet: Ep {compact_episode_spec(no_arabic)}. "
+                                    "Looks them up on SubDL.")
+                btn_subs.clicked.connect(lambda _c, idx=i: (self.apply(), self.find_subtitles.emit(idx)))
+                head.addWidget(btn_subs)
             btn = PushButton(FIF.DOWNLOAD, "Download")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c, idx=i: (self.apply(), self.download_part.emit(idx)))
@@ -1055,6 +1133,7 @@ class EntryRow(SimpleCardWidget):
     move = pyqtSignal(str, str)          # url, status
     remove = pyqtSignal(str)             # url
     find_skips = pyqtSignal(str)         # url -- look for openings/endings again
+    find_subtitles = pyqtSignal(str)     # url -- SubDL for episodes without Arabic
 
     def __init__(self, entry, parent=None, news=None):
         """`news`: wl.season_news(entry) -- an airing season says so on the card,
@@ -1170,6 +1249,10 @@ class EntryRow(SimpleCardWidget):
         skips.setEnabled(total >= 1)          # under 3 episodes: from AniSkip
         skips.triggered.connect(lambda: self.find_skips.emit(self.url))
         menu.addAction(skips)
+        subs = Action(FIF.FONT, "Find Arabic subtitles (SubDL)")
+        subs.setEnabled(total >= 1)
+        subs.triggered.connect(lambda: self.find_subtitles.emit(self.url))
+        menu.addAction(subs)
         menu.addSeparator()
         rm = Action(FIF.DELETE, "Remove from Library")
         rm.triggered.connect(lambda: self.remove.emit(self.url))
@@ -1361,6 +1444,46 @@ class WatchLaterWidget(QWidget):
         else:
             InfoBar.warning("Nothing to look at", "No downloaded episodes found for this anime.",
                             position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+
+    def on_find_subtitles(self, url, part_index=None):
+        """Library: look SubDL up for this anime's downloaded episodes that have
+        no Arabic subtitles yet (one season, or all of them)."""
+        th = getattr(self, "_subs_thread", None)
+        if th is not None and th.isRunning():
+            InfoBar.info("Already looking", "Arabic subtitles are being looked up already.",
+                         position=InfoBarPosition.TOP, duration=3000, parent=self.window())
+            return
+        with config_lock:
+            key = app_settings.get("subdl_api_key", "")
+        if not key:
+            InfoBar.warning("No SubDL key", "Add your free SubDL API key in Settings, "
+                            "under Downloads, then try again.",
+                            position=InfoBarPosition.TOP, duration=6000, parent=self.window())
+            return
+        entry = wl.find(url) or {}
+        jobs = subtitle_jobs(entry, part_index)
+        if not jobs:
+            InfoBar.success("Nothing missing", "Every downloaded episode already has Arabic "
+                            "subtitles (in the video, or as a file).",
+                            position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+            return
+        count = sum(len(v) for _l, _n, _s, v in jobs)
+        bar = InfoBar.info("Looking on SubDL", f"{entry.get('title', 'Anime')}: {count} episode(s) "
+                           "without Arabic subtitles…",
+                           position=InfoBarPosition.TOP, duration=-1, parent=self.window())
+        th = SubsCheckThread(jobs, key)
+
+        def finished(results):
+            try:
+                bar.close()
+            except RuntimeError:
+                pass
+            kind, title, body = describe_subtitle_check(results)
+            getattr(InfoBar, kind)(title, body, position=InfoBarPosition.TOP,
+                                   duration=8000, parent=self.window())
+        th.done.connect(finished)
+        self._subs_thread = th
+        th.start()
 
     def fetch_posters(self):
         """Look up posters for entries without one, in the background. An entry
@@ -1624,6 +1747,7 @@ class WatchLaterWidget(QWidget):
             row.move.connect(self.on_move)
             row.remove.connect(self.on_remove)
             row.find_skips.connect(self.on_find_skip_times)
+            row.find_subtitles.connect(self.on_find_subtitles)
             self.list_col.addWidget(row)
             self._rows.append(row)
         if items:
@@ -1864,6 +1988,7 @@ class WatchLaterWidget(QWidget):
         after = []
         dlg.download_part.connect(lambda idx: (after.append(("download", idx)), dlg.accept()))
         dlg.refresh_parts.connect(lambda: after.append(("refresh", None)))
+        dlg.find_subtitles.connect(lambda idx: (after.append(("subtitles", idx)), dlg.accept()))
         dlg.exec()
         self.refresh()
         for action, idx in after[:1]:
@@ -1878,6 +2003,11 @@ class WatchLaterWidget(QWidget):
                 idx = next((i for i, p in enumerate(parts) if wl.part_ident(p) == want), idx)
                 if 0 <= idx < len(parts):
                     self.download(entry, idx)
+            elif action == "subtitles":
+                parts = entry.get("parts") or []
+                want = dlg.part_idents[idx] if idx < len(dlg.part_idents) else None
+                idx = next((i for i, p in enumerate(parts) if wl.part_ident(p) == want), idx)
+                self.on_find_subtitles(entry["url"], idx)
             else:
                 self._detect(entry["url"], then=lambda e: self.open_details(e["url"]))
 

@@ -612,6 +612,61 @@ class EnsureArabicTests(Tmp):
 
 # ------------------------------------------------------------------ the run
 
+class SubtitleCheckTests(Tmp):
+    """The Library's "Find Arabic subtitles" (SubDL for episodes still without)."""
+
+    def test_needs_arabic(self):
+        make_mkv(self.video)                                        # English track only
+        self.assertTrue(subs.needs_arabic(self.video))
+        subs._write(subs.sidecar(self.video, ".srt"), SRT)          # now has a file
+        self.assertFalse(subs.needs_arabic(self.video))
+        arabic = os.path.join(self.tmp, "Show Ep11.mkv")
+        make_mkv(arabic, arabic=True)
+        self.assertFalse(subs.needs_arabic(arabic))                 # Crunchyroll's track
+        site = os.path.join(self.tmp, "Show Ep12.mp4")              # website: burned in
+        with open(site, "wb") as f:
+            f.write(b"\0" * 100)
+        self.assertFalse(subs.needs_arabic(site))
+
+    def test_check_subdl_adds_what_it_finds_and_stops_on_an_error(self):
+        videos = {8: "a", 9: "b", 10: "c"}
+        with mock.patch.object(subs, "ensure_arabic", side_effect=lambda p, *a, **k: "subdl" if p == "a" else None):
+            self.assertEqual({"added": [8], "missing": [9, 10], "error": None},
+                             subs.check_subdl(videos, ["Show"], 2, "k"))
+
+        def refused(p, *a, status=None, **k):
+            status("SubDL: HTTP 403")
+            return None
+        with mock.patch.object(subs, "ensure_arabic", side_effect=refused) as ens:
+            self.assertEqual({"added": [], "missing": [8, 9, 10], "error": "HTTP 403"},
+                             subs.check_subdl(videos, ["Show"], 2, "bad"))
+        self.assertEqual(1, ens.call_count)                          # not once per episode
+
+    def test_the_library_jobs_and_the_message(self):
+        from ui import watch_later_tab as wlt
+        folder = os.path.join(self.tmp, "Show II")
+        os.makedirs(folder)
+        make_mkv(os.path.join(folder, "Show II Ep8.mkv"))
+        make_mkv(os.path.join(folder, "Show II Ep9.mkv"))
+        make_mkv(os.path.join(folder, "Show II Ep7.mkv"), arabic=True)
+        entry = {"title": "Show", "parts": [{"profile": "Show II", "label": ""}]}
+        with mock.patch.object(wlt, "_download_dir", return_value=self.tmp), \
+                mock.patch("core.torrent.show_names", return_value=(["Show II", "Show"], 2)):
+            jobs = wlt.subtitle_jobs(entry)
+        self.assertEqual(1, len(jobs))
+        label, names, season, videos = jobs[0]
+        self.assertEqual(("", ["Show II", "Show"], 2, [8, 9]), (label, names, season, sorted(videos)))
+        kind, title, body = wlt.describe_subtitle_check([("", {"added": [8], "missing": [9], "error": None})])
+        self.assertEqual("success", kind)
+        self.assertIn("Ep 8", body)
+        self.assertIn("Not on SubDL yet: Ep 9", body)
+        kind, _t, body = wlt.describe_subtitle_check([("", {"added": [], "missing": [9], "error": None})])
+        self.assertEqual("info", kind)
+        kind, _t, body = wlt.describe_subtitle_check([("", {"added": [], "missing": [9], "error": "HTTP 403"})])
+        self.assertEqual("error", kind)
+        self.assertIn("SubDL key in Settings", body)
+
+
 class EngineTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="aed_torrun_")

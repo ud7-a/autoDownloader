@@ -608,6 +608,41 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     return None
 
 
+def needs_arabic(video):
+    """True for an episode that has subtitle tracks but none in Arabic, and no
+    Arabic file: a torrent episode SubDL can still help. Website episodes have
+    their Arabic burned into the picture and no subtitle tracks, so they're out."""
+    if existing_sidecar(video):
+        return False
+    tracks = subtitle_tracks(video)
+    return bool(tracks) and not any(is_arabic(t) for t in tracks)
+
+
+def check_subdl(videos, names, season, subdl_key, request=_request, status=lambda text: None):
+    """The Library's "Find Arabic subtitles": SubDL for each {ep: path} in
+    `videos` (episodes needs_arabic() picked). Returns {"added": [eps],
+    "missing": [eps], "error": SubDL's error or None}. An error stops the run:
+    a refused key or SubDL being down would fail every episode the same way."""
+    out = {"added": [], "missing": [], "error": None}
+    for ep, path in sorted(videos.items()):
+        errors = []
+
+        def note(text):
+            if text.startswith("SubDL:"):
+                errors.append(text.split(":", 1)[1].strip())
+            status(f"Ep {ep}: {text}")
+        got = ensure_arabic(path, names, season, ep, subdl_key, "", request=request, status=note)
+        if got:
+            out["added"].append(ep)
+        else:
+            out["missing"].append(ep)
+        if errors:
+            out["error"] = errors[-1]
+            out["missing"].extend(e for e in sorted(videos) if e > ep)
+            break
+    return out
+
+
 def _write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8-sig", newline="\n") as f:

@@ -63,6 +63,9 @@ See [the release guide](docs/RELEASING.md).
   website doesn't have it yet; then the torrent is taken.
 - With **Torrent** chosen, the episode boxes go past the website's last
   episode: torrents often have an airing show's new episode first.
+- **Find Arabic subtitles** in the Library (the ⋯ menu, and next to each
+  season in Episodes and history): looks SubDL up again for downloaded
+  episodes that came without them, for when SubDL gets them a day later.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
   play with official Arabic subtitles: mpv.net now switches to a file's Arabic
   track on its own, even when the release marks English as the default.
