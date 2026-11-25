@@ -405,7 +405,27 @@ def deepl_translate(key, lines, request=_request):
 
 GOOGLE_URL = "https://translate.googleapis.com/translate_a/t?client=gtx&sl=en&tl=ar&dt=t"
 GOOGLE_BATCH_CHARS = 3500    # text per request; the free endpoint refuses very long ones
-MACHINE_NOTE = "; Machine translation (Google Translate): replaced when SubDL has a human one."
+MACHINE_MARK = "; Machine translation ("
+MACHINE_NOTE = MACHINE_MARK + "Google Translate): replaced when SubDL has a human one."
+
+# Gemini (a free AI Studio key): the whole episode in one request, so a line is
+# translated knowing the scene -- not word for word like Google Translate.
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+# Tried in order: the next when one is busy (503) or its free quota is used up (429).
+GEMINI_MODELS = ("gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest")
+GEMINI_BUSY = ("HTTP 429", "HTTP 500", "HTTP 503", "HTTP 504")
+GEMINI_BATCH = 600           # lines per request; an episode is 300-450
+GEMINI_TIMEOUT = 300
+GEMINI_PROMPT = (
+    "You translate English anime subtitles into Arabic for Arabic-speaking viewers, the way a "
+    "good fansub team would. Write natural, fluent Modern Standard Arabic, not a word-for-word "
+    "translation: keep each line's meaning, tone and emotion, and use the surrounding lines to "
+    "understand who is speaking and what is happening. Keep names of characters, places, skills "
+    "and ranks consistent, written in Arabic letters. Idioms, jokes and slang get an Arabic "
+    "equivalent. Keep lines short enough to read on screen.\n"
+    "You get a JSON array of lines. Return a JSON array with exactly one Arabic line for each "
+    "input line, in the same order (same count). A line may contain \\n line breaks; keep a "
+    "break where the Arabic line needs one. Song lyrics and signs are translated too.")
 
 
 def google_translate(lines, request=_request):
@@ -441,11 +461,51 @@ def google_translate(lines, request=_request):
     return out
 
 
+def gemini_translate(key, lines, title="", request=_request, models=GEMINI_MODELS):
+    """The lines in Arabic from Gemini, GEMINI_BATCH lines per request. A model
+    whose free quota is used up (HTTP 429) gives way to the next one."""
+    out = []
+    for i in range(0, len(lines), GEMINI_BATCH):
+        batch = lines[i:i + GEMINI_BATCH]
+        context = f"These are the subtitles of {title}.\n" if title else ""
+        body = json.dumps({
+            "system_instruction": {"parts": [{"text": GEMINI_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": context + json.dumps(batch, ensure_ascii=False)}]}],
+            "generationConfig": {"responseMimeType": "application/json",
+                                 "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}}},
+        }, ensure_ascii=False).encode("utf-8")
+        error = None
+        for model in models:
+            try:
+                raw = request(GEMINI_URL.format(model=model), data=body, timeout=GEMINI_TIMEOUT,
+                              headers={"x-goog-api-key": key.strip(), "Content-Type": "application/json"})
+            except SubsError as e:
+                error = e
+                if str(e) in GEMINI_BUSY:
+                    continue                    # quota used up, or overloaded: the next model
+                raise
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+                got = json.loads(text)
+            except (ValueError, KeyError, IndexError, TypeError) as e:
+                raise SubsError("Gemini answered with something unreadable") from e
+            if not isinstance(got, list) or len(got) != len(batch) or not all(isinstance(g, str) for g in got):
+                raise SubsError("Gemini returned a different number of lines")
+            out.extend(got)
+            break
+        else:
+            why = ("its free daily limit is used up" if str(error) == "HTTP 429"
+                   else "it is busy, try again later")
+            raise SubsError(f"{error}: {why}" if error else "no Gemini model")
+    return out
+
+
 def is_machine(path):
     """Is this Arabic file one of the app's machine translations?"""
     try:
         with open(path, "rb") as f:
-            return MACHINE_NOTE.encode("utf-8") in f.read(4096)
+            return MACHINE_MARK.encode("utf-8") in f.read(4096)
     except OSError:
         return False
 
@@ -460,24 +520,37 @@ def english_ass(video):
     return track_to_ass(track, extract_track(video, track["number"])) if track else None
 
 
-def machine_translate(video, request=_request):
-    """Translate `video`'s English subtitles to Arabic with Google Translate and
-    save them as its Arabic file, marked as a machine translation so SubDL's
-    human one replaces it later. Returns the file's path, or None when the video
-    has no English ASS track. Raises SubsError when Google can't be reached."""
+def machine_translate(video, request=_request, gemini_key="", title="", status=lambda text: None):
+    """Translate `video`'s English subtitles to Arabic and save them as its
+    Arabic file, marked as a machine translation so SubDL's human one replaces
+    it later: Gemini with a key (falling back to Google Translate if Gemini
+    fails), else Google Translate. Returns (path, "gemini" | "google"), or None
+    when the video has no English ASS track. Raises SubsError when neither works."""
     source = english_ass(video)
     if not source:
         return None
-    out = translate_ass(source, lambda lines: google_translate(lines, request))
+    out, engine = None, "google"
+    if gemini_key:
+        status("Translating the English subtitles to Arabic (Gemini)...")
+        try:
+            out = translate_ass(source, lambda lines: gemini_translate(gemini_key, lines, title, request))
+            engine = "gemini"
+        except SubsError as e:
+            status(f"Gemini: {e}. Google Translate instead.")
+    if out is None:
+        status("Translating the English subtitles to Arabic (Google Translate)...")
+        out = translate_ass(source, lambda lines: google_translate(lines, request))
     if not out:
         return None
-    out = re.sub(r"^\[Script Info\][^\n]*\n", lambda m: m.group(0) + MACHINE_NOTE + "\n", out,
+    note = MACHINE_MARK + ("Gemini" if engine == "gemini" else "Google Translate") + \
+        "): replaced when SubDL has a human one."
+    out = re.sub(r"^\[Script Info\][^\n]*\n", lambda m: m.group(0) + note + "\n", out,
                  count=1, flags=re.MULTILINE)
-    if MACHINE_NOTE not in out:
-        out = f"[Script Info]\n{MACHINE_NOTE}\n\n" + out
+    if note not in out:
+        out = f"[Script Info]\n{note}\n\n" + out
     path = sidecar(video, ".ass")
     _write(path, fix_direction(out))
-    return path
+    return path, engine
 
 
 def _retire_machine(video):

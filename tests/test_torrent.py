@@ -656,14 +656,65 @@ class SubtitleCheckTests(Tmp):
         with self.assertRaises(subs.SubsError):
             subs.google_translate(["a", "b"], lambda *a, **k: b'["only one"]')
 
+    def test_gemini_translates_the_episode_and_moves_on_when_busy(self):
+        calls = []
+
+        def answer(lines):
+            text = json.dumps([f"ع {line}" for line in lines], ensure_ascii=False)
+            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
+
+        def request(url, data=None, headers=None, timeout=None):
+            calls.append(url.split("/models/")[1].split(":")[0])
+            self.assertEqual("k", headers["x-goog-api-key"])
+            body = json.loads(data.decode("utf-8"))
+            self.assertIn("Show II", body["contents"][0]["parts"][0]["text"])       # the title as context
+            if len(calls) == 1:
+                raise subs.SubsError("HTTP 503")                                    # overloaded
+            return answer(json.loads(body["contents"][0]["parts"][0]["text"].split("\n", 1)[1]))
+        self.assertEqual(["ع a", "ع b"], subs.gemini_translate("k", ["a", "b"], "Show II", request))
+        self.assertEqual(list(subs.GEMINI_MODELS[:2]), calls)
+        # Every model out of quota: a clear error (machine_translate then uses Google).
+        with self.assertRaises(subs.SubsError) as e:
+            subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 429")))
+        self.assertIn("free daily limit", str(e.exception))
+        with self.assertRaises(subs.SubsError):                                     # a line went missing
+            subs.gemini_translate("k", ["a", "b"], "", lambda *a, **k: answer(["a"]))
+        with self.assertRaises(subs.SubsError):                                     # a refused key: no retry
+            subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 400")))
+
+    def test_machine_translate_marks_the_engine_and_falls_back_to_google(self):
+        make_mkv(self.video)
+
+        def request(url, data=None, headers=None, timeout=None):
+            if "generativelanguage" in url:
+                raise subs.SubsError("HTTP 503")
+            import urllib.parse
+            return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
+        path, engine = subs.machine_translate(self.video, request, gemini_key="k")
+        self.assertEqual("google", engine)                                          # Gemini down: Google
+        with open(path, encoding="utf-8-sig") as f:
+            self.assertIn(subs.MACHINE_MARK + "Google Translate)", f.read())
+
+        def gemini(url, data=None, headers=None, timeout=None):
+            lines = json.loads(json.loads(data.decode("utf-8"))["contents"][0]["parts"][0]["text"])
+            text = json.dumps(["أهلا"] * len(lines), ensure_ascii=False)
+            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
+        path, engine = subs.machine_translate(self.video, gemini, gemini_key="k")
+        self.assertEqual("gemini", engine)
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+        self.assertIn(subs.MACHINE_MARK + "Gemini)", text)
+        self.assertIn(subs.RLE + "أهلا" + subs.PDF, text)
+        self.assertTrue(subs.is_machine(path))
+
     def test_machine_translation_is_marked_and_a_human_one_replaces_it(self):
         make_mkv(self.video)
 
         def request(url, data=None, headers=None):
             import urllib.parse
             return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
-        path = subs.machine_translate(self.video, request)
-        self.assertEqual(subs.sidecar(self.video, ".ass"), path)
+        path, engine = subs.machine_translate(self.video, request)
+        self.assertEqual((subs.sidecar(self.video, ".ass"), "google"), (path, engine))
         with open(path, encoding="utf-8-sig") as f:
             text = f.read()
         self.assertIn(subs.MACHINE_NOTE, text)
