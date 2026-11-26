@@ -533,11 +533,19 @@ def gemini_translate(key, lines, title="", request=_request, models=GEMINI_MODEL
 
 def is_machine(path):
     """Is this Arabic file one of the app's machine translations?"""
+    return machine_engine(path) is not None
+
+
+def machine_engine(path):
+    """"gemini" / "google" for the app's machine translations, else None."""
     try:
         with open(path, "rb") as f:
-            return MACHINE_MARK.encode("utf-8") in f.read(4096)
+            head = f.read(4096).decode("utf-8", "ignore")
     except OSError:
-        return False
+        return None
+    if MACHINE_MARK not in head:
+        return None
+    return "gemini" if MACHINE_MARK + "Gemini" in head else "google"
 
 
 def english_ass(video):
@@ -550,12 +558,14 @@ def english_ass(video):
     return track_to_ass(track, extract_track(video, track["number"])) if track else None
 
 
-def machine_translate(video, request=_request, gemini_key="", title="", status=lambda text: None):
+def machine_translate(video, request=_request, gemini_key="", title="", status=lambda text: None,
+                      allow_google=True):
     """Translate `video`'s English subtitles to Arabic and save them as its
     Arabic file, marked as a machine translation so SubDL's human one replaces
     it later: Gemini with a key (falling back to Google Translate if Gemini
-    fails), else Google Translate. Returns (path, "gemini" | "google"), or None
-    when the video has no English ASS track. Raises SubsError when neither works."""
+    fails, unless `allow_google` is off), else Google Translate. Returns (path,
+    "gemini" | "google"), or None when the video has no English ASS track.
+    Raises SubsError when nothing allowed works."""
     source = english_ass(video)
     if not source:
         return None
@@ -566,6 +576,8 @@ def machine_translate(video, request=_request, gemini_key="", title="", status=l
             out = translate_ass(source, lambda lines: gemini_translate(gemini_key, lines, title, request))
             engine = "gemini"
         except SubsError as e:
+            if not allow_google:
+                raise
             status(f"Gemini: {e}. Google Translate instead.")
     if out is None:
         status("Translating the English subtitles to Arabic (Google Translate)...")
@@ -755,16 +767,19 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     "google" (machine translation, when SubDL has none yet), or None.
 
     An episode that already has a machine translation keeps it when SubDL still
-    has nothing: it isn't translated again (the Library button re-checks)."""
+    has nothing -- except a Google Translate one, which Gemini (with a key)
+    translates again; if Gemini fails then, the Google one stays."""
     tracks = subtitle_tracks(video)
     if any(is_arabic(t) for t in tracks):
         return "track"
     existing = existing_sidecar(video)
-    if existing and not is_machine(existing):      # a machine translation: SubDL may beat it
+    engine = machine_engine(existing) if existing else None
+    if existing and not engine:                     # a machine translation: SubDL may beat it
         fix_sidecar(video)
         return "file"
-    if existing:
-        machine = False                             # translated before: only SubDL can improve it
+    upgrade = engine == "google" and bool(gemini_key)
+    if engine and not upgrade:
+        machine = False                             # Gemini's already, or no key: only SubDL improves it
     english = english_ass(video) if tracks else None
     reference = starts(english) if english else []
     if subdl_key:
@@ -806,9 +821,9 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     if machine and english:
         try:
             made = machine_translate(video, request, gemini_key, title=names[0] if names else "",
-                                     status=status)
+                                     status=status, allow_google=not upgrade)
         except SubsError as e:
-            status(f"Translation: {e}")
+            status(f"{'Gemini' if upgrade else 'Translation'}: {e}")
             return None
         if made:
             return made[1]
@@ -830,12 +845,14 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
                 gemini_key="", done=lambda ep, got: None):
     """The Library's "Find Arabic subtitles": SubDL for each {ep: path} in
     `videos` (episodes needs_arabic() picked), else a machine translation for
-    an episode that has none yet. Returns {"added": [eps from SubDL],
-    "machine": [eps translated], "missing": [eps], "error": SubDL's error or
-    None}. After a SubDL error SubDL isn't asked again in this run -- a refused
-    key or SubDL being down fails every episode the same way -- and the rest
-    are machine-translated."""
-    out = {"added": [], "machine": [], "missing": [], "error": None}
+    an episode that has none yet, or only Google Translate's (Gemini redoes it).
+    Returns {"added": [eps from SubDL], "machine": [eps translated now],
+    "kept": {ep: "gemini" | "google"} (an earlier machine translation stays),
+    "missing": [eps with no Arabic at all], "error": SubDL's error or None,
+    "translate_error": why a translation failed, or None}. After a SubDL
+    error SubDL isn't asked again in this run -- a refused key or SubDL being
+    down fails every episode the same way -- and the rest are translated."""
+    out = {"added": [], "machine": [], "kept": {}, "missing": [], "error": None, "translate_error": None}
     key = subdl_key
     for ep, path in sorted(videos.items()):
         errors = []
@@ -843,6 +860,8 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
         def note(text):
             if text.startswith("SubDL:"):
                 errors.append(text.split(":", 1)[1].strip())
+            elif text.startswith(("Gemini:", "Translation:")) and "instead" not in text:
+                out["translate_error"] = text
             status(f"Ep {ep}: {text}")
         got = ensure_arabic(path, names, season, ep, key, "", request=request, status=note,
                             gemini_key=gemini_key)
@@ -851,7 +870,11 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
         elif got:
             out["added"].append(ep)
         else:
-            out["missing"].append(ep)
+            engine = machine_engine(existing_sidecar(path) or "")
+            if engine:
+                out["kept"][ep] = engine
+            else:
+                out["missing"].append(ep)
         if errors and out["error"] is None:
             out["error"], key = errors[-1], ""
         done(ep, got)

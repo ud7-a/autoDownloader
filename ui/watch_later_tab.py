@@ -247,26 +247,38 @@ def describe_subtitle_check(results):
 
     def eps(label, found):
         return f"{label + ' ' if label else ''}Ep {compact_episode_spec(sorted(found))}"
+    def kept(engine):
+        return "; ".join(eps(lbl, [e for e, en in r.get("kept", {}).items() if en == engine])
+                         for lbl, r in results if engine in r.get("kept", {}).values())
     added = "; ".join(eps(lbl, r["added"]) for lbl, r in results if r["added"])
     machine = "; ".join(eps(lbl, r.get("machine", [])) for lbl, r in results if r.get("machine"))
+    kept_gemini, kept_google = kept("gemini"), kept("google")
     missing = "; ".join(eps(lbl, r["missing"]) for lbl, r in results if r["missing"])
     error = next((r["error"] for _l, r in results if r["error"]), None)
+    why = next((r.get("translate_error") for _l, r in results if r.get("translate_error")), None)
     lines = []
     if added:
         lines.append(f"From SubDL: {added}.")
     if machine:
-        lines.append(f"Machine-translated (SubDL has none yet): {machine}.")
+        lines.append(f"Machine-translated now (SubDL has none yet): {machine}.")
+    if kept_gemini:
+        lines.append(f"{kept_gemini} keeps its Gemini translation; SubDL has no human one yet.")
+    if kept_google:
+        lines.append(f"{kept_google} keeps its Google Translate version"
+                     + (f" -- Gemini couldn't redo it ({why.split(':', 1)[1].strip()}); try again later."
+                        if why else "; add a Gemini key in Settings for a better one."))
     if missing:
-        lines.append(f"Still machine-translated or without Arabic: {missing}; SubDL has nothing yet, "
-                     "check again in a day or so.")
+        lines.append(f"No Arabic for {missing}" + (f" ({why.split(':', 1)[1].strip()})." if why else
+                                                  ": it has no English subtitles to translate."))
     if error:
         hint = (" Check the SubDL key in Settings." if error.startswith(("HTTP 401", "HTTP 403"))
                 else " Try again later.")
         return "warning", "SubDL couldn't be checked", f"SubDL: {error}.{hint} " + " ".join(lines)
     if added or machine:
         return "success", "Arabic subtitles added", " ".join(lines) + " They play in mpv.net from now on."
-    return ("info", "Not on SubDL yet",
-            f"No human Arabic subtitle for {missing} yet. New episodes usually get one within a day or two.")
+    if missing or (kept_google and why):
+        return "warning", "Some episodes still lack good Arabic", " ".join(lines)
+    return "info", "No human subtitles on SubDL yet", " ".join(lines)
 
 
 def subtitle_step(text):
@@ -392,8 +404,8 @@ class SubsCheckThread(QThread):
                 r = arabic_subs.check_subdl(videos, names, season, key, status=self.progress.emit,
                                             gemini_key=self.gemini_key, done=finished_one)
             except Exception as e:                       # a broken file must not kill the thread
-                r = {"added": [], "machine": [], "missing": sorted(videos),
-                     "error": str(e) or type(e).__name__}
+                r = {"added": [], "machine": [], "kept": {}, "missing": sorted(videos), "error": None,
+                     "translate_error": f"Error: {str(e) or type(e).__name__}"}
             results.append((label, r))
             if r["error"]:
                 key = ""                                 # SubDL refused or down: the rest translated

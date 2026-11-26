@@ -644,7 +644,8 @@ class SubtitleCheckTests(Tmp):
         videos = {8: "a", 9: "b", 10: "c"}
         found = {"a": "subdl", "b": "gemini", "c": None}
         with mock.patch.object(subs, "ensure_arabic", side_effect=lambda p, *a, **k: found[p]):
-            self.assertEqual({"added": [8], "machine": [9], "missing": [10], "error": None},
+            self.assertEqual({"added": [8], "machine": [9], "kept": {}, "missing": [10], "error": None,
+                              "translate_error": None},
                              subs.check_subdl(videos, ["Show"], 2, "k", gemini_key="g"))
         keys = []
 
@@ -654,7 +655,8 @@ class SubtitleCheckTests(Tmp):
                 status("SubDL: HTTP 403")
             return "google"
         with mock.patch.object(subs, "ensure_arabic", side_effect=refused):
-            self.assertEqual({"added": [], "machine": [8, 9, 10], "missing": [], "error": "HTTP 403"},
+            self.assertEqual({"added": [], "machine": [8, 9, 10], "kept": {}, "missing": [], "error": "HTTP 403",
+                              "translate_error": None},
                              subs.check_subdl(videos, ["Show"], 2, "bad"))
         self.assertEqual(["bad", "", ""], keys)                      # SubDL asked once, not per episode
 
@@ -691,6 +693,35 @@ class SubtitleCheckTests(Tmp):
                                              gemini_key="g"))
         self.assertFalse(any("generativelanguage" in c for c in calls))   # not translated twice
         self.assertTrue(subs.is_machine(subs.existing_sidecar(self.video)))
+
+    def test_a_google_translation_is_redone_by_gemini(self):
+        """Hyouken II Ep 8 (2026-11-26): translated by Google while Gemini was busy.
+        The Library button then said "no human Arabic subtitle" and left it --
+        with a Gemini key it is translated again; if Gemini fails, Google's stays."""
+        import urllib.parse
+        make_mkv(self.video)
+
+        def google(url, data=None, **k):
+            return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
+        path, engine = subs.machine_translate(self.video, google)               # no key: Google
+        self.assertEqual(("google", "google"), (engine, subs.machine_engine(path)))
+
+        def busy(url, data=None, **k):
+            if url.startswith(subs.SUBDL_URL):
+                return b'{"subtitles": []}'
+            raise subs.SubsError("HTTP 503")
+        r = subs.check_subdl({10: self.video}, ["Show"], 1, "k", request=busy, gemini_key="g")
+        self.assertEqual(({10: "google"}, []), (r["kept"], r["missing"]))      # Google's stays, not redone by Google
+        self.assertIn("HTTP 503", r["translate_error"])
+        self.assertEqual("google", subs.machine_engine(path))
+
+        def gemini_ok(url, data=None, **k):
+            return b'{"subtitles": []}' if url.startswith(subs.SUBDL_URL) else gemini_reply(data)
+        r = subs.check_subdl({10: self.video}, ["Show"], 1, "k", request=gemini_ok, gemini_key="g")
+        self.assertEqual(([10], {}), (r["machine"], r["kept"]))
+        self.assertEqual("gemini", subs.machine_engine(path))
+        r = subs.check_subdl({10: self.video}, ["Show"], 1, "k", request=gemini_ok, gemini_key="g")
+        self.assertEqual(({10: "gemini"}, []), (r["kept"], r["machine"]))        # Gemini's: not redone
 
     def test_gemini_translates_the_episode_and_moves_on_when_busy(self):
         calls = []
@@ -829,10 +860,17 @@ class SubtitleCheckTests(Tmp):
             [("", {"added": [8], "machine": [9], "missing": [10], "error": None})])
         self.assertEqual("success", kind)
         self.assertIn("From SubDL: Ep 8.", body)
-        self.assertIn("Machine-translated (SubDL has none yet): Ep 9.", body)
-        self.assertIn("Ep 10; SubDL has nothing yet", body)
-        kind, _t, body = wlt.describe_subtitle_check([("", {"added": [], "missing": [9], "error": None})])
-        self.assertEqual("info", kind)
+        self.assertIn("Machine-translated now (SubDL has none yet): Ep 9.", body)
+        self.assertIn("No Arabic for Ep 10: it has no English subtitles", body)
+        # The screenshot case: an earlier machine translation kept, said so plainly.
+        kind, title, body = wlt.describe_subtitle_check(
+            [("", {"added": [], "machine": [], "kept": {8: "gemini"}, "missing": [], "error": None})])
+        self.assertEqual(("info", "Ep 8 keeps its Gemini translation; SubDL has no human one yet."), (kind, body))
+        kind, title, body = wlt.describe_subtitle_check(
+            [("", {"added": [], "machine": [], "kept": {8: "google"}, "missing": [], "error": None,
+                   "translate_error": "Gemini: HTTP 503: it is busy or too slow, try again later"})])
+        self.assertEqual("warning", kind)
+        self.assertIn("Ep 8 keeps its Google Translate version -- Gemini couldn't redo it (HTTP 503", body)
         kind, _t, body = wlt.describe_subtitle_check(
             [("", {"added": [], "machine": [9], "missing": [], "error": "HTTP 403"})])
         self.assertEqual("warning", kind)
