@@ -765,6 +765,34 @@ class SubtitleCheckTests(Tmp):
         self.assertTrue(os.path.exists(os.path.splitext(path)[0] + ".machine.ass"))   # kept, not loaded
         self.assertFalse(subs.needs_arabic(self.video))
 
+    def test_the_progress_popup(self):
+        from PyQt6.QtWidgets import QApplication, QWidget
+        from ui import watch_later_tab as wlt
+        app = QApplication.instance() or QApplication([])
+        self.assertEqual((0.1, False), wlt.subtitle_step("Ep 8: Looking for Arabic subtitles on SubDL..."))
+        self.assertEqual((0.2, True), wlt.subtitle_step("Translating the English subtitles to Arabic (Gemini)..."))
+        self.assertEqual((0.6, False), wlt.subtitle_step("Gemini: HTTP 503. Google Translate instead."))
+        win = QWidget()
+        dlg = wlt.SubsProgressDialog("Show II", 2, win)
+        self.addCleanup(win.deleteLater)
+        dlg.set_status("Ep 8: Looking for Arabic subtitles on SubDL...")
+        self.assertEqual(50, dlg.bar.value())                          # 10% of the first of two
+        self.assertEqual("Ep 8 · Looking for Arabic subtitles on SubDL…", dlg.lbl_status.text())
+        self.assertEqual("Episode 1 of 2", dlg.lbl_count.text())
+        dlg.episode_done(1)
+        dlg.set_status("Ep 9: Translating the English subtitles to Arabic (Gemini)...")
+        self.assertTrue(dlg._timer.isActive())                         # one long request: the bar creeps
+        dlg._creep_start -= 600
+        dlg._tick()
+        self.assertAlmostEqual(950, dlg.bar.value(), delta=1)          # eases to 90% of the episode, no further
+        dlg.set_status("Ep 9: Looking for Arabic subtitles on SubDL...")   # never moves backwards
+        self.assertAlmostEqual(950, dlg.bar.value(), delta=1)
+        dlg.finish("Arabic subtitles added", "From SubDL: Ep 8.")
+        self.assertEqual((1000, "Done", "2 of 2 episodes checked"),
+                         (dlg.bar.value(), dlg.yesButton.text(), dlg.lbl_count.text()))
+        self.assertFalse(dlg._timer.isActive())
+        app.processEvents()
+
     def test_the_library_jobs_and_the_message(self):
         from ui import watch_later_tab as wlt
         folder = os.path.join(self.tmp, "Show II")

@@ -797,7 +797,7 @@ def needs_arabic(video):
 
 
 def check_subdl(videos, names, season, subdl_key, request=_request, status=lambda text: None,
-                gemini_key=""):
+                gemini_key="", done=lambda ep, got: None):
     """The Library's "Find Arabic subtitles": SubDL for each {ep: path} in
     `videos` (episodes needs_arabic() picked), else a machine translation for
     an episode that has none yet. Returns {"added": [eps from SubDL],
@@ -824,6 +824,7 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
             out["missing"].append(ep)
         if errors and out["error"] is None:
             out["error"], key = errors[-1], ""
+        done(ep, got)
     return out
 
 

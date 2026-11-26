@@ -66,7 +66,9 @@ See [the release guide](docs/RELEASING.md).
   website for want of Arabic; it only takes episodes no torrent has.
 - **Find Arabic subtitles** in the Library (the ⋯ menu, and next to each
   season in Episodes and history): swaps a machine translation for SubDL's
-  human one once SubDL has it, and translates episodes that have nothing.
+  human one once SubDL has it, and translates episodes that have nothing. A
+  window in the middle of the app shows which episode it's on, what it's
+  doing and a progress bar; **Hide** lets it finish in the background.
 - Releases with Crunchyroll's Arabic track (Erai-raws) are picked first. They
   play with official Arabic subtitles: mpv.net now switches to a file's Arabic
   track on its own, even when the release marks English as the default.

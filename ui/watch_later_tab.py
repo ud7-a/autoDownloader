@@ -269,10 +269,110 @@ def describe_subtitle_check(results):
             f"No human Arabic subtitle for {missing} yet. New episodes usually get one within a day or two.")
 
 
+def subtitle_step(text):
+    """(where the current episode is, 0-1; creeps) for a status line from
+    arabic_subs: SubDL is quick, a Gemini translation takes about a minute
+    (one request, so its bar creeps), Google Translate a few seconds."""
+    if "(Gemini)" in text:
+        return 0.2, True
+    if "Google Translate" in text:
+        return 0.6, False
+    if "SubDL" in text:
+        return 0.1, False
+    return None, False
+
+
+class SubsProgressDialog(MessageBoxBase):
+    """The Library's "Find Arabic subtitles", shown in the middle of the window:
+    what is happening to which episode, and a bar across all of them. Hide
+    leaves it running; the result then comes as a notification."""
+    CREEP_SECONDS = 30                # a Gemini request: the bar eases towards 90% over ~1 min
+
+    def __init__(self, title, total, parent=None):
+        super().__init__(parent)
+        self.total, self.complete, self.episodes_done = max(1, total), False, 0
+        self._frac, self._creep_from, self._creep_start = 0.0, None, 0.0
+        heading = SubtitleLabel(f"Arabic subtitles for {title}")
+        heading.setWordWrap(True)
+        self.viewLayout.addWidget(heading)
+        self.lbl_count = BodyLabel("")
+        self.lbl_count.setStyleSheet("color: #b8b8b8; background: transparent;")
+        self.viewLayout.addWidget(self.lbl_count)
+        self.bar = ProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.viewLayout.addSpacing(4)
+        self.viewLayout.addWidget(self.bar)
+        self.lbl_status = BodyLabel("Starting…")
+        self.lbl_status.setWordWrap(True)
+        self.lbl_status.setMinimumHeight(44)
+        self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.viewLayout.addWidget(self.lbl_status)
+        self.widget.setFixedWidth(500)       # the result text wraps instead of widening it
+        self.yesButton.setText("Hide")
+        self.yesButton.setToolTip("Keeps going in the background; you get a notification when it's done.")
+        self.cancelButton.hide()
+        self._timer = QTimer(self)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self._tick)
+        self._update_count()
+
+    def _update_count(self):
+        if self.complete:
+            self.lbl_count.setText(f"{self.total} of {self.total} episodes checked")
+        else:
+            self.lbl_count.setText(f"Episode {min(self.episodes_done + 1, self.total)} of {self.total}")
+
+    def _show_value(self):
+        self.bar.setValue(int(1000 * (self.episodes_done + min(self._frac, 1.0)) / self.total))
+
+    def _tick(self):
+        import math
+        import time
+        if self._creep_from is None:
+            return
+        t = time.monotonic() - self._creep_start
+        self._frac = self._creep_from + (0.9 - self._creep_from) * (1 - math.exp(-t / self.CREEP_SECONDS))
+        self._show_value()
+
+    def set_status(self, text):
+        """A status line from arabic_subs ("Ep 9: Looking for … on SubDL...")."""
+        import time
+        if self.complete:
+            return
+        self.lbl_status.setText(text.replace("...", "…").replace(": ", " · ", 1))
+        frac, creeps = subtitle_step(text)
+        if frac is not None and frac >= self._frac:
+            self._frac = frac
+            self._creep_from, self._creep_start = (frac, time.monotonic()) if creeps else (None, 0.0)
+            if creeps:
+                self._timer.start()
+            else:
+                self._timer.stop()
+        self._show_value()
+
+    def episode_done(self, count):
+        self.episodes_done, self._frac, self._creep_from = count, 0.0, None
+        self._timer.stop()
+        self._update_count()
+        self._show_value()
+
+    def finish(self, title, body):
+        self.complete = True
+        self._timer.stop()
+        self.episodes_done, self._frac = self.total, 0.0
+        self.bar.setValue(1000)
+        self._update_count()
+        self.lbl_status.setText(f"{title}. {body}")
+        self.yesButton.setText("Done")
+        self.yesButton.setToolTip("")
+
+
 class SubsCheckThread(QThread):
     """Looks SubDL up for episodes without Arabic subtitles, off the GUI thread."""
     progress = pyqtSignal(str)
-    done = pyqtSignal(object)         # [(label, {"added", "missing", "error"})]
+    advanced = pyqtSignal(int)        # episodes finished so far
+    done = pyqtSignal(object)         # [(label, {"added", "machine", "missing", "error"})]
 
     def __init__(self, jobs, key, gemini_key=""):
         super().__init__()
@@ -282,10 +382,15 @@ class SubsCheckThread(QThread):
         from utils import arabic_subs
         results = []
         key = self.key
+        count = [0]
+
+        def finished_one(_ep, _got):
+            count[0] += 1
+            self.advanced.emit(count[0])
         for label, names, season, videos in self.jobs:
             try:
                 r = arabic_subs.check_subdl(videos, names, season, key, status=self.progress.emit,
-                                            gemini_key=self.gemini_key)
+                                            gemini_key=self.gemini_key, done=finished_one)
             except Exception as e:                       # a broken file must not kill the thread
                 r = {"added": [], "machine": [], "missing": sorted(videos),
                      "error": str(e) or type(e).__name__}
@@ -1472,23 +1577,29 @@ class WatchLaterWidget(QWidget):
                             position=InfoBarPosition.TOP, duration=4000, parent=self.window())
             return
         count = sum(len(v) for _l, _n, _s, v in jobs)
-        where = "SubDL, else a machine translation" if key else "no SubDL key: machine translation"
-        bar = InfoBar.info("Finding Arabic subtitles", f"{entry.get('title', 'Anime')}: {count} episode(s) "
-                           f"without human Arabic subtitles ({where})…",
-                           position=InfoBarPosition.TOP, duration=-1, parent=self.window())
+        dlg = SubsProgressDialog(entry.get("title", "this anime"), count, self.window())
+        dlg.set_status("Looking on SubDL first, then translating the English subtitles..." if key else
+                       "No SubDL key: translating the English subtitles...")
+        hidden = []
+        dlg.accepted.connect(lambda: hidden.append(not dlg.complete))
         th = SubsCheckThread(jobs, key, gemini_key)
+        th.progress.connect(dlg.set_status)
+        th.advanced.connect(dlg.episode_done)
 
         def finished(results):
-            try:
-                bar.close()
-            except RuntimeError:
-                pass
             kind, title, body = describe_subtitle_check(results)
-            getattr(InfoBar, kind)(title, body, position=InfoBarPosition.TOP,
-                                   duration=8000, parent=self.window())
+            if hidden and hidden[0]:                # hidden while running: a notification instead
+                getattr(InfoBar, kind)(title, body, position=InfoBarPosition.TOP,
+                                       duration=8000, parent=self.window())
+                dlg.deleteLater()
+            else:
+                dlg.finish(title, body)
+                dlg.accepted.connect(dlg.deleteLater)
+            self.refresh()
         th.done.connect(finished)
         self._subs_thread = th
         th.start()
+        dlg.show()
 
     def fetch_posters(self):
         """Look up posters for entries without one, in the background. An entry
