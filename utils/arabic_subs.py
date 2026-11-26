@@ -719,9 +719,13 @@ def subdl_names(names):
 
 
 def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group="",
-                  request=_request, status=lambda text: None):
+                  request=_request, status=lambda text: None, gemini_key="", machine=True):
     """Make sure `video` plays with Arabic subtitles. Returns where they come
-    from: "track", "file" (already beside it), "subdl", "deepl", or None."""
+    from: "track", "file" (already beside it), "subdl", "deepl", "gemini" or
+    "google" (machine translation, when SubDL has none yet), or None.
+
+    An episode that already has a machine translation keeps it when SubDL still
+    has nothing: it isn't translated again (the Library button re-checks)."""
     tracks = subtitle_tracks(video)
     if any(is_arabic(t) for t in tracks):
         return "track"
@@ -729,6 +733,8 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     if existing and not is_machine(existing):      # a machine translation: SubDL may beat it
         fix_sidecar(video)
         return "file"
+    if existing:
+        machine = False                             # translated before: only SubDL can improve it
     english = english_ass(video) if tracks else None
     reference = starts(english) if english else []
     if subdl_key:
@@ -767,6 +773,15 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
         if out:
             _write(sidecar(video, ".ass"), fix_direction(out))
             return "deepl"
+    if machine and english:
+        try:
+            made = machine_translate(video, request, gemini_key, title=names[0] if names else "",
+                                     status=status)
+        except SubsError as e:
+            status(f"Translation: {e}")
+            return None
+        if made:
+            return made[1]
     return None
 
 
@@ -781,12 +796,17 @@ def needs_arabic(video):
     return bool(tracks) and not any(is_arabic(t) for t in tracks)
 
 
-def check_subdl(videos, names, season, subdl_key, request=_request, status=lambda text: None):
+def check_subdl(videos, names, season, subdl_key, request=_request, status=lambda text: None,
+                gemini_key=""):
     """The Library's "Find Arabic subtitles": SubDL for each {ep: path} in
-    `videos` (episodes needs_arabic() picked). Returns {"added": [eps],
-    "missing": [eps], "error": SubDL's error or None}. An error stops the run:
-    a refused key or SubDL being down would fail every episode the same way."""
-    out = {"added": [], "missing": [], "error": None}
+    `videos` (episodes needs_arabic() picked), else a machine translation for
+    an episode that has none yet. Returns {"added": [eps from SubDL],
+    "machine": [eps translated], "missing": [eps], "error": SubDL's error or
+    None}. After a SubDL error SubDL isn't asked again in this run -- a refused
+    key or SubDL being down fails every episode the same way -- and the rest
+    are machine-translated."""
+    out = {"added": [], "machine": [], "missing": [], "error": None}
+    key = subdl_key
     for ep, path in sorted(videos.items()):
         errors = []
 
@@ -794,15 +814,16 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
             if text.startswith("SubDL:"):
                 errors.append(text.split(":", 1)[1].strip())
             status(f"Ep {ep}: {text}")
-        got = ensure_arabic(path, names, season, ep, subdl_key, "", request=request, status=note)
-        if got:
+        got = ensure_arabic(path, names, season, ep, key, "", request=request, status=note,
+                            gemini_key=gemini_key)
+        if got in ("gemini", "google"):
+            out["machine"].append(ep)
+        elif got:
             out["added"].append(ep)
         else:
             out["missing"].append(ep)
-        if errors:
-            out["error"] = errors[-1]
-            out["missing"].extend(e for e in sorted(videos) if e > ep)
-            break
+        if errors and out["error"] is None:
+            out["error"], key = errors[-1], ""
     return out
 
 

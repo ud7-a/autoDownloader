@@ -601,7 +601,9 @@ class EnsureArabicTests(Tmp):
 
     def test_no_keys_or_services_down_leave_it_alone(self):
         make_mkv(self.video)
-        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10))
+        offline = mock.Mock(side_effect=subs.SubsError("URLError"))
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, request=offline))
+        self.assertIsNone(subs.existing_sidecar(self.video))
         down = mock.Mock(side_effect=subs.SubsError("HTTP 403"))
         notes = []
         self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "DL", request=down,
@@ -628,19 +630,23 @@ class SubtitleCheckTests(Tmp):
             f.write(b"\0" * 100)
         self.assertFalse(subs.needs_arabic(site))
 
-    def test_check_subdl_adds_what_it_finds_and_stops_on_an_error(self):
+    def test_check_subdl_adds_what_it_finds_and_stops_asking_after_an_error(self):
         videos = {8: "a", 9: "b", 10: "c"}
-        with mock.patch.object(subs, "ensure_arabic", side_effect=lambda p, *a, **k: "subdl" if p == "a" else None):
-            self.assertEqual({"added": [8], "missing": [9, 10], "error": None},
-                             subs.check_subdl(videos, ["Show"], 2, "k"))
+        found = {"a": "subdl", "b": "gemini", "c": None}
+        with mock.patch.object(subs, "ensure_arabic", side_effect=lambda p, *a, **k: found[p]):
+            self.assertEqual({"added": [8], "machine": [9], "missing": [10], "error": None},
+                             subs.check_subdl(videos, ["Show"], 2, "k", gemini_key="g"))
+        keys = []
 
-        def refused(p, *a, status=None, **k):
-            status("SubDL: HTTP 403")
-            return None
-        with mock.patch.object(subs, "ensure_arabic", side_effect=refused) as ens:
-            self.assertEqual({"added": [], "missing": [8, 9, 10], "error": "HTTP 403"},
+        def refused(p, names, season, ep, key, *a, status=None, **k):
+            keys.append(key)
+            if key:
+                status("SubDL: HTTP 403")
+            return "google"
+        with mock.patch.object(subs, "ensure_arabic", side_effect=refused):
+            self.assertEqual({"added": [], "machine": [8, 9, 10], "missing": [], "error": "HTTP 403"},
                              subs.check_subdl(videos, ["Show"], 2, "bad"))
-        self.assertEqual(1, ens.call_count)                          # not once per episode
+        self.assertEqual(["bad", "", ""], keys)                      # SubDL asked once, not per episode
 
     def test_google_translate_batches_and_checks_the_count(self):
         sent = []
@@ -655,6 +661,28 @@ class SubtitleCheckTests(Tmp):
         self.assertEqual(2, len(sent))                               # 4000+ chars: two requests
         with self.assertRaises(subs.SubsError):
             subs.google_translate(["a", "b"], lambda *a, **k: b'["only one"]')
+
+    def test_no_subdl_subtitle_means_a_machine_translation_once(self):
+        """SubDL has nothing for the episode: its English subtitles are translated
+        (Gemini with a key); a later check keeps that file instead of translating again."""
+        make_mkv(self.video)
+        calls = []
+
+        def request(url, data=None, headers=None, timeout=None):
+            calls.append(url)
+            if url.startswith(subs.SUBDL_URL):
+                return b'{"subtitles": []}'                                # nothing on SubDL yet
+            lines = json.loads(json.loads(data.decode("utf-8"))["contents"][0]["parts"][0]["text"].split("\n", 1)[1])
+            text = json.dumps(["أهلا"] * len(lines), ensure_ascii=False)
+            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
+        self.assertEqual("gemini", subs.ensure_arabic(self.video, ["Show II"], 2, 10, "k", request=request,
+                                                      gemini_key="g"))
+        self.assertTrue(subs.is_machine(subs.existing_sidecar(self.video)))
+        calls.clear()
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show II"], 2, 10, "k", request=request,
+                                             gemini_key="g"))
+        self.assertFalse(any("generativelanguage" in c for c in calls))   # not translated twice
+        self.assertTrue(subs.is_machine(subs.existing_sidecar(self.video)))
 
     def test_gemini_translates_the_episode_and_moves_on_when_busy(self):
         calls = []
@@ -751,15 +779,19 @@ class SubtitleCheckTests(Tmp):
         self.assertEqual(1, len(jobs))
         label, names, season, videos = jobs[0]
         self.assertEqual(("", ["Show II", "Show"], 2, [8, 9]), (label, names, season, sorted(videos)))
-        kind, title, body = wlt.describe_subtitle_check([("", {"added": [8], "missing": [9], "error": None})])
+        kind, title, body = wlt.describe_subtitle_check(
+            [("", {"added": [8], "machine": [9], "missing": [10], "error": None})])
         self.assertEqual("success", kind)
-        self.assertIn("Ep 8", body)
-        self.assertIn("Not on SubDL yet: Ep 9", body)
+        self.assertIn("From SubDL: Ep 8.", body)
+        self.assertIn("Machine-translated (SubDL has none yet): Ep 9.", body)
+        self.assertIn("Ep 10; SubDL has nothing yet", body)
         kind, _t, body = wlt.describe_subtitle_check([("", {"added": [], "missing": [9], "error": None})])
         self.assertEqual("info", kind)
-        kind, _t, body = wlt.describe_subtitle_check([("", {"added": [], "missing": [9], "error": "HTTP 403"})])
-        self.assertEqual("error", kind)
+        kind, _t, body = wlt.describe_subtitle_check(
+            [("", {"added": [], "machine": [9], "missing": [], "error": "HTTP 403"})])
+        self.assertEqual("warning", kind)
         self.assertIn("SubDL key in Settings", body)
+        self.assertIn("Machine-translated", body)
 
 
 class EngineTests(unittest.TestCase):
@@ -852,83 +884,43 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(sources[0].startswith("magnet:"))
         self.assertEqual(["Show Ep1.mkv"], os.listdir(os.path.join(self.tmp, "Show")))
 
-    def test_no_arabic_for_the_torrent_means_the_website(self):
+    def test_no_arabic_anywhere_still_takes_the_torrent_and_translates(self):
+        """No Arabic track and nothing on SubDL (Hyouken II Ep 7, 2026-11-19): the
+        torrent is downloaded anyway -- ensure_arabic machine-translates it -- and
+        the website only gets episodes with no torrent at all."""
         from core import torrent_engine as te
         release = {"title": "[SubsPlease] Show S2 - 07 (1080p)", "torrent": "t", "hash": "ee" * 20,
                    "group": "SubsPlease", "arabic": False}
-        downloads, history = [], []
+        downloads, keys = [], []
 
         def fake_download(ep, source, temp_dir, task_id, file_index=None):
             downloads.append(ep)
             with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
                 f.write(b"\0")
             return True
-        fallback = {"headless": True, "concurrency": 2, "step_paths_override": None, "ask_hd": False}
-        # SubDL has Ep 6 but not Ep 7 (as with Hyouken II on 2026-11-19).
-        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
-                mock.patch.object(te.torrent, "find_release", side_effect=lambda *a, **k: release), \
-                mock.patch("utils.arabic_subs.subdl_has", side_effect=lambda k, n, s, ep: ep == 6) as asked, \
-                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
-                mock.patch("utils.arabic_subs.ensure_arabic", return_value="subdl"), \
-                mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
-                mock.patch("utils.watch_later.note_downloaded"), \
-                mock.patch("utils.skip_times.queue_folder"), \
-                mock.patch.object(te.se, "run_selenium_task") as site, \
-                mock.patch.object(te, "ARIA2C_PATH", __file__), \
-                mock.patch.object(te.time, "sleep"):
-            te.run_torrent_task("Show", [6, 7], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e",
-                                site_fallback=fallback)
-        self.assertEqual([6], downloads)                               # Ep 7 never downloaded as torrent
-        self.assertEqual([6, 7], [c.args[3] for c in asked.call_args_list])
-        self.assertEqual([7], site.call_args.args[1])                  # the website takes Ep 7
-        # Without a website to fall back on (a Downloader run), the torrent is taken.
-        downloads.clear()
-        with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
-                mock.patch.object(te.torrent, "find_release", side_effect=lambda *a, **k: release), \
-                mock.patch("utils.arabic_subs.subdl_has", return_value=False), \
-                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
-                mock.patch("utils.arabic_subs.ensure_arabic", return_value=None), \
-                mock.patch("utils.database.log_history"), \
-                mock.patch("utils.watch_later.note_downloaded"), \
-                mock.patch("utils.skip_times.queue_folder"), \
-                mock.patch.object(te, "ARIA2C_PATH", __file__), \
-                mock.patch.object(te.time, "sleep"):
-            te.run_torrent_task("Show", [7], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
-        self.assertEqual([7], downloads)
 
-    def test_an_episode_the_website_lacks_keeps_the_torrent(self):
-        """Black Clover S2 Ep 9 (2026-11-22): on Nyaa and Torrentio, the website
-        still ending at Ep 8. No Arabic yet must not send it to the website."""
-        from core import torrent_engine as te
-        release = {"title": "Black Clover S02E09 1080p CR WEB-DL AAC2.0 H.264-OhNo", "torrent": "t",
-                   "hash": "cc" * 20, "group": "OhNo", "arabic": False}
-        downloads = []
-
-        def fake_download(ep, source, temp_dir, task_id, file_index=None):
-            downloads.append(ep)
-            with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
-                f.write(b"\0")
-            return True
+        def ensure(*a, gemini_key="", **k):
+            keys.append(gemini_key)
+            return "gemini"
         fallback = {"headless": True, "concurrency": 2, "step_paths_override": None, "ask_hd": False}
-        with mock.patch.dict("utils.config.sites_data", {"Show": {"episode_bounds": [1, 8]}}), \
+        with mock.patch.dict("utils.config.app_settings", {"gemini_api_key": "g"}), \
                 mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
-                mock.patch.object(te.torrent, "find_release", side_effect=lambda *a, **k: release), \
-                mock.patch("utils.arabic_subs.subdl_has", return_value=False), \
+                mock.patch.object(te.torrent, "find_release",
+                                  side_effect=lambda n, s, ep, *a, **k: release if ep != 8 else None), \
                 mock.patch.object(te, "download_torrent", side_effect=fake_download), \
-                mock.patch("utils.arabic_subs.ensure_arabic", return_value=None), \
+                mock.patch("utils.arabic_subs.ensure_arabic", side_effect=ensure), \
                 mock.patch("utils.database.log_history"), \
                 mock.patch("utils.watch_later.note_downloaded"), \
                 mock.patch("utils.skip_times.queue_folder"), \
                 mock.patch.object(te.se, "run_selenium_task") as site, \
                 mock.patch.object(te, "ARIA2C_PATH", __file__), \
                 mock.patch.object(te.time, "sleep"):
-            self.assertTrue(te.site_lists("Show", 8))
-            self.assertFalse(te.site_lists("Show", 9))
-            self.assertTrue(te.site_lists("Unknown", 9))                 # no bounds: assume it has it
-            te.run_torrent_task("Show", [8, 9], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e",
+            te.run_torrent_task("Show", [7, 8], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e",
                                 site_fallback=fallback)
-        self.assertEqual([9], downloads)                               # Ep 9: the torrent
-        self.assertEqual([8], site.call_args.args[1])                  # Ep 8: the website has it
+        self.assertEqual([7], downloads)                               # Ep 7: the torrent, no detour
+        self.assertEqual(["g"], keys)                                  # translated with the Gemini key
+        self.assertEqual([8], site.call_args.args[1])                  # Ep 8 has no torrent: the website
+        self.assertIn("machine-translated by Gemini", te.subtitle_summary({7: "gemini"}))
 
     def test_torrent_source_lifts_the_websites_episode_limit(self):
         from types import SimpleNamespace

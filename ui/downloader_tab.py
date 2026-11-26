@@ -1636,10 +1636,20 @@ class DownloaderWidget(QWidget):
         self.txt_subdl_key.setText(subdl)
         self.txt_subdl_key.editingFinished.connect(self._save_torrent_settings)
         box.addWidget(self.txt_subdl_key)
+        self.txt_gemini_key = SecretLineEdit()
+        self.txt_gemini_key.setPlaceholderText("Gemini API key (free, aistudio.google.com): "
+                                               "natural machine translation")
+        with config_lock:
+            self.txt_gemini_key.setText(app_settings.get("gemini_api_key", ""))
+        self.txt_gemini_key.editingFinished.connect(self._save_torrent_settings)
+        box.addWidget(self.txt_gemini_key)
         hint = QLabel("Start shows Nyaa's and Torrentio's releases to choose from; Watchlist "
                       "downloads then look for the release you picked last. Releases with "
                       "Crunchyroll's Arabic track come first. Others get an Arabic subtitle from "
-                      "SubDL, lined up with the release. "
+                      "SubDL, lined up with the release. When SubDL has none yet, the English "
+                      "subtitles are machine-translated (Gemini with its key, Google Translate "
+                      "without), and the Library's \"Find Arabic subtitles\" swaps in SubDL's "
+                      "once it has one. "
                       "Torrents share pieces with other people while they download; sharing stops "
                       "when the episode is complete.")
         hint.setWordWrap(True)
@@ -1672,6 +1682,7 @@ class DownloaderWidget(QWidget):
     def _save_torrent_settings(self, *_args):
         with config_lock:
             app_settings["subdl_api_key"] = self.txt_subdl_key.text().strip()
+            app_settings["gemini_api_key"] = self.txt_gemini_key.text().strip()
         save_config()
 
     def _on_hd_choice_changed(self, index):

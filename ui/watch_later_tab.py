@@ -248,20 +248,25 @@ def describe_subtitle_check(results):
     def eps(label, found):
         return f"{label + ' ' if label else ''}Ep {compact_episode_spec(sorted(found))}"
     added = "; ".join(eps(lbl, r["added"]) for lbl, r in results if r["added"])
+    machine = "; ".join(eps(lbl, r.get("machine", [])) for lbl, r in results if r.get("machine"))
     missing = "; ".join(eps(lbl, r["missing"]) for lbl, r in results if r["missing"])
     error = next((r["error"] for _l, r in results if r["error"]), None)
+    lines = []
+    if added:
+        lines.append(f"From SubDL: {added}.")
+    if machine:
+        lines.append(f"Machine-translated (SubDL has none yet): {machine}.")
+    if missing:
+        lines.append(f"Still machine-translated or without Arabic: {missing}; SubDL has nothing yet, "
+                     "check again in a day or so.")
     if error:
         hint = (" Check the SubDL key in Settings." if error.startswith(("HTTP 401", "HTTP 403"))
                 else " Try again later.")
-        body = f"SubDL: {error}.{hint}" + (f" Added before that: {added}." if added else "")
-        return "error", "Couldn't check SubDL", body
-    if added and missing:
-        return ("success", "Arabic subtitles added",
-                f"{added}. Not on SubDL yet: {missing}; check again in a day or so.")
-    if added:
-        return "success", "Arabic subtitles added", f"{added}. They play in mpv.net from now on."
+        return "warning", "SubDL couldn't be checked", f"SubDL: {error}.{hint} " + " ".join(lines)
+    if added or machine:
+        return "success", "Arabic subtitles added", " ".join(lines) + " They play in mpv.net from now on."
     return ("info", "Not on SubDL yet",
-            f"No Arabic subtitle for {missing} yet. New episodes usually get one within a day or two.")
+            f"No human Arabic subtitle for {missing} yet. New episodes usually get one within a day or two.")
 
 
 class SubsCheckThread(QThread):
@@ -269,21 +274,24 @@ class SubsCheckThread(QThread):
     progress = pyqtSignal(str)
     done = pyqtSignal(object)         # [(label, {"added", "missing", "error"})]
 
-    def __init__(self, jobs, key):
+    def __init__(self, jobs, key, gemini_key=""):
         super().__init__()
-        self.jobs, self.key = jobs, key
+        self.jobs, self.key, self.gemini_key = jobs, key, gemini_key
 
     def run(self):
         from utils import arabic_subs
         results = []
+        key = self.key
         for label, names, season, videos in self.jobs:
             try:
-                r = arabic_subs.check_subdl(videos, names, season, self.key, status=self.progress.emit)
+                r = arabic_subs.check_subdl(videos, names, season, key, status=self.progress.emit,
+                                            gemini_key=self.gemini_key)
             except Exception as e:                       # a broken file must not kill the thread
-                r = {"added": [], "missing": sorted(videos), "error": str(e) or type(e).__name__}
+                r = {"added": [], "machine": [], "missing": sorted(videos),
+                     "error": str(e) or type(e).__name__}
             results.append((label, r))
             if r["error"]:
-                break
+                key = ""                                 # SubDL refused or down: the rest translated
         self.done.emit(results)
 
 
@@ -873,7 +881,7 @@ class EntryDialog(MessageBoxBase):
                 btn_subs = PushButton(FIF.FONT, "Find Arabic subtitles")
                 btn_subs.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_subs.setToolTip(f"No human Arabic subtitles yet: Ep {compact_episode_spec(no_arabic)}. "
-                                    "Looks them up on SubDL.")
+                                    "Looks them up on SubDL, else machine-translates the English ones.")
                 btn_subs.clicked.connect(lambda _c, idx=i: (self.apply(), self.find_subtitles.emit(idx)))
                 head.addWidget(btn_subs)
             btn = PushButton(FIF.DOWNLOAD, "Download")
@@ -1249,7 +1257,7 @@ class EntryRow(SimpleCardWidget):
         skips.setEnabled(total >= 1)          # under 3 episodes: from AniSkip
         skips.triggered.connect(lambda: self.find_skips.emit(self.url))
         menu.addAction(skips)
-        subs = Action(FIF.FONT, "Find Arabic subtitles (SubDL)")
+        subs = Action(FIF.FONT, "Find Arabic subtitles")
         subs.setEnabled(total >= 1)
         subs.triggered.connect(lambda: self.find_subtitles.emit(self.url))
         menu.addAction(subs)
@@ -1455,11 +1463,7 @@ class WatchLaterWidget(QWidget):
             return
         with config_lock:
             key = app_settings.get("subdl_api_key", "")
-        if not key:
-            InfoBar.warning("No SubDL key", "Add your free SubDL API key in Settings, "
-                            "under Downloads, then try again.",
-                            position=InfoBarPosition.TOP, duration=6000, parent=self.window())
-            return
+            gemini_key = app_settings.get("gemini_api_key", "")
         entry = wl.find(url) or {}
         jobs = subtitle_jobs(entry, part_index)
         if not jobs:
@@ -1468,10 +1472,11 @@ class WatchLaterWidget(QWidget):
                             position=InfoBarPosition.TOP, duration=4000, parent=self.window())
             return
         count = sum(len(v) for _l, _n, _s, v in jobs)
-        bar = InfoBar.info("Looking on SubDL", f"{entry.get('title', 'Anime')}: {count} episode(s) "
-                           "without Arabic subtitles…",
+        where = "SubDL, else a machine translation" if key else "no SubDL key: machine translation"
+        bar = InfoBar.info("Finding Arabic subtitles", f"{entry.get('title', 'Anime')}: {count} episode(s) "
+                           f"without human Arabic subtitles ({where})…",
                            position=InfoBarPosition.TOP, duration=-1, parent=self.window())
-        th = SubsCheckThread(jobs, key)
+        th = SubsCheckThread(jobs, key, gemini_key)
 
         def finished(results):
             try:

@@ -132,20 +132,6 @@ def saved_preference(settings):
     return None, "1080p"
 
 
-def site_lists(site_key, ep):
-    """Whether profile `site_key`'s website listed Ep `ep` at its last check
-    (Search, or the Watchlist's half-hourly one). Unknown counts as yes.
-    Torrents often have an airing show's new episode first: Black Clover S2 Ep 9
-    was on Nyaa and Torrentio while the website still ended at Ep 8."""
-    from utils.config import sites_data
-    with config_lock:
-        bounds = (sites_data.get(site_key) or {}).get("episode_bounds")
-    try:
-        return int(ep) <= int(bounds[1])
-    except (TypeError, ValueError, IndexError, KeyError):
-        return True
-
-
 def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selected_sound, volume,
                      get=None, prefer=None, site_fallback=None):
     """Download `episodes_list` of profile `site_key` from Nyaa. Same signals and
@@ -174,6 +160,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
         saved, quality = saved_preference(app_settings)
         subdl_key = app_settings.get("subdl_api_key", "")
         deepl_key = app_settings.get("deepl_api_key", "")
+        gemini_key = app_settings.get("gemini_api_key", "")
     prefer = prefer or saved
     if prefer and prefer.get("res"):
         quality = prefer["res"]
@@ -196,7 +183,6 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             signals.update_active_download.emit(ep, "🔎 Looking on Nyaa and Torrentio...")
             status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
             tried, release, video, temp_dir = [], None, None, None
-            no_arabic = False
             # A dead torrent (no peers, never gets its metadata) gives way to the
             # next-best release, up to RELEASE_TRIES of them.
             while len(tried) < RELEASE_TRIES and not _stopped(task_id, ep):
@@ -209,15 +195,9 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 if not release:
                     break
                 tried.append(release.get("hash") or release.get("title"))
-                # Watchlist / Discord: a torrent is only worth it if the episode
-                # will have Arabic subtitles -- a track in the release, or SubDL
-                # already listing it. Otherwise the website (Arabic in the video),
-                # if it has the episode yet -- if not, the torrent is all there is.
-                if (site_fallback is not None and len(tried) == 1 and not release.get("arabic")
-                        and site_lists(site_key, ep)
-                        and not arabic_subs.subdl_has(subdl_key, names, season, ep)):
-                    no_arabic = True
-                    break
+                # No Arabic in the release and none on SubDL yet: the episode's
+                # English subtitles are machine-translated after the download
+                # (ensure_arabic), so the torrent is taken either way.
                 via = " (Torrentio)" if release.get("source") == "torrentio" else ""
                 status(f"Ep {ep}: {release['title']}{via}", "#2ecc71")
                 temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
@@ -243,12 +223,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 if not _stopped(task_id, ep):
                     failed.append(ep)
                     signals.update_active_download.emit(
-                        ep, "💬 No Arabic subtitles for the torrent yet: the website instead." if no_arabic
-                        else "❌ No torrent found for this episode." if not tried
+                        ep, "❌ No torrent found for this episode." if not tried
                         else "❌ The torrent didn't finish.")
-                    if no_arabic:
-                        status(f"Ep {ep}: no Arabic subtitles for its torrent yet; the website has them "
-                               "in the video.", "#f39c12")
                 signals.remove_active_download.emit(ep)
                 continue
             ext = os.path.splitext(video)[1]
@@ -260,7 +236,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             try:
                 subs_from[ep] = arabic_subs.ensure_arabic(
                     target, names, season, ep, subdl_key, deepl_key, release["group"],
-                    status=lambda text: status(f"Ep {ep}: {text}"))
+                    status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key)
             except Exception:
                 traceback.print_exc()
                 subs_from[ep] = None
@@ -303,7 +279,8 @@ def subtitle_summary(subs_from):
     """'Arabic subtitles: in the file for Ep 1-2; translated by DeepL for Ep 3.'"""
     from utils.storage import episode_spec
     words = {"track": "in the video", "file": "already beside it", "subdl": "from SubDL",
-             "deepl": "translated by DeepL", None: "none found"}
+             "deepl": "translated by DeepL", "gemini": "machine-translated by Gemini (SubDL had none yet)",
+             "google": "machine-translated by Google (SubDL had none yet)", None: "none found"}
     parts = []
     for key, word in words.items():
         eps = [ep for ep, v in subs_from.items() if v == key]

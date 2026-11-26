@@ -70,6 +70,9 @@ app_settings = {
     "watchlist_source": "torrent",
     "subdl_api_key": "",
     "deepl_api_key": "",
+    # Google AI Studio key (free): Gemini translates an episode's English
+    # subtitles when SubDL has no Arabic yet; Google Translate without it.
+    "gemini_api_key": "",
     # Followed anime for the new-episode watcher. Each entry:
     # {"title", "url", "domain", "seen_max", "latest_template", "latest_max", "checked"}
     "watchlist": [],
@@ -81,7 +84,8 @@ app_settings = {
 }
 
 # Kept obfuscated on disk (encrypt_webhook), cleartext in memory.
-OBFUSCATED_SETTINGS = ("discord_webhook", "cloud_token", "subdl_api_key", "deepl_api_key")
+OBFUSCATED_SETTINGS = ("discord_webhook", "cloud_token", "subdl_api_key", "deepl_api_key",
+                       "gemini_api_key")
 
 
 def encrypt_webhook(url):
