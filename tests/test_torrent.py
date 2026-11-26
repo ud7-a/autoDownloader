@@ -36,6 +36,16 @@ def rss(*items):
             "</channel></rss>").encode()
 
 
+def gemini_reply(data, translate=lambda text: "أهلا", drop=()):
+    """A Gemini answer to a request body: each numbered line translated, `drop`
+    left out (as Gemini sometimes does)."""
+    prompt = json.loads(data.decode("utf-8"))["contents"][0]["parts"][0]["text"]
+    items = [line.split(": ", 1) for line in json.loads(prompt[prompt.index('["'):])]
+    out = [f"{n}: {translate(text)}" for n, text in items if int(n) not in drop]
+    text = json.dumps(out, ensure_ascii=False)
+    return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
+
+
 class ParseTitleTests(unittest.TestCase):
     def test_the_groups_patterns(self):
         sp = torrent.parse_title(SP_10)
@@ -672,9 +682,7 @@ class SubtitleCheckTests(Tmp):
             calls.append(url)
             if url.startswith(subs.SUBDL_URL):
                 return b'{"subtitles": []}'                                # nothing on SubDL yet
-            lines = json.loads(json.loads(data.decode("utf-8"))["contents"][0]["parts"][0]["text"].split("\n", 1)[1])
-            text = json.dumps(["أهلا"] * len(lines), ensure_ascii=False)
-            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
+            return gemini_reply(data)
         self.assertEqual("gemini", subs.ensure_arabic(self.video, ["Show II"], 2, 10, "k", request=request,
                                                       gemini_key="g"))
         self.assertTrue(subs.is_machine(subs.existing_sidecar(self.video)))
@@ -687,28 +695,42 @@ class SubtitleCheckTests(Tmp):
     def test_gemini_translates_the_episode_and_moves_on_when_busy(self):
         calls = []
 
-        def answer(lines):
-            text = json.dumps([f"ع {line}" for line in lines], ensure_ascii=False)
-            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
-
         def request(url, data=None, headers=None, timeout=None):
-            calls.append(url.split("/models/")[1].split(":")[0])
+            calls.append((url.split("/models/")[1].split(":")[0], timeout))
             self.assertEqual("k", headers["x-goog-api-key"])
             body = json.loads(data.decode("utf-8"))
             self.assertIn("Show II", body["contents"][0]["parts"][0]["text"])       # the title as context
             if len(calls) == 1:
-                raise subs.SubsError("HTTP 503")                                    # overloaded
-            return answer(json.loads(body["contents"][0]["parts"][0]["text"].split("\n", 1)[1]))
+                self.assertEqual({"thinkingBudget": 0}, body["generationConfig"]["thinkingConfig"])
+                raise subs.SubsError("TimeoutError")                                # too slow: the next
+            self.assertNotIn("thinkingConfig", body["generationConfig"])
+            return gemini_reply(data, lambda text: f"ع {text}")
         self.assertEqual(["ع a", "ع b"], subs.gemini_translate("k", ["a", "b"], "Show II", request))
-        self.assertEqual(list(subs.GEMINI_MODELS[:2]), calls)
+        self.assertEqual([("gemini-2.5-flash", 90), ("gemini-flash-latest", 90)], calls)
         # Every model out of quota: a clear error (machine_translate then uses Google).
         with self.assertRaises(subs.SubsError) as e:
             subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 429")))
         self.assertIn("free daily limit", str(e.exception))
-        with self.assertRaises(subs.SubsError):                                     # a line went missing
-            subs.gemini_translate("k", ["a", "b"], "", lambda *a, **k: answer(["a"]))
         with self.assertRaises(subs.SubsError):                                     # a refused key: no retry
             subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 400")))
+
+    def test_a_line_gemini_skips_is_filled_in_its_place(self):
+        """Without thinking, Gemini once returned 355 of 356 lines (2026-11-26): by
+        number, only that line is filled in, and the lines after it stay put."""
+        lines = [f"line {n}" for n in range(1, 9)]
+        filled = []
+
+        def fill(missing):
+            filled.extend(missing)
+            return [f"GT {m}" for m in missing]
+        got = subs.gemini_translate("k", lines, "", lambda *a, data=None, **k: gemini_reply(
+            data, lambda text: f"ع {text}", drop={3}), fill=fill)
+        self.assertEqual(["line 3"], filled)
+        self.assertEqual(["ع line 1", "ع line 2", "GT line 3", "ع line 4"], got[:4])
+        self.assertEqual("ع line 8", got[7])                               # nothing shifted
+        with self.assertRaises(subs.SubsError):                            # most lines missing: not trusted
+            subs.gemini_translate("k", lines, "", lambda *a, data=None, **k: gemini_reply(
+                data, drop={1, 2, 3, 4, 5}), fill=fill)
 
     def test_machine_translate_marks_the_engine_and_falls_back_to_google(self):
         make_mkv(self.video)
@@ -722,12 +744,8 @@ class SubtitleCheckTests(Tmp):
         self.assertEqual("google", engine)                                          # Gemini down: Google
         with open(path, encoding="utf-8-sig") as f:
             self.assertIn(subs.MACHINE_MARK + "Google Translate)", f.read())
-
-        def gemini(url, data=None, headers=None, timeout=None):
-            lines = json.loads(json.loads(data.decode("utf-8"))["contents"][0]["parts"][0]["text"])
-            text = json.dumps(["أهلا"] * len(lines), ensure_ascii=False)
-            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
-        path, engine = subs.machine_translate(self.video, gemini, gemini_key="k")
+        path, engine = subs.machine_translate(self.video, lambda u, data=None, **k: gemini_reply(data),
+                                              gemini_key="k")
         self.assertEqual("gemini", engine)
         with open(path, encoding="utf-8-sig") as f:
             text = f.read()

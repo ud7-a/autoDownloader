@@ -286,7 +286,7 @@ class SubsProgressDialog(MessageBoxBase):
     """The Library's "Find Arabic subtitles", shown in the middle of the window:
     what is happening to which episode, and a bar across all of them. Hide
     leaves it running; the result then comes as a notification."""
-    CREEP_SECONDS = 30                # a Gemini request: the bar eases towards 90% over ~1 min
+    CREEP_SECONDS = 12                # a Gemini request (~25 s): the bar eases towards 90%
 
     def __init__(self, title, total, parent=None):
         super().__init__(parent)

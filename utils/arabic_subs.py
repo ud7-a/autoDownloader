@@ -411,11 +411,17 @@ MACHINE_NOTE = MACHINE_MARK + "Google Translate): replaced when SubDL has a huma
 # Gemini (a free AI Studio key): the whole episode in one request, so a line is
 # translated knowing the scene -- not word for word like Google Translate.
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-# Tried in order: the next when one is busy (503) or its free quota is used up (429).
-GEMINI_MODELS = ("gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest")
-GEMINI_BUSY = ("HTTP 429", "HTTP 500", "HTTP 503", "HTTP 504")
+# Tried in order; the next when one is busy (503, a timeout) or out of free quota (429).
+# 2.5 Flash without thinking first: ~25 s an episode (measured 2026-11-26), where the
+# newest Flash thinks first and, under load, took 73 s or didn't answer within 5 min.
+# Numbered lines make thinking-off safe: a dropped line no longer shifts the rest.
+GEMINI_MODELS = (("gemini-2.5-flash", {"thinkingBudget": 0}),
+                 ("gemini-flash-latest", None),
+                 ("gemini-flash-lite-latest", None))
+GEMINI_BUSY = ("HTTP 429", "HTTP 500", "HTTP 503", "HTTP 504", "TimeoutError", "URLError")
 GEMINI_BATCH = 600           # lines per request; an episode is 300-450
-GEMINI_TIMEOUT = 300
+GEMINI_TIMEOUT = 90          # per model: a stuck one gives way instead of holding the run
+GEMINI_MISSING_MAX = 0.25    # more lines missing than this: the answer is not trusted at all
 GEMINI_PROMPT = (
     "You translate English anime subtitles into Arabic for Arabic-speaking viewers, the way a "
     "good fansub team would. Write natural, fluent Modern Standard Arabic, not a word-for-word "
@@ -423,9 +429,13 @@ GEMINI_PROMPT = (
     "understand who is speaking and what is happening. Keep names of characters, places, skills "
     "and ranks consistent, written in Arabic letters. Idioms, jokes and slang get an Arabic "
     "equivalent. Keep lines short enough to read on screen.\n"
-    "You get a JSON array of lines. Return a JSON array with exactly one Arabic line for each "
-    "input line, in the same order (same count). A line may contain \\n line breaks; keep a "
-    "break where the Arabic line needs one. Song lyrics and signs are translated too.")
+    "You get a JSON array of numbered lines, each \"number: English\". Return a JSON array with "
+    "one \"number: Arabic\" for every input line, starting with the same number in Western digits "
+    "-- never merge, split or skip lines. A line may contain \\n line breaks; keep a break where "
+    "the Arabic line needs one. Song lyrics and signs are translated too.")
+_NUMBERED = re.compile(r"^\s*([0-9\u0660-\u0669\u06f0-\u06f9]+)\s*[:.\-]\s?(.*)$", re.DOTALL)
+_DIGITS = str.maketrans("\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+                        "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9", "01234567890123456789")
 
 
 def google_translate(lines, request=_request):
@@ -461,42 +471,60 @@ def google_translate(lines, request=_request):
     return out
 
 
-def gemini_translate(key, lines, title="", request=_request, models=GEMINI_MODELS):
-    """The lines in Arabic from Gemini, GEMINI_BATCH lines per request. A model
-    whose free quota is used up (HTTP 429) gives way to the next one."""
+def gemini_translate(key, lines, title="", request=_request, models=GEMINI_MODELS,
+                     fill=None):
+    """The lines in Arabic from Gemini, GEMINI_BATCH lines per request. Lines go
+    out numbered and come back by number, so one Gemini skips is put back in
+    its place by `fill` ([str] -> [str]; Google Translate by default) instead
+    of shifting every line after it. A model that is busy, too slow or out of
+    free quota gives way to the next one."""
+    fill = fill or (lambda missing: google_translate(missing, request))
     out = []
     for i in range(0, len(lines), GEMINI_BATCH):
         batch = lines[i:i + GEMINI_BATCH]
         context = f"These are the subtitles of {title}.\n" if title else ""
-        body = json.dumps({
-            "system_instruction": {"parts": [{"text": GEMINI_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": context + json.dumps(batch, ensure_ascii=False)}]}],
-            "generationConfig": {"responseMimeType": "application/json",
-                                 "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}}},
-        }, ensure_ascii=False).encode("utf-8")
+        numbered = [f"{n}: {line}" for n, line in enumerate(batch, 1)]
         error = None
-        for model in models:
+        for model, thinking in models:
+            config = {"responseMimeType": "application/json",
+                      "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}}}
+            if thinking:
+                config["thinkingConfig"] = thinking
+            body = json.dumps({
+                "system_instruction": {"parts": [{"text": GEMINI_PROMPT}]},
+                "contents": [{"role": "user", "parts": [{"text": context + json.dumps(numbered, ensure_ascii=False)}]}],
+                "generationConfig": config,
+            }, ensure_ascii=False).encode("utf-8")
             try:
                 raw = request(GEMINI_URL.format(model=model), data=body, timeout=GEMINI_TIMEOUT,
                               headers={"x-goog-api-key": key.strip(), "Content-Type": "application/json"})
             except SubsError as e:
                 error = e
                 if str(e) in GEMINI_BUSY:
-                    continue                    # quota used up, or overloaded: the next model
+                    continue                    # quota used up, overloaded or too slow: the next model
                 raise
             try:
                 data = json.loads(raw.decode("utf-8"))
-                text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
-                got = json.loads(text)
+                text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]
+                               if not p.get("thought"))
+                got = {}
+                for item in json.loads(text):
+                    m = _NUMBERED.match(item) if isinstance(item, str) else None
+                    if m:
+                        got.setdefault(int(m.group(1).translate(_DIGITS)), m.group(2))
             except (ValueError, KeyError, IndexError, TypeError) as e:
                 raise SubsError("Gemini answered with something unreadable") from e
-            if not isinstance(got, list) or len(got) != len(batch) or not all(isinstance(g, str) for g in got):
-                raise SubsError("Gemini returned a different number of lines")
-            out.extend(got)
+            missing = [n for n in range(1, len(batch) + 1) if not got.get(n, "").strip()]
+            if len(missing) > GEMINI_MISSING_MAX * len(batch):
+                raise SubsError(f"Gemini left out {len(missing)} of {len(batch)} lines")
+            if missing:
+                for n, ar in zip(missing, fill([batch[n - 1] for n in missing])):
+                    got[n] = ar
+            out.extend(got[n] for n in range(1, len(batch) + 1))
             break
         else:
             why = ("its free daily limit is used up" if str(error) == "HTTP 429"
-                   else "it is busy, try again later")
+                   else "it is busy or too slow, try again later")
             raise SubsError(f"{error}: {why}" if error else "no Gemini model")
     return out
 
