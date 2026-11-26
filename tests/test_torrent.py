@@ -701,7 +701,7 @@ class SubtitleCheckTests(Tmp):
             body = json.loads(data.decode("utf-8"))
             self.assertIn("Show II", body["contents"][0]["parts"][0]["text"])       # the title as context
             if len(calls) == 1:
-                self.assertEqual({"thinkingBudget": 0}, body["generationConfig"]["thinkingConfig"])
+                self.assertEqual({"thinkingBudget": subs.GEMINI_THINKING}, body["generationConfig"]["thinkingConfig"])
                 raise subs.SubsError("TimeoutError")                                # too slow: the next
             self.assertNotIn("thinkingConfig", body["generationConfig"])
             return gemini_reply(data, lambda text: f"ع {text}")

@@ -412,10 +412,12 @@ MACHINE_NOTE = MACHINE_MARK + "Google Translate): replaced when SubDL has a huma
 # translated knowing the scene -- not word for word like Google Translate.
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 # Tried in order; the next when one is busy (503, a timeout) or out of free quota (429).
-# 2.5 Flash without thinking first: ~25 s an episode (measured 2026-11-26), where the
-# newest Flash thinks first and, under load, took 73 s or didn't answer within 5 min.
-# Numbered lines make thinking-off safe: a dropped line no longer shifts the rest.
-GEMINI_MODELS = (("gemini-2.5-flash", {"thinkingBudget": 0}),
+# 2.5 Flash with a small thinking budget first: enough to keep track of who is
+# speaking (Fran's lines in the feminine) without the newest Flash's open-ended
+# thinking, which under load took 73 s or didn't answer within 5 min (2026-11-26).
+# Numbered lines keep a dropped line from shifting the rest.
+GEMINI_THINKING = 1024       # tokens; 0 measured ~35 s an episode but lost speakers' gender
+GEMINI_MODELS = (("gemini-2.5-flash", {"thinkingBudget": GEMINI_THINKING}),
                  ("gemini-flash-latest", None),
                  ("gemini-flash-lite-latest", None))
 GEMINI_BUSY = ("HTTP 429", "HTTP 500", "HTTP 503", "HTTP 504", "TimeoutError", "URLError")
