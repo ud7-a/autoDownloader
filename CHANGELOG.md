@@ -62,7 +62,10 @@ See [the release guide](docs/RELEASING.md).
 - **Machine translation when SubDL has nothing yet:** the episode's English
   subtitles are translated to Arabic, by Gemini with a free Google AI Studio
   key in **Settings** (the whole episode at once, so it reads naturally), or
-  by Google Translate without one. Torrent episodes no longer go to the
+  by Google Translate without one. Gemini gets the show's characters and
+  their gender from AniList and works out who is talking to whom in each
+  line, so girls are spoken of and to in the feminine (ماذا ستفعلين؟، أنا
+  سعيدة). Torrent episodes no longer go to the
   website for want of Arabic; it only takes episodes no torrent has.
 - **Find Arabic subtitles** in the Library (the ⋯ menu, and next to each
   season in Episodes and history): swaps a machine translation for SubDL's

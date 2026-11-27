@@ -737,7 +737,8 @@ class SubtitleCheckTests(Tmp):
             self.assertNotIn("thinkingConfig", body["generationConfig"])
             return gemini_reply(data, lambda text: f"ع {text}")
         self.assertEqual(["ع a", "ع b"], subs.gemini_translate("k", ["a", "b"], "Show II", request))
-        self.assertEqual([("gemini-2.5-flash", 90), ("gemini-flash-latest", 90)], calls)
+        self.assertEqual([("gemini-2.5-flash", subs.GEMINI_TIMEOUT), ("gemini-flash-latest", subs.GEMINI_TIMEOUT)],
+                         calls)
         # Every model out of quota: a clear error (machine_translate then uses Google).
         with self.assertRaises(subs.SubsError) as e:
             subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 429")))
@@ -762,6 +763,62 @@ class SubtitleCheckTests(Tmp):
         with self.assertRaises(subs.SubsError):                            # most lines missing: not trusted
             subs.gemini_translate("k", lines, "", lambda *a, data=None, **k: gemini_reply(
                 data, drop={1, 2, 3, 4, 5}), fill=fill)
+
+    def test_speaker_labels_are_dropped(self):
+        """Gemini names who speaks to whom before each line (so the Arabic gets
+        their gender right); only the Arabic is kept, each part's dash too."""
+        labels = {"a": "Ray > Stella | ماذا ستفعلين؟",
+                  "b\nc": "- Lydia > students | - يسعدني لقاؤكم.\nstudents > Lydia | - ليديا؟!",
+                  "d\ne": "ستيلا...| Maria > Stella | ماريا!",            # run together (2026-11-27)
+                  "f\ng": "Nate > Carol (f) | اخرسي!\n- عجوز!",
+                  "h": "سعر > 5 | دولار"}
+        got = subs.gemini_translate("k", list(labels), "", lambda *a, data=None, **k: gemini_reply(
+            data, lambda text: labels[text]), fill=lambda m: m)
+        self.assertEqual(["ماذا ستفعلين؟", "- يسعدني لقاؤكم.\n- ليديا؟!", "- ستيلا...\n- ماريا!",
+                          "اخرسي!\n- عجوز!", "سعر > 5 | دولار"], got)
+        self.assertIn("speaker > listener | Arabic", subs.GEMINI_PROMPT)
+
+    def test_an_answer_out_of_step_goes_to_the_next_model(self):
+        """An answer missing its last line has usually skipped one in the middle and
+        numbered the rest one too low (2026-11-27): the next model is asked instead."""
+        lines = [f"line {n}" for n in range(1, 6)]
+        calls = []
+
+        def request(url, data=None, **k):
+            calls.append(url.split("/models/")[1].split(":")[0])
+            return gemini_reply(data, lambda text: f"ع {text}", drop={5} if len(calls) == 1 else ())
+        self.assertEqual([f"ع line {n}" for n in range(1, 6)], subs.gemini_translate("k", lines, "", request))
+        self.assertEqual(["gemini-2.5-flash", "gemini-flash-latest"], calls)
+        with self.assertRaises(subs.SubsError) as e:                       # never in step: not trusted
+            subs.gemini_translate("k", lines, "", lambda *a, data=None, **k: gemini_reply(data, drop={5}))
+        self.assertIn("out of step", str(e.exception))
+
+    def test_the_cast_and_their_gender_go_to_gemini(self):
+        """English subtitles rarely say who speaks: AniList's characters and their
+        gender go with the lines. "Show II" isn't on AniList; "Show" is."""
+        asked = []
+        cast = {"data": {"Media": {"characters": {"edges": [
+            {"node": {"name": {"full": "Ray White", "alternative": ["Lily White"]}, "gender": "Male"}},
+            {"node": {"name": {"full": "Carol Caroline", "alternative": []}, "gender": "Female"}},
+            {"node": {"name": {"full": "Kinokon", "alternative": None}, "gender": None}}]}}}}
+
+        def request(url, data=None, headers=None, timeout=None):
+            if url == subs.ANILIST_URL:
+                name = json.loads(data)["variables"]["s"]
+                asked.append(name)
+                if name == "Show II":
+                    raise subs.SubsError("HTTP 404")
+                return json.dumps(cast).encode()
+            self.assertIn("Carol Caroline: female\n", json.loads(data)["contents"][0]["parts"][0]["text"])
+            return gemini_reply(data)
+        self.assertEqual(["Ray White: male (also Lily White)", "Carol Caroline: female"],
+                         subs.anime_cast(["Show II"], request))
+        self.assertEqual(["Show II", "Show"], asked)
+        make_mkv(self.video)
+        path, engine = subs.machine_translate(self.video, request, gemini_key="k", title="Show II")
+        self.assertEqual("gemini", engine)
+        down = mock.Mock(side_effect=subs.SubsError("URLError"))
+        self.assertEqual([], subs.anime_cast(["Show II"], down))           # AniList down: translated anyway
 
     def test_machine_translate_marks_the_engine_and_falls_back_to_google(self):
         make_mkv(self.video)
