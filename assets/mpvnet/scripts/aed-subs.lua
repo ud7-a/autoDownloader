@@ -25,7 +25,7 @@
 local options = require "mp.options"
 local utils = require "mp.utils"
 
-local o = {arabic = true, custom = false, font = "", scale = 100, bold = false, spacing = 0,
+local o = {arabic = true, custom = false, font = "", scale = 100, bold = false,
            color = "#FFFFFF", opacity = 100, look = "outline", edge_color = "#000000",
            outline = 2.6, shadow = 2.0, box_color = "#000000", box_opacity = 60}
 options.read_options(o, "aed-subs")
@@ -36,7 +36,7 @@ local FOLDER = "Subtitles"
 -- What mpv.conf set, put back when the style is turned off.
 local STYLE_PROPS = {"sub-font", "sub-bold", "sub-color", "sub-border-color", "sub-border-size",
                      "sub-shadow-offset", "sub-shadow-color", "sub-back-color", "sub-border-style",
-                     "sub-scale", "sub-spacing", "sub-ass-style-overrides", "sub-ass-override"}
+                     "sub-scale", "sub-ass-style-overrides", "sub-ass-override"}
 local original = {}
 for _, p in ipairs(STYLE_PROPS) do original[p] = mp.get_property(p) end
 local applied = false
@@ -95,15 +95,6 @@ local function mpv_colour(c, percent)
     return string.format("#%02X%s%s%s", alpha(percent), r, g, b)
 end
 
--- The subtitle track picked by sid -- right away, where current-tracks/sub
--- only follows a moment later (the first frames would get the old track's style).
-local function selected_sub()
-    local sid = mp.get_property_native("sid")
-    for _, t in ipairs(mp.get_property_native("track-list") or {}) do
-        if t.type == "sub" and t.id == sid then return t end
-    end
-end
-
 local function play_res_y()
     local extradata = mp.get_property("sub-ass-extradata") or ""
     return tonumber(extradata:match("PlayResY:%s*(%d+)")) or 288     -- libass's default
@@ -131,14 +122,6 @@ local function apply_style()
     end
     if o.bold then ass[#ass + 1] = "Bold=-1" end
     mp.set_property_bool("sub-bold", o.bold)
-    -- Letter spacing: only when set, so a sign's own spacing stays otherwise --
-    -- and never on Arabic: with any spacing libass stops joining Arabic letters
-    -- and lays them out reversed (seen in mpv 0.41), so Arabic tracks keep 0.
-    local spacing = o.spacing or 0
-    local track = selected_sub()
-    if track and is_arabic(track) then spacing = 0 end
-    if spacing ~= 0 then ass[#ass + 1] = "Spacing=" .. n(spacing * k) end
-    mp.set_property_number("sub-spacing", spacing)
     ass[#ass + 1] = "PrimaryColour=" .. ass_colour(o.color, o.opacity)
     mp.set_property("sub-color", mpv_colour(o.color, o.opacity))
     if o.look == "box" then
@@ -183,9 +166,7 @@ mp.register_event("file-loaded", function()
     choose()
     apply_style()
 end)
--- Another subtitle track (its own PlayResY; Arabic or not): apply it again.
-local function reapply()
+-- Another subtitle track (its own PlayResY): convert the outline again.
+mp.observe_property("sub-ass-extradata", "string", function()
     if o.custom then apply_style() end
-end
-mp.observe_property("sub-ass-extradata", "string", reapply)
-mp.observe_property("sid", "native", reapply)
+end)

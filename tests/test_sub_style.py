@@ -32,7 +32,7 @@ class SubStyleTests(unittest.TestCase):
         path = os.path.join(self.cfg, sub_style.SETTINGS_FILE)
         os.makedirs(os.path.dirname(path))
         with open(path, "w", encoding="utf-8") as f:
-            f.write("arabic=no\n# my note\n")
+            f.write("arabic=no\n# my note\nspacing=2.0\n")                # spacing: a removed option
         self.assertEqual(sub_style.DEFAULTS, sub_style.read_settings(self.cfg))
         want = dict(sub_style.DEFAULTS, custom=True, font="Georgia", scale=120, look="box", box_opacity=75)
         self.assertTrue(sub_style.write_settings(self.cfg, want))
@@ -44,6 +44,7 @@ class SubStyleTests(unittest.TestCase):
         self.assertIn("# my note\n", text)
         self.assertEqual(1, text.count("font=Georgia\n"))
         self.assertIn("custom=yes\n", text)
+        self.assertNotIn("spacing=", text)                                 # dropped on save
         self.assertFalse(sub_style.write_settings("", want))
 
     def test_the_latest_episode_to_try_the_style_on(self):
@@ -84,9 +85,7 @@ class SubStyleTests(unittest.TestCase):
         self.assertRegex(lua, r'register_event\("file-loaded", function\(\)\s*\n\s*options\.read_options')
         self.assertIn("sub-ass-style-overrides", lua)
         self.assertIn("PlayResY", lua)
-        # Letter spacing breaks Arabic in libass (unjoined, reversed): off on Arabic tracks.
-        self.assertRegex(lua, r"if track and is_arabic\(track\) then spacing = 0 end")
-        self.assertIn('"sub-spacing"', lua)
+        self.assertNotIn("Spacing=", lua)                                # letter spacing was removed
 
 
 if __name__ == "__main__":

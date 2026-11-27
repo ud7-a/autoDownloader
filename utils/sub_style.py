@@ -19,7 +19,6 @@ DEFAULTS = {
     "font": "",               # "" keeps each subtitle's own font
     "scale": 100,             # % of the subtitle's own size
     "bold": False,
-    "spacing": 0.0,           # extra space after each letter, mpv units (px of a 720-line picture)
     "color": "#FFFFFF",
     "opacity": 100,           # % of the text
     "look": "outline",
@@ -30,7 +29,9 @@ DEFAULTS = {
     "box_opacity": 60,
 }
 LIMITS = {"scale": (50, 200), "opacity": (10, 100), "outline": (0.0, 8.0), "shadow": (0.0, 8.0),
-          "box_opacity": (0, 100), "spacing": (-2.0, 8.0)}
+          "box_opacity": (0, 100)}
+# Options earlier versions wrote, dropped when the file is saved again.
+REMOVED = ("spacing",)
 _COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 # Characters that would break the conf line or mpv's comma-separated overrides.
 _FONT_BAD = re.compile(r"[,=\r\n#]")
@@ -132,7 +133,7 @@ def write_settings(cfg_dir, settings):
     kept = []
     for line in _read_lines(cfg_dir):
         key = line.strip().partition("=")[0].strip()
-        if key in DEFAULTS or line.startswith("# Written by Auto Episodes Downloader"):
+        if key in DEFAULTS or key in REMOVED or line.startswith("# Written by Auto Episodes Downloader"):
             continue
         kept.append(line)
     while kept and not kept[-1].strip():
