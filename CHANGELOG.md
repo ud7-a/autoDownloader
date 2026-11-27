@@ -105,6 +105,17 @@ See [the release guide](docs/RELEASING.md).
   different cut never skips part of the episode.
 - The Library's **Find openings to skip** works with 1 or 2 episodes too.
 
+### 🔤 New: your own subtitle style
+<!-- app: Pick the font, size and look of English and Arabic subtitles in Video Player, with a preview. -->
+- **Video Player → Subtitle style:** pick any font installed on your PC
+  (each one shown in its own letters, with an Arabic sample when it has
+  Arabic), and the size, bold, text colour and opacity, and an outline, a
+  shadow or a box behind the text. A preview shows an English and an Arabic
+  line as the player will.
+- Works for English and Arabic subtitles alike, including the styled ones
+  that come with torrent episodes: lines and signs keep their place.
+  **Try in mpv.net** opens your latest download to check it.
+
 ## 5.2.0 — 2026-11-04
 
 ### ✨ New: What's new after an update

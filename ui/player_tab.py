@@ -191,6 +191,7 @@ class PlayerWidget(QWidget):
         layout.addWidget(self._build_player_card())
         layout.addWidget(self._build_shader_card())
         layout.addWidget(self._build_skip_card())
+        layout.addWidget(self._build_sub_style_card())
         layout.addStretch(1)
         # Detection reads the registry, so it waits for the tab to be opened
         # instead of slowing down app start (see showEvent).
@@ -409,6 +410,15 @@ class PlayerWidget(QWidget):
             body.addLayout(row)
         return card
 
+    def _build_sub_style_card(self):
+        from ui.sub_style_card import SubtitleStyleSection
+        card, body, pill, _ = self._card(
+            FIF.FONT, "Subtitle style",
+            "Font, size and look of English and Arabic subtitles in mpv.net")
+        self.sub_style = SubtitleStyleSection(pill, card)
+        body.addWidget(self.sub_style)
+        return card
+
     def _skip_modes(self):
         return {key: SKIP_MODES[box.currentIndex()][0] for key, box in self.skip_boxes.items()}
 
@@ -558,6 +568,7 @@ class PlayerWidget(QWidget):
         self.btn_apply.setToolTip("" if exe else "Install mpv.net first")
         self.btn_open_config.setEnabled(os.path.isdir(cfg))
         self._refresh_skip(exe)
+        self.sub_style.refresh(exe)
 
     # ---------------------------------------------------- default player
 

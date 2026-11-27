@@ -368,6 +368,53 @@ class MpvnetTests(unittest.TestCase):
         w.refresh_status()
         self.assertEqual("Off", boxes["opening"].currentText())
 
+    def test_subtitle_style_card_saves_what_the_player_applies(self):
+        from unittest import mock
+        from utils import sub_style
+        w, _state = self._player_tab()
+        sec = w.sub_style
+        self.assertEqual("Off", sec.pill.text())                         # nothing saved: each its own
+        self.assertFalse(sec.font_list.isEnabled())
+        from ui.sub_style_card import FONT_ROLE
+        self.assertEqual("", sec.font_list.currentItem().data(FONT_ROLE))     # each subtitle's own font
+        sec.switch.setChecked(True)
+        sec.load(dict(sec.settings(), font="Georgia"))                 # not installed here: listed anyway
+        sec.size.setValue(130)
+        sec.look.setCurrentItem("box")
+        sec.box_opacity.setValue(75)
+        self.assertTrue(sec.save())
+        saved = sub_style.read_settings(self.cfg)
+        self.assertEqual((True, "Georgia", 130, "box", 75),
+                         (saved["custom"], saved["font"], saved["scale"], saved["look"], saved["box_opacity"]))
+        self.assertEqual("On", sec.pill.text())
+        self.assertTrue(os.path.isfile(os.path.join(self.cfg, "scripts", "aed-subs.lua")))
+        self.assertFalse(os.path.exists(os.path.join(self.cfg, "mpv.conf")))   # mpv.conf untouched
+        self.assertIn("no Arabic letters", sec.arabic_note.text())
+        # One slider for outline and shadow: each look keeps its own value.
+        sec.look.setCurrentItem("outline")
+        sec.thickness.setValue(40)
+        sec.look.setCurrentItem("shadow")
+        sec.thickness.setValue(15)
+        sec.look.setCurrentItem("outline")
+        self.assertEqual(40, sec.thickness.value())
+        s = sec.settings()
+        self.assertEqual((4.0, 1.5), (s["outline"], s["shadow"]))
+        # Re-reading the tab shows what's saved; Reset keeps the switch.
+        sec.save()
+        w.refresh_status()
+        self.assertEqual((130, "outline"), (sec.size.value(), sec.look.currentRouteKey()))
+        sec.reset()
+        self.assertEqual((True, 100, ""), (sec.settings()["custom"], sec.size.value(), sec.settings()["font"]))
+        # Try in mpv.net: the newest download, with the style saved first.
+        video = os.path.join(self.cfg, "dl", "Show", "Show Ep1.mkv")
+        os.makedirs(os.path.dirname(video))
+        open(video, "wb").close()
+        with mock.patch("ui.sub_style_card.app_settings", {"download_dir": os.path.join(self.cfg, "dl")}), \
+                mock.patch.object(self.mpvnet, "open_videos") as opened:
+            self.assertEqual(video, sec.try_in_player())
+        opened.assert_called_once_with([video])
+        self.assertEqual(100, sub_style.read_settings(self.cfg)["scale"])     # Reset was saved first
+
     def test_page_fits_the_tab_side_by_side(self):
         """The page never scrolls sideways, so a page wider than the tab is cut
         off: the three profile panels, each one line per shader with the purpose

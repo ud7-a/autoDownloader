@@ -1,0 +1,561 @@
+"""Video Player tab: the "Subtitle style" card's contents -- a font list drawn in
+each font, a preview of the subtitles, and Harbor-like look controls (size,
+bold, colour, outline / shadow / box). utils/sub_style.py saves the choice and
+the player's aed-subs.lua applies it to English and Arabic subtitles alike."""
+
+import os
+
+from PyQt6.QtCore import Qt, QTimer, QRectF, QSize, pyqtSignal
+from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen, QTextLayout,
+                         QTextOption)
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QBoxLayout, QListWidgetItem
+from qfluentwidgets import (BodyLabel, CaptionLabel, SwitchButton, Slider, SearchLineEdit, ListWidget,
+                            SegmentedWidget, ColorPickerButton, PushButton, PrimaryPushButton,
+                            FluentIcon as FIF, isDarkTheme)
+from qfluentwidgets.components.widgets.list_view import ListItemDelegate
+
+from utils import mpvnet, sub_style
+from utils.config import app_settings
+
+MUTED = (QColor(96, 96, 96), QColor(160, 160, 160))   # (light, dark) theme text
+# The font Crunchyroll's subtitles and the app's Arabic files use: what "each
+# subtitle's own font" looks like in most episodes.
+OWN_FONT = "Roboto Medium"
+SAMPLE_EN = "Glad to be here, Senpai."
+SAMPLE_AR = "سعيدة لوجودي هنا يا سينباي."
+LIST_SAMPLE_AR = "ترجمة عربية"
+SCENE = QColor(47, 56, 68)       # the preview's picture: a mid-dark scene, so outline and box both show
+FONT_ROLE = Qt.ItemDataRole.UserRole
+ARABIC_ROLE = Qt.ItemDataRole.UserRole + 1
+STACK_BELOW = 980                # px of card width: under this the font list goes above the preview
+SAVE_DELAY = 300                 # ms after the last change (a dragged slider saves once)
+
+
+def muted(label):
+    label.setTextColor(*MUTED)
+    label.setWordWrap(True)
+    return label
+
+
+def usable_fonts():
+    """[(family, has Arabic letters)] of the fonts installed on this PC that can
+    show subtitles: vertical "@" fonts, private ones and symbol fonts
+    (Wingdings) left out."""
+    out = []
+    for family in QFontDatabase.families():
+        if family.startswith("@") or QFontDatabase.isPrivateFamily(family):
+            continue
+        systems = QFontDatabase.writingSystems(family)
+        arabic = QFontDatabase.WritingSystem.Arabic in systems
+        if arabic or QFontDatabase.WritingSystem.Latin in systems:
+            out.append((family, arabic))
+    return out
+
+
+def has_family(family):
+    return family in QFontDatabase.families()
+
+
+def text_lines(text, font, rtl=False, max_width=100000.0):
+    """[(outline path, width, height)] of `text` in `font`, wrapped at
+    `max_width` like the player wraps a long line -- shaped and in reading
+    order, Arabic included (QTextLayout does both). Each path starts at x 0 and
+    has the top of its line at y 0."""
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setTextDirection(Qt.LayoutDirection.RightToLeft if rtl else Qt.LayoutDirection.LeftToRight)
+    option.setWrapMode(QTextOption.WrapMode.WordWrap)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    lines = []
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(max_width)
+        lines.append(line)
+    layout.endLayout()
+    out = []
+    for line in lines:
+        path = QPainterPath()
+        for run in layout.glyphRuns(line.textStart(), line.textLength()):
+            raw = run.rawFont()
+            for glyph, pos in zip(run.glyphIndexes(), run.positions()):
+                glyph_path = raw.pathForGlyph(glyph)
+                glyph_path.translate(pos)
+                path.addPath(glyph_path)
+        left = path.boundingRect().left() if not path.isEmpty() else 0
+        path.translate(-left, -line.y())
+        out.append((path, path.boundingRect().width(), line.height()))
+    return out
+
+
+class SubtitlePreview(QWidget):
+    """An English and an Arabic line drawn the way the player shows them: the
+    bottom of a 16:9 picture as wide as the preview, the text sized in
+    proportion to it (28 units of a 360-line script, like the episodes' own
+    subtitles)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(220)
+        self.settings = dict(sub_style.DEFAULTS)
+
+    def set_settings(self, settings):
+        self.settings = dict(settings)
+        self.update()
+
+    def _look(self):
+        s = self.settings
+        if s["custom"]:
+            return s
+        own = dict(sub_style.DEFAULTS)       # each subtitle's own look: white, black outline
+        own["custom"] = False
+        return own
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(frame, 8, 8)
+        p.setClipPath(clip)
+        p.fillRect(frame, SCENE)
+        s = self._look()
+        h = frame.width() * 9 / 16                       # the whole picture's height
+        family = s["font"] if s["custom"] and s["font"] else (OWN_FONT if has_family(OWN_FONT) else "Segoe UI")
+        font = QFont(family)
+        font.setPixelSize(max(9, round(28 / 360 * h * s["scale"] / 100)))
+        font.setBold(bool(s["bold"]))
+        unit = h / 720                                   # mpv's sizes are px of a 720-line picture
+        bottom = frame.bottom() - 23 / 360 * h           # the episodes' bottom margin
+        max_width = frame.width() - 2 * 20 / 360 * h     # and side margins
+        for text, rtl in ((SAMPLE_EN, False), (SAMPLE_AR, True)):   # bottom subtitle first
+            lines = text_lines(text, font, rtl, max_width)
+            top = bottom - sum(height for _path, _w, height in lines)
+            y = top
+            for path, width, height in lines:
+                x = frame.center().x() - width / 2
+                path.translate(x, y)
+                self._draw_line(p, path, QRectF(x, y, width, height), s, unit)
+                y += height
+            bottom = top - 6 * unit
+        p.end()
+
+    @staticmethod
+    def _draw_line(p, path, box, s, unit):
+        text = QColor(s["color"])
+        text.setAlphaF(s["opacity"] / 100)
+        edge = QColor(s["edge_color"])
+        p.setPen(Qt.PenStyle.NoPen)
+        if s["look"] == "box":
+            back = QColor(s["box_color"])
+            back.setAlphaF(s["box_opacity"] / 100)
+            pad = max(2.0, 2 * unit)
+            p.fillRect(box.adjusted(-pad * 2, -pad, pad * 2, pad), back)
+        elif s["look"] == "shadow":
+            offset = s["shadow"] * unit
+            p.fillPath(path.translated(offset, offset), edge)
+        elif s["outline"] > 0:
+            pen = QPen(edge, 2 * s["outline"] * unit)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.strokePath(path, pen)
+        p.fillPath(path, text)
+
+
+class FontDelegate(ListItemDelegate):
+    """A font list row: the font's name written in that font, and an Arabic
+    sample when it has Arabic letters (else says it doesn't)."""
+
+    ROW = 46
+
+    def sizeHint(self, option, index):
+        return QSize(1, self.ROW)            # the list's width; a wide hint scrolled it sideways
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)            # hover, selection; the item has no text
+        family = index.data(FONT_ROLE)
+        dark = isDarkTheme()
+        fg = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(option.rect).adjusted(18, 0, -14, 0)
+        if not family:
+            ui = QFont("Segoe UI")
+            ui.setPixelSize(14)
+            painter.setFont(ui)
+            painter.setPen(fg)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                             "Each subtitle's own font")
+            ui.setPixelSize(12)
+            painter.setFont(ui)
+            painter.setPen(MUTED[dark])
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                             f"{OWN_FONT} in most episodes")
+            painter.restore()
+            return
+        arabic = index.data(ARABIC_ROLE)
+        sample = QFont(family)
+        sample.setPixelSize(17)
+        sample.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)   # its own letters, not a fallback's
+        right_w = rect.width() * 0.42
+        name_rect = rect.adjusted(0, 0, -right_w - 12, 0)
+        painter.setFont(sample)
+        painter.setPen(fg)
+        name = painter.fontMetrics().elidedText(family, Qt.TextElideMode.ElideRight, int(name_rect.width()))
+        painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+        side = QRectF(rect.right() - right_w, rect.top(), right_w, rect.height())
+        if arabic:
+            painter.drawText(side, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, LIST_SAMPLE_AR)
+        else:
+            ui = QFont("Segoe UI")
+            ui.setPixelSize(12)
+            painter.setFont(ui)
+            painter.setPen(MUTED[dark])
+            painter.drawText(side, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "No Arabic letters")
+        painter.restore()
+
+
+class SubtitleStyleSection(QWidget):
+    """The card's body. `pill` is the card header's status pill."""
+    changed = pyqtSignal()
+
+    def __init__(self, pill, parent=None):
+        super().__init__(parent)
+        self.pill = pill
+        self._exe = None
+        self._loading = False
+        self._timer = QTimer(self, singleShot=True, interval=SAVE_DELAY)
+        self._timer.timeout.connect(self.save)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        info = QVBoxLayout()
+        info.setSpacing(0)
+        info.addWidget(BodyLabel("Use my own style"))
+        info.addWidget(muted(CaptionLabel(
+            "Off: every subtitle keeps the look it came with. On: English and Arabic subtitles "
+            "use the font and look below; signs and lines keep their place.")))
+        top.addLayout(info, 1)
+        self.switch = SwitchButton()
+        self.switch.checkedChanged.connect(self._on_change)
+        top.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
+        root.addLayout(top)
+
+        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.columns.setSpacing(20)
+        root.addLayout(self.columns)
+
+        # Fonts
+        fonts = QVBoxLayout()
+        fonts.setSpacing(8)
+        self.search = SearchLineEdit()
+        self.search.setPlaceholderText("Search your fonts")
+        self.search.textChanged.connect(self._filter)
+        fonts.addWidget(self.search)
+        self.font_list = ListWidget()
+        self.font_list.setItemDelegate(FontDelegate(self.font_list))
+        self.font_list.delegate = self.font_list.itemDelegate()
+        self.font_list.setUniformItemSizes(True)
+        self.font_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.font_list.setMinimumHeight(330)
+        self.font_list.currentItemChanged.connect(lambda *_: self._on_change())
+        fonts.addWidget(self.font_list, 1)
+        self._fill_fonts()
+        self.columns.addLayout(fonts, 5)
+
+        # Preview and look
+        right = QVBoxLayout()
+        right.setSpacing(10)
+        self.preview = SubtitlePreview()
+        right.addWidget(self.preview)
+        self.arabic_note = muted(CaptionLabel())
+        self.arabic_note.hide()
+        right.addWidget(self.arabic_note)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(1, 1)
+        row = 0
+
+        def add(label, widget, value=None):
+            nonlocal row
+            grid.addWidget(BodyLabel(label), row, 0)
+            grid.addWidget(widget, row, 1)
+            if value is not None:
+                grid.addWidget(value, row, 2)
+            row += 1
+            return grid.itemAtPosition(row - 1, 0).widget()
+
+        self.size = self._slider(50, 200, 5)
+        self.size_value = self._value_label()
+        add("Size", self.size, self.size_value)
+        self.bold = SwitchButton()
+        self.bold.checkedChanged.connect(self._on_change)
+        add("Bold", self.bold)
+        colour_row = QHBoxLayout()
+        colour_row.setSpacing(12)
+        self.color = ColorPickerButton(QColor(sub_style.DEFAULTS["color"]), "text colour")
+        self.color.colorChanged.connect(self._on_change)
+        self.opacity = self._slider(10, 100, 5)
+        colour_row.addWidget(self.color)
+        colour_row.addWidget(self.opacity, 1)
+        colour_box = QWidget()
+        colour_box.setLayout(colour_row)
+        colour_row.setContentsMargins(0, 0, 0, 0)
+        self.opacity_value = self._value_label()
+        add("Text", colour_box, self.opacity_value)
+
+        self.look = SegmentedWidget()
+        for key, text in (("outline", "Outline"), ("shadow", "Shadow"), ("box", "Box")):
+            self.look.addItem(key, text)
+        self.look.setCurrentItem("outline")
+        self.look.currentItemChanged.connect(lambda _key: self._on_change())
+        add("Look", self.look)
+
+        edge_row = QHBoxLayout()
+        edge_row.setContentsMargins(0, 0, 0, 0)
+        edge_row.setSpacing(12)
+        self.edge = ColorPickerButton(QColor(sub_style.DEFAULTS["edge_color"]), "outline colour")
+        self.edge.colorChanged.connect(self._on_change)
+        self.thickness = self._slider(0, 80, 2)              # tenths of mpv's units
+        edge_row.addWidget(self.edge)
+        edge_row.addWidget(self.thickness, 1)
+        edge_box = QWidget()
+        edge_box.setLayout(edge_row)
+        self.thickness_value = self._value_label()
+        self.edge_label = add("Outline", edge_box, self.thickness_value)
+        self._edge_widgets = (self.edge_label, edge_box, self.thickness_value)
+
+        box_row = QHBoxLayout()
+        box_row.setContentsMargins(0, 0, 0, 0)
+        box_row.setSpacing(12)
+        self.box_color = ColorPickerButton(QColor(sub_style.DEFAULTS["box_color"]), "box colour")
+        self.box_color.colorChanged.connect(self._on_change)
+        self.box_opacity = self._slider(0, 100, 5)
+        box_row.addWidget(self.box_color)
+        box_row.addWidget(self.box_opacity, 1)
+        box_box = QWidget()
+        box_box.setLayout(box_row)
+        self.box_value = self._value_label()
+        box_label = add("Box", box_box, self.box_value)
+        self._box_widgets = (box_label, box_box, self.box_value)
+        right.addLayout(grid)
+        right.addStretch(1)
+        self.columns.addLayout(right, 6)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.status = muted(CaptionLabel())
+        bottom.addWidget(self.status, 1)
+        self.btn_reset = PushButton(FIF.CANCEL, "Reset")
+        self.btn_reset.setToolTip("Back to the default look (white, black outline, each subtitle's own font)")
+        self.btn_reset.clicked.connect(self.reset)
+        self.btn_try = PrimaryPushButton(FIF.PLAY, "Try in mpv.net")
+        self.btn_try.setToolTip("Opens your most recent download in mpv.net with this style")
+        self.btn_try.clicked.connect(self.try_in_player)
+        for b in (self.btn_reset, self.btn_try):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bottom.addWidget(b)
+        root.addLayout(bottom)
+        self._sync()
+
+    # ------------------------------------------------------------ widgets
+
+    def _slider(self, low, high, step):
+        s = Slider(Qt.Orientation.Horizontal)
+        s.setRange(low, high)
+        s.setSingleStep(step)
+        s.setPageStep(step * 4)
+        s.setMinimumWidth(120)
+        s.valueChanged.connect(self._on_change)
+        return s
+
+    @staticmethod
+    def _value_label():
+        label = BodyLabel()
+        label.setMinimumWidth(44)
+        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return label
+
+    def _fill_fonts(self, extra=None):
+        self.font_list.clear()
+        own = QListWidgetItem()
+        own.setData(FONT_ROLE, "")
+        own.setData(Qt.ItemDataRole.AccessibleTextRole, "Each subtitle's own font")
+        self.font_list.addItem(own)
+        fonts = usable_fonts()
+        if extra and extra not in (f for f, _a in fonts):
+            fonts.insert(0, (extra, False))                  # saved, but not installed any more
+        for family, arabic in fonts:
+            item = QListWidgetItem()
+            item.setData(FONT_ROLE, family)
+            item.setData(ARABIC_ROLE, arabic)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, family)
+            item.setToolTip(family)
+            self.font_list.addItem(item)
+
+    def _filter(self, text):
+        text = text.strip().lower()
+        for i in range(self.font_list.count()):
+            item = self.font_list.item(i)
+            family = (item.data(FONT_ROLE) or "").lower()
+            self.font_list.setRowHidden(i, bool(text) and text not in family)
+
+    def _select_font(self, family):
+        for i in range(self.font_list.count()):
+            if (self.font_list.item(i).data(FONT_ROLE) or "") == family:
+                self.font_list.setCurrentRow(i)
+                self.font_list.scrollToItem(self.font_list.item(i))
+                return
+        self._fill_fonts(extra=family)
+        self._select_font(family)
+
+    # ------------------------------------------------------------ state
+
+    def settings(self):
+        item = self.font_list.currentItem()
+        return sub_style.clean({
+            "custom": self.switch.isChecked(),
+            "font": (item.data(FONT_ROLE) if item else "") or "",
+            "scale": self.size.value(),
+            "bold": self.bold.isChecked(),
+            "color": self.color.color.name(),
+            "opacity": self.opacity.value(),
+            "look": self.look.currentRouteKey() or "outline",
+            "edge_color": self.edge.color.name(),
+            "outline": self.thickness.value() / 10 if self.look.currentRouteKey() != "shadow"
+            else self._outline,
+            "shadow": self.thickness.value() / 10 if self.look.currentRouteKey() == "shadow"
+            else self._shadow,
+            "box_color": self.box_color.color.name(),
+            "box_opacity": self.box_opacity.value(),
+        })
+
+    def load(self, settings):
+        """Show `settings` (sub_style.clean()ed) without saving them again."""
+        self._loading = True
+        try:
+            s = sub_style.clean(settings)
+            self._outline, self._shadow = s["outline"], s["shadow"]
+            self.switch.setChecked(s["custom"])
+            self._select_font(s["font"])
+            self.size.setValue(s["scale"])
+            self.bold.setChecked(s["bold"])
+            self.color.setColor(QColor(s["color"]))
+            self.opacity.setValue(s["opacity"])
+            self.look.setCurrentItem(s["look"])
+            self.edge.setColor(QColor(s["edge_color"]))
+            self.thickness.setValue(round((s["shadow"] if s["look"] == "shadow" else s["outline"]) * 10))
+            self.box_color.setColor(QColor(s["box_color"]))
+            self.box_opacity.setValue(s["box_opacity"])
+        finally:
+            self._loading = False
+        self._sync()
+
+    def _on_change(self, *_args):
+        look = self.look.currentRouteKey()
+        if not self._loading and hasattr(self, "_outline"):
+            # One slider serves the outline and the shadow: switching the look
+            # shows that look's own value.
+            if look != getattr(self, "_shown_look", look):
+                self._loading = True
+                self.thickness.setValue(round((self._shadow if look == "shadow" else self._outline) * 10))
+                self._loading = False
+            elif look == "shadow":
+                self._shadow = self.thickness.value() / 10
+            else:
+                self._outline = self.thickness.value() / 10
+        self._shown_look = look
+        self._sync()
+        if not self._loading:
+            self._timer.start()
+            self.changed.emit()
+
+    def _sync(self):
+        if not hasattr(self, "_outline"):
+            self._outline = sub_style.DEFAULTS["outline"]
+            self._shadow = sub_style.DEFAULTS["shadow"]
+        s = self.settings()
+        self.preview.set_settings(s)
+        look = s["look"]
+        self.size_value.setText(f"{s['scale']}%")
+        self.opacity_value.setText(f"{s['opacity']}%")
+        self.thickness_value.setText(f"{self.thickness.value() / 10:.1f}")
+        self.box_value.setText(f"{s['box_opacity']}%")
+        self.edge_label.setText("Shadow" if look == "shadow" else "Outline")
+        for w in self._edge_widgets:
+            w.setVisible(look != "box")
+        for w in self._box_widgets:
+            w.setVisible(look == "box")
+        on = bool(self._exe) and s["custom"]
+        for w in (self.search, self.font_list, self.size, self.bold, self.color, self.opacity, self.look,
+                  self.edge, self.thickness, self.box_color, self.box_opacity, self.btn_reset):
+            w.setEnabled(on)
+        self.switch.setEnabled(bool(self._exe))
+        self.btn_try.setEnabled(bool(self._exe))
+        item = self.font_list.currentItem()
+        lacks = on and s["font"] and item is not None and not item.data(ARABIC_ROLE)
+        self.arabic_note.setText(f"{s['font']} has no Arabic letters, so Windows shows Arabic "
+                                 "subtitles in another font." if lacks else "")
+        self.arabic_note.setVisible(bool(lacks))
+        if not self._exe:
+            self.pill.set_state("off", "Needs mpv.net")
+        else:
+            self.pill.set_state("ok" if s["custom"] else "off", "On" if s["custom"] else "Off")
+
+    # ------------------------------------------------------------ actions
+
+    def refresh(self, exe):
+        """Show what's saved for this mpv.net (None: not installed)."""
+        self._exe = exe
+        self.load(sub_style.read_settings(mpvnet.config_dir(exe)) if exe else sub_style.DEFAULTS)
+        if exe:
+            self.status.setText("Changes apply to the next episode you open in mpv.net.")
+        else:
+            self.status.setText("Install mpv.net first.")
+
+    def save(self):
+        self._timer.stop()
+        if not self._exe:
+            return False
+        cfg = mpvnet.config_dir(self._exe)
+        if not sub_style.write_settings(cfg, self.settings()):
+            self.status.setText(f"Couldn't save to {os.path.join(cfg, sub_style.SETTINGS_FILE)}.")
+            return False
+        mpvnet.ensure_progress_script()          # puts the newest aed-subs.lua in place
+        self.status.setText("Saved. Applies to the next episode you open in mpv.net.")
+        return True
+
+    def reset(self):
+        defaults = dict(sub_style.DEFAULTS, custom=self.switch.isChecked())
+        self.load(defaults)
+        self._timer.start()
+
+    def try_in_player(self):
+        if self._timer.isActive():
+            self.save()
+        folder = app_settings.get("download_dir")
+        path = sub_style.latest_episode(folder)
+        if not path:
+            self.status.setText(f"No downloaded episode found in {folder}.")
+            return None
+        try:
+            mpvnet.open_videos([path])
+        except OSError as e:
+            self.status.setText(f"Couldn't open {os.path.basename(path)}: {e}")
+            return None
+        self.status.setText(f"Opened {os.path.basename(path)} in mpv.net.")
+        return path
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = (QBoxLayout.Direction.TopToBottom if self.width() < STACK_BELOW
+                     else QBoxLayout.Direction.LeftToRight)
+        if self.columns.direction() != direction:
+            self.columns.setDirection(direction)
