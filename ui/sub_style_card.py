@@ -46,11 +46,15 @@ def usable_fonts():
     """[(family, has Arabic letters, can write its own name)] of the fonts
     installed on this PC that can show subtitles. Checked against the font's
     actual letters, not what it claims to support: some list Arabic or Latin
-    and draw empty boxes. Vertical "@" fonts, private ones and fonts with
-    neither Latin nor Arabic letters (symbols, icons) are left out."""
+    and draw empty boxes. Vertical "@" fonts, private ones, fonts with neither
+    Latin nor Arabic letters (symbols, icons) and Windows' old bitmap fonts
+    (.fon: Fixedsys, Terminal, MS Sans Serif...) are left out -- DirectWrite,
+    which mpv.net's subtitles use too, can't open those, and measuring them
+    printed a warning for each."""
     out = []
     for family in QFontDatabase.families():
-        if family.startswith("@") or QFontDatabase.isPrivateFamily(family):
+        if (family.startswith("@") or QFontDatabase.isPrivateFamily(family)
+                or not QFontDatabase.isSmoothlyScalable(family)):
             continue
         font = QFont(family)
         font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)

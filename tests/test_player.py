@@ -368,6 +368,24 @@ class MpvnetTests(unittest.TestCase):
         w.refresh_status()
         self.assertEqual("Off", boxes["opening"].currentText())
 
+    def test_the_font_list_leaves_out_bitmap_fonts(self):
+        """Windows' .fon fonts (Fixedsys, Terminal...) can't be opened by DirectWrite
+        -- nor by mpv.net's subtitles -- and measuring them printed a warning each."""
+        from unittest import mock
+        self._player_tab()                                              # a QApplication
+        from PyQt6.QtGui import QFontDatabase
+        from ui import sub_style_card
+        measured = []
+        real = sub_style_card.QFontMetrics
+        with mock.patch.object(QFontDatabase, "families", return_value=["Fixedsys", "Segoe UI", "@Vertical"]), \
+                mock.patch.object(QFontDatabase, "isSmoothlyScalable", side_effect=lambda f: f != "Fixedsys"), \
+                mock.patch.object(sub_style_card, "QFontMetrics",
+                                  side_effect=lambda font: measured.append(font.family()) or real(font)), \
+                mock.patch.object(sub_style_card, "_has_letters", return_value=True):   # no real fonts here
+            fonts = sub_style_card.usable_fonts()
+        self.assertEqual(["Segoe UI"], [f for f, _arabic, _name in fonts])
+        self.assertEqual(["Segoe UI"], measured)                        # never even measured
+
     def test_subtitle_style_card_saves_what_the_player_applies(self):
         from unittest import mock
         from utils import sub_style
