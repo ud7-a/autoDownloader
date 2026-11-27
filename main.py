@@ -205,6 +205,10 @@ if __name__ == "__main__":
     # "Fusion" instantly removes ugly grey borders from dropdowns
     app.setStyle("Fusion")
 
+    # Scrolling animated at the monitor's refresh rate, not Qt's fixed 60 Hz.
+    from ui import smooth_scroll
+    smooth_scroll.install()
+
     # App icon (title bar, taskbar, Alt-Tab). Resolve from the PyInstaller bundle
     # when frozen, else from the repo.
     from PyQt6.QtGui import QIcon

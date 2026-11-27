@@ -166,8 +166,7 @@ class PlayerWidget(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         # The other tabs' scroll area: one eased animation, drawn at the display's
-        # rate. ScrollArea steps the page from a 60 fps timer instead, which
-        # looked jerky on a high-refresh screen.
+        # rate by ui/smooth_scroll.py (Qt's own animations tick at 60 Hz).
         self.scroll = scroll = SmoothScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.enableTransparentBackground()

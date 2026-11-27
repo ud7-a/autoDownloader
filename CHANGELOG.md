@@ -105,6 +105,12 @@ See [the release guide](docs/RELEASING.md).
   different cut never skips part of the episode.
 - The Library's **Find openings to skip** works with 1 or 2 episodes too.
 
+### 🖱️ Smoother scrolling
+<!-- app: Scrolling now moves at your monitor's refresh rate instead of 60 Hz, so it no longer stutters on fast screens. -->
+- Pages and lists scroll at your monitor's refresh rate instead of a fixed
+  60 frames a second, so scrolling no longer stutters on 144 Hz, 165 Hz or
+  faster screens.
+
 ### 🔤 New: your own subtitle style
 <!-- app: Pick the font, size and look of English and Arabic subtitles in Video Player, with a preview. -->
 - **Video Player → Subtitle style:** pick any font installed on your PC
