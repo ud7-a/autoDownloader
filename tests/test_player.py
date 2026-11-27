@@ -375,9 +375,12 @@ class MpvnetTests(unittest.TestCase):
         sec = w.sub_style
         self.assertEqual("Off", sec.pill.text())                         # nothing saved: each its own
         self.assertFalse(sec.font_list.isEnabled())
+        self.assertTrue(sec.body.isHidden())                            # off: collapsed to the switch
+        self.assertTrue(sec.install_note.isHidden())
         from ui.sub_style_card import FONT_ROLE
         self.assertEqual("", sec.font_list.currentItem().data(FONT_ROLE))     # each subtitle's own font
         sec.switch.setChecked(True)
+        self.assertFalse(sec.body.isHidden())
         sec.load(dict(sec.settings(), font="Georgia"))                 # not installed here: listed anyway
         sec.size.setValue(130)
         sec.look.setCurrentItem("box")

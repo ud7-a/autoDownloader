@@ -6,8 +6,8 @@ the player's aed-subs.lua applies it to English and Arabic subtitles alike."""
 import os
 
 from PyQt6.QtCore import Qt, QTimer, QRectF, QSize, pyqtSignal
-from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen, QTextLayout,
-                         QTextOption)
+from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPainterPath, QPen,
+                         QTextLayout, QTextOption)
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QBoxLayout, QListWidgetItem
 from qfluentwidgets import (BodyLabel, CaptionLabel, SwitchButton, Slider, SearchLineEdit, ListWidget,
                             SegmentedWidget, ColorPickerButton, PushButton, PrimaryPushButton,
@@ -27,6 +27,7 @@ LIST_SAMPLE_AR = "ترجمة عربية"
 SCENE = QColor(47, 56, 68)       # the preview's picture: a mid-dark scene, so outline and box both show
 FONT_ROLE = Qt.ItemDataRole.UserRole
 ARABIC_ROLE = Qt.ItemDataRole.UserRole + 1
+NAME_ROLE = Qt.ItemDataRole.UserRole + 2     # the font can write its own name
 STACK_BELOW = 980                # px of card width: under this the font list goes above the preview
 SAVE_DELAY = 300                 # ms after the last change (a dragged slider saves once)
 
@@ -37,18 +38,28 @@ def muted(label):
     return label
 
 
+def _has_letters(metrics, text):
+    return all(metrics.inFontUcs4(ord(c)) for c in text if not c.isspace())
+
+
 def usable_fonts():
-    """[(family, has Arabic letters)] of the fonts installed on this PC that can
-    show subtitles: vertical "@" fonts, private ones and symbol fonts
-    (Wingdings) left out."""
+    """[(family, has Arabic letters, can write its own name)] of the fonts
+    installed on this PC that can show subtitles. Checked against the font's
+    actual letters, not what it claims to support: some list Arabic or Latin
+    and draw empty boxes. Vertical "@" fonts, private ones and fonts with
+    neither Latin nor Arabic letters (symbols, icons) are left out."""
     out = []
     for family in QFontDatabase.families():
         if family.startswith("@") or QFontDatabase.isPrivateFamily(family):
             continue
-        systems = QFontDatabase.writingSystems(family)
-        arabic = QFontDatabase.WritingSystem.Arabic in systems
-        if arabic or QFontDatabase.WritingSystem.Latin in systems:
-            out.append((family, arabic))
+        font = QFont(family)
+        font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)
+        metrics = QFontMetrics(font)
+        latin = _has_letters(metrics, "AaBbEeSs")
+        arabic = (QFontDatabase.WritingSystem.Arabic in QFontDatabase.writingSystems(family)
+                  and _has_letters(metrics, LIST_SAMPLE_AR))
+        if latin or arabic:
+            out.append((family, arabic, _has_letters(metrics, family)))
     return out
 
 
@@ -84,6 +95,11 @@ def text_lines(text, font, rtl=False, max_width=100000.0):
                 glyph_path = raw.pathForGlyph(glyph)
                 glyph_path.translate(pos)
                 path.addPath(glyph_path)
+        # Joined Arabic letters overlap where they connect: as separate outlines
+        # the overlaps filled as holes (odd-even rule) and the outline look drew
+        # seams inside words. One merged outline, filled by winding, has neither.
+        path.setFillRule(Qt.FillRule.WindingFill)
+        path = path.simplified()
         left = path.boundingRect().left() if not path.isEmpty() else 0
         path.translate(-left, -line.y())
         out.append((path, path.boundingRect().width(), line.height()))
@@ -200,12 +216,18 @@ class FontDelegate(ListItemDelegate):
         sample.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)   # its own letters, not a fallback's
         right_w = rect.width() * 0.42
         name_rect = rect.adjusted(0, 0, -right_w - 12, 0)
-        painter.setFont(sample)
+        if index.data(NAME_ROLE) is False:              # e.g. an Arabic-only font: name in the UI font
+            name_font = QFont("Segoe UI")
+            name_font.setPixelSize(15)
+            painter.setFont(name_font)
+        else:
+            painter.setFont(sample)
         painter.setPen(fg)
         name = painter.fontMetrics().elidedText(family, Qt.TextElideMode.ElideRight, int(name_rect.width()))
         painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
         side = QRectF(rect.right() - right_w, rect.top(), right_w, rect.height())
         if arabic:
+            painter.setFont(sample)
             painter.drawText(side, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, LIST_SAMPLE_AR)
         else:
             ui = QFont("Segoe UI")
@@ -238,17 +260,23 @@ class SubtitleStyleSection(QWidget):
         info.setSpacing(0)
         info.addWidget(BodyLabel("Use my own style"))
         info.addWidget(muted(CaptionLabel(
-            "Off: every subtitle keeps the look it came with. On: English and Arabic subtitles "
-            "use the font and look below; signs and lines keep their place.")))
+            "Off: every subtitle keeps the look it came with. On: pick a font and look for "
+            "English and Arabic subtitles; signs and lines keep their place.")))
         top.addLayout(info, 1)
         self.switch = SwitchButton()
         self.switch.checkedChanged.connect(self._on_change)
         top.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
         root.addLayout(top)
 
+        # Everything below the switch: hidden while the style is off.
+        self.body = QWidget()
+        body = QVBoxLayout(self.body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(14)
+        root.addWidget(self.body)
         self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.columns.setSpacing(20)
-        root.addLayout(self.columns)
+        body.addLayout(self.columns)
 
         # Fonts
         fonts = QVBoxLayout()
@@ -362,7 +390,10 @@ class SubtitleStyleSection(QWidget):
         for b in (self.btn_reset, self.btn_try):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bottom.addWidget(b)
-        root.addLayout(bottom)
+        body.addLayout(bottom)
+        # Without mpv.net the body is hidden too: this says why.
+        self.install_note = muted(CaptionLabel("Install mpv.net first."))
+        root.addWidget(self.install_note)
         self._sync()
 
     # ------------------------------------------------------------ widgets
@@ -390,12 +421,13 @@ class SubtitleStyleSection(QWidget):
         own.setData(Qt.ItemDataRole.AccessibleTextRole, "Each subtitle's own font")
         self.font_list.addItem(own)
         fonts = usable_fonts()
-        if extra and extra not in (f for f, _a in fonts):
-            fonts.insert(0, (extra, False))                  # saved, but not installed any more
-        for family, arabic in fonts:
+        if extra and extra not in (f for f, _a, _n in fonts):
+            fonts.insert(0, (extra, False, True))            # saved, but not installed any more
+        for family, arabic, own_name in fonts:
             item = QListWidgetItem()
             item.setData(FONT_ROLE, family)
             item.setData(ARABIC_ROLE, arabic)
+            item.setData(NAME_ROLE, own_name)
             item.setData(Qt.ItemDataRole.AccessibleTextRole, family)
             item.setToolTip(family)
             self.font_list.addItem(item)
@@ -499,6 +531,8 @@ class SubtitleStyleSection(QWidget):
             w.setEnabled(on)
         self.switch.setEnabled(bool(self._exe))
         self.btn_try.setEnabled(bool(self._exe))
+        self.body.setVisible(on)                         # off: the card collapses to the switch
+        self.install_note.setVisible(not self._exe)
         item = self.font_list.currentItem()
         lacks = on and s["font"] and item is not None and not item.data(ARABIC_ROLE)
         self.arabic_note.setText(f"{s['font']} has no Arabic letters, so Windows shows Arabic "
@@ -515,10 +549,7 @@ class SubtitleStyleSection(QWidget):
         """Show what's saved for this mpv.net (None: not installed)."""
         self._exe = exe
         self.load(sub_style.read_settings(mpvnet.config_dir(exe)) if exe else sub_style.DEFAULTS)
-        if exe:
-            self.status.setText("Changes apply to the next episode you open in mpv.net.")
-        else:
-            self.status.setText("Install mpv.net first.")
+        self.status.setText("Changes apply to the next episode you open in mpv.net.")
 
     def save(self):
         self._timer.stop()
