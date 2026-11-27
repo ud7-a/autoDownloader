@@ -368,6 +368,20 @@ class MpvnetTests(unittest.TestCase):
         w.refresh_status()
         self.assertEqual("Off", boxes["opening"].currentText())
 
+    def test_the_preview_sizes_fonts_like_libass(self):
+        """libass takes an ASS font size as the line's height (ascent + descent),
+        Qt as the em: the preview drew text ~15-25% bigger than mpv.net did."""
+        self._player_tab()                                              # a QApplication
+        from PyQt6.QtGui import QFontMetricsF
+        from ui import sub_style_card
+        for size in (24, 52, 90):
+            m = QFontMetricsF(sub_style_card.libass_font("Arial", size))
+            self.assertAlmostEqual(size, m.ascent() + m.descent(), delta=size * 0.05 + 1)
+        self.assertEqual(26, sub_style_card.DIALOGUE_SIZE)               # the episodes' dialogue style
+        from unittest import mock
+        with mock.patch.object(sub_style_card, "has_family", lambda f: False):
+            self.assertEqual("Arial", sub_style_card.own_font())         # what libass shows without Roboto
+
     def test_the_font_list_leaves_out_bitmap_fonts(self):
         """Windows' .fon fonts (Fixedsys, Terminal...) can't be opened by DirectWrite
         -- nor by mpv.net's subtitles -- and measuring them printed a warning each."""

@@ -6,8 +6,8 @@ the player's aed-subs.lua applies it to English and Arabic subtitles alike."""
 import os
 
 from PyQt6.QtCore import Qt, QTimer, QRectF, QSize, pyqtSignal
-from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPainterPath, QPen,
-                         QTextLayout, QTextOption)
+from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QPainter, QPainterPath,
+                         QPen, QTextLayout, QTextOption)
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QBoxLayout, QListWidgetItem
 from qfluentwidgets import (BodyLabel, CaptionLabel, SwitchButton, Slider, SearchLineEdit, ListWidget,
                             SegmentedWidget, ColorPickerButton, PushButton, PrimaryPushButton,
@@ -21,6 +21,7 @@ MUTED = (QColor(96, 96, 96), QColor(160, 160, 160))   # (light, dark) theme text
 # The font Crunchyroll's subtitles and the app's Arabic files use: what "each
 # subtitle's own font" looks like in most episodes.
 OWN_FONT = "Roboto Medium"
+DIALOGUE_SIZE = 26               # the dialogue style's font size (BottomCenter, 360-line scripts)
 SAMPLE_EN = "Glad to be here, Senpai."
 SAMPLE_AR = "سعيدة لوجودي هنا يا سينباي."
 LIST_SAMPLE_AR = "ترجمة عربية"
@@ -110,11 +111,36 @@ def text_lines(text, font, rtl=False, max_width=100000.0):
     return out
 
 
+def box_pad(unit):
+    """The box look's padding around the letters: aed-subs.lua's Outline 2 (720 units)."""
+    return max(1.0, 2 * unit)
+
+
+def own_font():
+    """The font "each subtitle's own font" shows in: Roboto Medium, or what
+    mpv's libass picks when it isn't installed -- Arial (seen in mpv 0.41)."""
+    return OWN_FONT if has_family(OWN_FONT) else "Arial"
+
+
+def libass_font(family, size_px, bold=False):
+    """`family` at an ASS font size of `size_px`. libass takes the size as the
+    whole line's height (the font's ascent + descent), Qt as the em, which is
+    smaller -- so the same number drew the text about 15% too big."""
+    font = QFont(family)
+    font.setBold(bool(bold))
+    font.setPixelSize(100)
+    metrics = QFontMetricsF(font)
+    cell = metrics.ascent() + metrics.descent()
+    font.setPixelSize(max(6, round(size_px * 100 / cell)) if cell > 0 else max(6, round(size_px)))
+    return font
+
+
 class SubtitlePreview(QWidget):
-    """An English and an Arabic line drawn the way the player shows them: the
-    bottom of a 16:9 picture as wide as the preview, the text sized in
-    proportion to it (28 units of a 360-line script, like the episodes' own
-    subtitles)."""
+    """An English and an Arabic line drawn the way mpv.net shows them: the
+    bottom of a 16:9 picture as wide as the preview, the episodes' dialogue
+    style (26 units of a 360-line script, 23 from the bottom), sized the way
+    libass sizes fonts, the two lines stacked like two subtitles at once.
+    Measured against frames from mpv 0.41 (vo=image) at 1280x720."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -143,13 +169,14 @@ class SubtitlePreview(QWidget):
         p.fillRect(frame, SCENE)
         s = self._look()
         h = frame.width() * 9 / 16                       # the whole picture's height
-        family = s["font"] if s["custom"] and s["font"] else (OWN_FONT if has_family(OWN_FONT) else "Segoe UI")
-        font = QFont(family)
-        font.setPixelSize(max(9, round(28 / 360 * h * s["scale"] / 100)))
-        font.setBold(bool(s["bold"]))
+        family = s["font"] if s["custom"] and s["font"] else own_font()
+        font = libass_font(family, DIALOGUE_SIZE / 360 * h * s["scale"] / 100, s["bold"])
         unit = h / 720                                   # mpv's sizes are px of a 720-line picture
         bottom = frame.bottom() - 23 / 360 * h           # the episodes' bottom margin
         max_width = frame.width() - 2 * 20 / 360 * h     # and side margins
+        # libass stacks two subtitles by their boxes, which take in the outline
+        # (or the box's padding) above and below the letters.
+        border = {"outline": s["outline"] * unit, "box": box_pad(unit), "shadow": 0}[s["look"]]
         for text, rtl in ((SAMPLE_EN, False), (SAMPLE_AR, True)):   # bottom subtitle first
             lines = text_lines(text, font, rtl, max_width)
             top = bottom - sum(height for _path, _w, height in lines)
@@ -159,7 +186,7 @@ class SubtitlePreview(QWidget):
                 path.translate(x, y)
                 self._draw_line(p, path, QRectF(x, y, width, height), s, unit)
                 y += height
-            bottom = top - 6 * unit
+            bottom = top - 2 * border                    # the next one: right above, borders apart
         p.end()
 
     @staticmethod
@@ -171,8 +198,8 @@ class SubtitlePreview(QWidget):
         if s["look"] == "box":
             back = QColor(s["box_color"])
             back.setAlphaF(s["box_opacity"] / 100)
-            pad = max(2.0, 2 * unit)
-            p.fillRect(box.adjusted(-pad * 2, -pad, pad * 2, pad), back)
+            pad = box_pad(unit)
+            p.fillRect(box.adjusted(-pad, -pad, pad, pad), back)
         elif s["look"] == "shadow":
             offset = s["shadow"] * unit
             p.fillPath(path.translated(offset, offset), edge)
@@ -210,8 +237,9 @@ class FontDelegate(ListItemDelegate):
             ui.setPixelSize(12)
             painter.setFont(ui)
             painter.setPen(MUTED[dark])
-            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                             f"{OWN_FONT} in most episodes")
+            note = (f"{OWN_FONT} in most episodes" if has_family(OWN_FONT)
+                    else f"{OWN_FONT} in most episodes, shown as Arial (not installed)")
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, note)
             painter.restore()
             return
         arabic = index.data(ARABIC_ROLE)
