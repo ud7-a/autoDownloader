@@ -57,12 +57,16 @@ def usable_fonts():
         if (family.startswith("@") or QFontDatabase.isPrivateFamily(family)
                 or not QFontDatabase.isSmoothlyScalable(family)):
             continue
+        systems = QFontDatabase.writingSystems(family)
         font = QFont(family)
         font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)
         metrics = QFontMetrics(font)
-        latin = _has_letters(metrics, "AaBbEeSs")
-        arabic = (QFontDatabase.WritingSystem.Arabic in QFontDatabase.writingSystems(family)
-                  and _has_letters(metrics, LIST_SAMPLE_AR))
+        # Symbol fonts (Wingdings, Webdings, AGA Arabesque) draw pictures where
+        # the Latin letters go, so having those glyphs isn't enough.
+        symbol = (QFontDatabase.WritingSystem.Symbol in systems
+                  and QFontDatabase.WritingSystem.Latin not in systems)
+        latin = not symbol and _has_letters(metrics, "AaBbEeSs")
+        arabic = QFontDatabase.WritingSystem.Arabic in systems and _has_letters(metrics, LIST_SAMPLE_AR)
         if latin or arabic:
             out.append((family, arabic, _has_letters(metrics, family)))
     return out
@@ -122,16 +126,28 @@ def own_font():
     return OWN_FONT if has_family(OWN_FONT) else "Arial"
 
 
-def libass_font(family, size_px, bold=False):
+def arabic_family(family):
+    """The font mpv.net shows Arabic in for `family`: itself when it has Arabic
+    letters, else Arial -- libass's fallback (measured: a Roboto Medium Arabic
+    line came out exactly as wide as an Arial one, in mpv 0.41)."""
+    font = QFont(family)
+    font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)
+    return family if _has_letters(QFontMetrics(font), SAMPLE_AR) else "Arial"
+
+
+def libass_font(family, size_px, bold=False, spacing_px=0.0):
     """`family` at an ASS font size of `size_px`. libass takes the size as the
     whole line's height (the font's ascent + descent), Qt as the em, which is
-    smaller -- so the same number drew the text about 15% too big."""
+    smaller -- so the same number drew the text about 15% too big.
+    `spacing_px` is added after every letter, like ASS's Spacing."""
     font = QFont(family)
     font.setBold(bool(bold))
     font.setPixelSize(100)
     metrics = QFontMetricsF(font)
     cell = metrics.ascent() + metrics.descent()
     font.setPixelSize(max(6, round(size_px * 100 / cell)) if cell > 0 else max(6, round(size_px)))
+    if spacing_px:
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing_px)
     return font
 
 
@@ -170,15 +186,20 @@ class SubtitlePreview(QWidget):
         s = self._look()
         h = frame.width() * 9 / 16                       # the whole picture's height
         family = s["font"] if s["custom"] and s["font"] else own_font()
-        font = libass_font(family, DIALOGUE_SIZE / 360 * h * s["scale"] / 100, s["bold"])
         unit = h / 720                                   # mpv's sizes are px of a 720-line picture
+        size = DIALOGUE_SIZE / 360 * h * s["scale"] / 100
+        # Letter spacing grows with the size in libass, and aed-subs.lua leaves
+        # it off for Arabic (libass would pull the letters apart).
+        spacing = s["spacing"] * unit * s["scale"] / 100 if s["custom"] else 0
+        fonts = {False: libass_font(family, size, s["bold"], spacing),
+                 True: libass_font(arabic_family(family), size, s["bold"])}
         bottom = frame.bottom() - 23 / 360 * h           # the episodes' bottom margin
         max_width = frame.width() - 2 * 20 / 360 * h     # and side margins
         # libass stacks two subtitles by their boxes, which take in the outline
         # (or the box's padding) above and below the letters.
         border = {"outline": s["outline"] * unit, "box": box_pad(unit), "shadow": 0}[s["look"]]
         for text, rtl in ((SAMPLE_EN, False), (SAMPLE_AR, True)):   # bottom subtitle first
-            lines = text_lines(text, font, rtl, max_width)
+            lines = text_lines(text, fonts[rtl], rtl, max_width)
             top = bottom - sum(height for _path, _w, height in lines)
             y = top
             for path, width, height in lines:
@@ -358,6 +379,9 @@ class SubtitleStyleSection(QWidget):
         self.bold = SwitchButton()
         self.bold.checkedChanged.connect(self._on_change)
         add("Bold", self.bold)
+        self.spacing = self._slider(-20, 80, 1)              # tenths of mpv's units
+        self.spacing_value = self._value_label()
+        add("Letter spacing", self.spacing, self.spacing_value)
         colour_row = QHBoxLayout()
         colour_row.setSpacing(12)
         self.color = ColorPickerButton(QColor(sub_style.DEFAULTS["color"]), "text colour")
@@ -489,6 +513,7 @@ class SubtitleStyleSection(QWidget):
             "font": (item.data(FONT_ROLE) if item else "") or "",
             "scale": self.size.value(),
             "bold": self.bold.isChecked(),
+            "spacing": self.spacing.value() / 10,
             "color": self.color.color.name(),
             "opacity": self.opacity.value(),
             "look": self.look.currentRouteKey() or "outline",
@@ -511,6 +536,7 @@ class SubtitleStyleSection(QWidget):
             self._select_font(s["font"])
             self.size.setValue(s["scale"])
             self.bold.setChecked(s["bold"])
+            self.spacing.setValue(round(s["spacing"] * 10))
             self.color.setColor(QColor(s["color"]))
             self.opacity.setValue(s["opacity"])
             self.look.setCurrentItem(s["look"])
@@ -549,6 +575,7 @@ class SubtitleStyleSection(QWidget):
         self.preview.set_settings(s)
         look = s["look"]
         self.size_value.setText(f"{s['scale']}%")
+        self.spacing_value.setText(f"{s['spacing']:+.1f}" if s["spacing"] else "0")
         self.opacity_value.setText(f"{s['opacity']}%")
         self.thickness_value.setText(f"{self.thickness.value() / 10:.1f}")
         self.box_value.setText(f"{s['box_opacity']}%")
@@ -558,7 +585,8 @@ class SubtitleStyleSection(QWidget):
         for w in self._box_widgets:
             w.setVisible(look == "box")
         on = bool(self._exe) and s["custom"]
-        for w in (self.search, self.font_list, self.size, self.bold, self.color, self.opacity, self.look,
+        for w in (self.search, self.font_list, self.size, self.bold, self.spacing, self.color, self.opacity,
+                  self.look,
                   self.edge, self.thickness, self.box_color, self.box_opacity, self.btn_reset):
             w.setEnabled(on)
         self.switch.setEnabled(bool(self._exe))
@@ -566,10 +594,16 @@ class SubtitleStyleSection(QWidget):
         self.body.setVisible(on)                         # off: the card collapses to the switch
         self.install_note.setVisible(not self._exe)
         item = self.font_list.currentItem()
-        lacks = on and s["font"] and item is not None and not item.data(ARABIC_ROLE)
-        self.arabic_note.setText(f"{s['font']} has no Arabic letters, so Windows shows Arabic "
-                                 "subtitles in another font." if lacks else "")
-        self.arabic_note.setVisible(bool(lacks))
+        notes = []
+        if on and s["font"] and item is not None and not item.data(ARABIC_ROLE):
+            notes.append(f"{s['font']} has no Arabic letters, so mpv.net shows Arabic subtitles in Arial.")
+        elif on and not s["font"] and arabic_family(own_font()) == "Arial" and own_font() != "Arial":
+            notes.append(f"{own_font()} has no Arabic letters, so mpv.net shows Arabic subtitles in Arial.")
+        if on and s["spacing"]:
+            notes.append("Letter spacing is for English subtitles only: mpv.net would pull Arabic "
+                         "letters apart, so Arabic keeps its normal spacing.")
+        self.arabic_note.setText(" ".join(notes))
+        self.arabic_note.setVisible(bool(notes))
         if not self._exe:
             self.pill.set_state("off", "Needs mpv.net")
         else:

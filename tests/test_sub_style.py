@@ -84,6 +84,9 @@ class SubStyleTests(unittest.TestCase):
         self.assertRegex(lua, r'register_event\("file-loaded", function\(\)\s*\n\s*options\.read_options')
         self.assertIn("sub-ass-style-overrides", lua)
         self.assertIn("PlayResY", lua)
+        # Letter spacing breaks Arabic in libass (unjoined, reversed): off on Arabic tracks.
+        self.assertRegex(lua, r"if track and is_arabic\(track\) then spacing = 0 end")
+        self.assertIn('"sub-spacing"', lua)
 
 
 if __name__ == "__main__":

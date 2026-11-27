@@ -19,6 +19,7 @@ DEFAULTS = {
     "font": "",               # "" keeps each subtitle's own font
     "scale": 100,             # % of the subtitle's own size
     "bold": False,
+    "spacing": 0.0,           # extra space after each letter, mpv units (px of a 720-line picture)
     "color": "#FFFFFF",
     "opacity": 100,           # % of the text
     "look": "outline",
@@ -29,7 +30,7 @@ DEFAULTS = {
     "box_opacity": 60,
 }
 LIMITS = {"scale": (50, 200), "opacity": (10, 100), "outline": (0.0, 8.0), "shadow": (0.0, 8.0),
-          "box_opacity": (0, 100)}
+          "box_opacity": (0, 100), "spacing": (-2.0, 8.0)}
 _COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 # Characters that would break the conf line or mpv's comma-separated overrides.
 _FONT_BAD = re.compile(r"[,=\r\n#]")

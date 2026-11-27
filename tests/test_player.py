@@ -415,12 +415,15 @@ class MpvnetTests(unittest.TestCase):
         self.assertFalse(sec.body.isHidden())
         sec.load(dict(sec.settings(), font="Georgia"))                 # not installed here: listed anyway
         sec.size.setValue(130)
+        sec.spacing.setValue(25)                                        # 2.5: English only
+        self.assertIn("English subtitles only", sec.arabic_note.text())
         sec.look.setCurrentItem("box")
         sec.box_opacity.setValue(75)
         self.assertTrue(sec.save())
         saved = sub_style.read_settings(self.cfg)
-        self.assertEqual((True, "Georgia", 130, "box", 75),
-                         (saved["custom"], saved["font"], saved["scale"], saved["look"], saved["box_opacity"]))
+        self.assertEqual((True, "Georgia", 130, 2.5, "box", 75),
+                         (saved["custom"], saved["font"], saved["scale"], saved["spacing"], saved["look"],
+                          saved["box_opacity"]))
         self.assertEqual("On", sec.pill.text())
         self.assertTrue(os.path.isfile(os.path.join(self.cfg, "scripts", "aed-subs.lua")))
         self.assertFalse(os.path.exists(os.path.join(self.cfg, "mpv.conf")))   # mpv.conf untouched
