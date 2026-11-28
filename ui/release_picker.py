@@ -280,10 +280,11 @@ class ReleasePickerDialog(MessageBoxBase):
             empty = BodyLabel("No release matches these filters.")
             empty.setStyleSheet(f"color: {MUTED};")
             self.list_layout.insertWidget(0, empty)
-        # Preselect: the first with Arabic in the file, else SeaDex's best, else
-        # the most seeded.
+        # Preselect: the first with Arabic in the file, else a well-seeded SeaDex
+        # pick (core.torrent.seadex_tier), else the most seeded.
+        from core.torrent import seadex_tier
         first = next((row for row in self.rows if row.release.get("arabic") is True),
-                     next((row for row in self.rows if row.release.get("seadex") == "best"),
+                     next((row for row in self.rows if seadex_tier(row.release) < 2),
                           self.rows[0] if self.rows else None))
         self._pick(first)
 

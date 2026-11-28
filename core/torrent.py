@@ -35,6 +35,9 @@ TIMEOUT = 20
 TRUSTED = ("Erai-raws", "SubsPlease")      # reliable weekly releases, in this order
 MATCH = 0.85                               # how close a release's name must be
 ARABIC_CHECKS = 3                          # Nyaa pages read per episode for subtitle lists
+# A SeaDex pick goes first only with this many seeders: below it a big Blu-ray
+# file (1-3 GB) can crawl, so it's ranked like any other release.
+SEADEX_MIN_SEEDERS = 10
 
 
 class TorrentError(Exception):
@@ -156,6 +159,15 @@ def size_bytes(text):
     return int(float(m.group(1)) * 1024 ** " KMGT".index(m.group(2).upper()))
 
 
+def seadex_tier(r):
+    """0: SeaDex's best pick, well seeded; 1: a SeaDex alternative, well seeded
+    (first when the best one isn't); 2: anything else, a thinly seeded SeaDex
+    pick included."""
+    if r.get("seadex") and r.get("seeders", 0) >= SEADEX_MIN_SEEDERS:
+        return 0 if r["seadex"] == "best" else 1
+    return 2
+
+
 def candidates(releases, names, season, ep, quality="1080p", prefer=None):
     """The releases of this very episode, best first: the wanted resolution, then
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
@@ -173,7 +185,7 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None):
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
                 r.get("cat", "1_2") != "1_2",             # English subs before other languages
                 bool(prefer.get("source")) and r.get("source", "nyaa") != prefer["source"],
-                r.get("seadex") != "best",                # the community's pick for a finished show
+                seadex_tier(r),                           # the community's pick, if well seeded
                 trusted, -r["seeders"])
     return sorted(hits, key=rank)
 
@@ -259,9 +271,8 @@ def list_releases(names, season, ep, get=_get, gap=1.0):
     Nyaa's and Torrentio's, most seeded first, each with "arabic": True / False /
     None (not looked at): named in its title (or Torrentio's language flags), or
     listed on its Nyaa page for the best few MultiSub ones."""
-    # SeaDex's best pick on top, its alternatives next, then by seeders.
-    out = sorted(_all_releases(names, season, ep, get, gap),
-                 key=lambda r: ({"best": 0, "alt": 1}.get(r.get("seadex"), 2), -r["seeders"]))
+    # Well-seeded SeaDex picks on top (seadex_tier), then by seeders.
+    out = sorted(_all_releases(names, season, ep, get, gap), key=lambda r: (seadex_tier(r), -r["seeders"]))
     checks = ARABIC_CHECKS * 2
     for r in out:
         if r["arabic_title"]:

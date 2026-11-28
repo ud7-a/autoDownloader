@@ -120,13 +120,27 @@ class RankingTests(unittest.TestCase):
         return r
 
     def test_seadex_best_beats_the_weekly_groups_but_not_a_picked_one(self):
-        rows = [self.rel("SubsPlease", seeders=900), self.rel("PMR", source="seadex", seadex="best", seeders=5),
-                self.rel("Alt", source="seadex", seadex="alt", seeders=40)]
-        self.assertEqual("PMR", torrent.candidates(rows, ["Show"], 1, 2)[0]["group"])
+        rows = [self.rel("SubsPlease", seeders=900), self.rel("PMR", source="seadex", seadex="best", seeders=66),
+                self.rel("Alt", source="seadex", seadex="alt", seeders=110)]
+        self.assertEqual(["PMR", "Alt", "SubsPlease"], [r["group"] for r in torrent.candidates(rows, ["Show"], 1, 2)])
         picked = torrent.candidates(rows, ["Show"], 1, 2, prefer={"group": "SubsPlease", "res": "1080p"})
         self.assertEqual("SubsPlease", picked[0]["group"])
         self.assertEqual("PMR", torrent.candidates(rows, ["Show"], 1, 2,
                                                    prefer=torrent.preference(rows[1]))[0]["group"])
+
+    def test_a_thinly_seeded_pick_gives_way(self):
+        """Under SEADEX_MIN_SEEDERS a 1-3 GB Blu-ray file can crawl: a well-seeded
+        SeaDex alternative goes first, else the usual ranking (trusted groups)."""
+        weak_best = self.rel("PMR", source="seadex", seadex="best", seeders=torrent.SEADEX_MIN_SEEDERS - 1)
+        strong_alt = self.rel("Alt", source="seadex", seadex="alt", seeders=40)
+        weak_alt = self.rel("Alt", source="seadex", seadex="alt", seeders=3)
+        sp = self.rel("SubsPlease", seeders=900)
+        self.assertEqual(["Alt", "SubsPlease", "PMR"],
+                         [r["group"] for r in torrent.candidates([weak_best, strong_alt, sp], ["Show"], 1, 2)])
+        self.assertEqual("SubsPlease", torrent.candidates([weak_best, weak_alt, sp], ["Show"], 1, 2)[0]["group"])
+        at_floor = dict(weak_best, seeders=torrent.SEADEX_MIN_SEEDERS)
+        self.assertEqual("PMR", torrent.candidates([at_floor, strong_alt, sp], ["Show"], 1, 2)[0]["group"])
+        self.assertEqual([0, 1, 2, 2], [torrent.seadex_tier(r) for r in (at_floor, strong_alt, weak_best, sp)])
 
     def test_sources_are_merged_and_errors_judged(self):
         sd = [self.rel("PMR", source="seadex", seadex="best", hash="c" * 40)]
