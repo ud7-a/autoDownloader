@@ -203,13 +203,21 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
                 os.makedirs(temp_dir, exist_ok=True)
                 try:
+                    file_index = release.get("file_index")
                     if release.get("torrent"):
                         source = os.path.join(temp_dir, "release.torrent")
+                        data = get(release["torrent"])
                         with open(source, "wb") as f:
-                            f.write(get(release["torrent"]))
+                            f.write(data)
+                        if release.get("source") == "seadex":
+                            # A season pack: this episode's file, found by name.
+                            from core import seadex
+                            file_index = seadex.file_index(data, release["filename"])
+                            if file_index is None:
+                                raise torrent.TorrentError("its file isn't in the season's torrent")
                     else:
                         source = release["magnet"]          # Torrentio: no .torrent file
-                    ok = download_torrent(ep, source, temp_dir, task_id, file_index=release.get("file_index"))
+                    ok = download_torrent(ep, source, temp_dir, task_id, file_index=file_index)
                 except (torrent.TorrentError, OSError, KeyError) as e:
                     status(f"❌ Ep {ep}: {e}", "#e74c3c")
                     ok = False

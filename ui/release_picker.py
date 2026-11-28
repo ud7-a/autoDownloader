@@ -42,6 +42,14 @@ def meta_line(r):
     return " · ".join(p for p in parts if p)
 
 
+def seadex_line(r):
+    """'Best release on SeaDex · dual audio', or '' for releases not on SeaDex."""
+    if not r.get("seadex"):
+        return ""
+    text = "Best release on SeaDex" if r["seadex"] == "best" else "Alternative on SeaDex"
+    return text + (" · dual audio" if r.get("dual_audio") else "") + " · from the season's torrent"
+
+
 def arabic_line(r):
     """(text, has Arabic) for a row's subtitle line."""
     if r.get("arabic") is True:
@@ -85,13 +93,22 @@ class ReleaseRow(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(4)
-        title = QLabel(release["title"])
+        # Scene-style names (Show.S01E03.1080p.BluRay...) have no spaces: let
+        # them break after dots and underscores instead of widening the list.
+        title = QLabel(release["title"].replace(".", ".​").replace("_", "_​"))
         title.setWordWrap(True)
         title.setStyleSheet("font-size: 13px; font-weight: 600; background: transparent;")
         lay.addWidget(title)
         meta = QLabel(meta_line(release))
         meta.setStyleSheet(f"font-size: 12px; color: {MUTED}; background: transparent;")
         lay.addWidget(meta)
+        if seadex_line(release):
+            pick = QLabel(seadex_line(release))
+            pick.setToolTip("SeaDex (releases.moe): the anime community's pick of the best release "
+                            "of a finished show")
+            colour = ACCENT if release.get("seadex") == "best" else MUTED
+            pick.setStyleSheet(f"font-size: 12px; color: {colour}; background: transparent;")
+            lay.addWidget(pick)
         text, arabic = arabic_line(release)
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -179,7 +196,7 @@ class ReleasePickerDialog(MessageBoxBase):
         state.setContentsMargins(0, 8, 0, 8)
         self.ring = IndeterminateProgressRing()
         self.ring.setFixedSize(22, 22)
-        self.state_text = BodyLabel(f"Looking for Ep {ep} on Nyaa and Torrentio...")
+        self.state_text = BodyLabel(f"Looking for Ep {ep} on SeaDex, Nyaa and Torrentio...")
         self.retry = PushButton(FIF.SYNC, "Try again")
         self.retry.hide()
         state.addWidget(self.ring)
@@ -202,7 +219,7 @@ class ReleasePickerDialog(MessageBoxBase):
         self.retry.hide()
         self.ring.show()
         self.state.show()
-        self.state_text.setText(f"Looking for Ep {self.ep} on Nyaa and Torrentio...")
+        self.state_text.setText(f"Looking for Ep {self.ep} on SeaDex, Nyaa and Torrentio...")
         self.thread = ReleaseSearch(*self._args, lister=self._lister)
         self.thread.found.connect(self._found)
         self.thread.failed.connect(self._failed)
@@ -263,9 +280,11 @@ class ReleasePickerDialog(MessageBoxBase):
             empty = BodyLabel("No release matches these filters.")
             empty.setStyleSheet(f"color: {MUTED};")
             self.list_layout.insertWidget(0, empty)
-        # Preselect: the first with Arabic in the file, else the most seeded.
+        # Preselect: the first with Arabic in the file, else SeaDex's best, else
+        # the most seeded.
         first = next((row for row in self.rows if row.release.get("arabic") is True),
-                     self.rows[0] if self.rows else None)
+                     next((row for row in self.rows if row.release.get("seadex") == "best"),
+                          self.rows[0] if self.rows else None))
         self._pick(first)
 
     def _pick(self, row):

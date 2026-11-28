@@ -48,8 +48,8 @@ def _get(url, timeout=TIMEOUT):
             return resp.read()
     except (urllib.error.URLError, OSError, ValueError) as e:
         host = urllib.parse.urlsplit(url).hostname or ""
-        site = next((name for key, name in (("torrentio", "Torrentio"), ("kitsu", "Kitsu"))
-                     if key in host), "Nyaa")
+        site = next((name for key, name in (("torrentio", "Torrentio"), ("kitsu", "Kitsu"),
+                                            ("releases.moe", "SeaDex")) if key in host), "Nyaa")
         raise TorrentError(f"{site} couldn't be reached ({type(e).__name__})") from e
 
 
@@ -161,9 +161,10 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None):
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
     trusted group, then the most seeders. Nothing nobody seeds."""
     prefer = prefer or {}
-    # Torrentio's releases are already this show's (asked by its Kitsu id).
+    # Torrentio's and SeaDex's releases are already this show's (asked by its
+    # Kitsu / AniList id).
     hits = [r for r in releases if r["ep"] == ep and r["season"] == season and r["seeders"] > 0
-            and (r.get("source") == "torrentio" or same_show(r["name"], names))]
+            and (r.get("source") in ("torrentio", "seadex") or same_show(r["name"], names))]
 
     def rank(r):
         trusted = TRUSTED.index(r["group"]) if r["group"] in TRUSTED else len(TRUSTED)
@@ -172,6 +173,7 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None):
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
                 r.get("cat", "1_2") != "1_2",             # English subs before other languages
                 bool(prefer.get("source")) and r.get("source", "nyaa") != prefer["source"],
+                r.get("seadex") != "best",                # the community's pick for a finished show
                 trusted, -r["seeders"])
     return sorted(hits, key=rank)
 
@@ -221,22 +223,35 @@ def _torrentio_releases(names, season, ep, get):
     return torrentio.releases(names, season, ep, get)
 
 
+def _seadex_releases(names, season, ep, get):
+    from core import seadex
+    return seadex.releases(names, season, ep, get)
+
+
 def _all_releases(names, season, ep, get, gap):
-    """Nyaa's releases, then Torrentio's that Nyaa doesn't have (same info hash).
-    One of the two failing is fine; both failing raises the first error."""
-    errors, found = [], []
-    for search_ in (lambda: _episode_releases(names, season, ep, get, gap),
-                    lambda: _torrentio_releases(names, season, ep, get)):
+    """SeaDex's picks (finished shows), Nyaa's releases, then Torrentio's -- each
+    info hash once, the first source's copy kept. One source failing is fine;
+    Nyaa and Torrentio both failing raises, unless SeaDex found the episode
+    (it has nothing for most airing shows, so its silence proves nothing)."""
+    errors, found = {}, []
+    for key, search_ in (("seadex", lambda: _seadex_releases(names, season, ep, get)),
+                         ("nyaa", lambda: _episode_releases(names, season, ep, get, gap)),
+                         ("torrentio", lambda: _torrentio_releases(names, season, ep, get))):
         try:
             found.append(search_())
         except TorrentError as e:
-            errors.append(e)
+            errors[key] = e
             found.append([])
-    if len(errors) == 2:
-        raise errors[0]
-    nyaa, more = found
-    seen = {r["hash"].lower() for r in nyaa if r.get("hash")}
-    return nyaa + [r for r in more if r["hash"] not in seen]
+    if "nyaa" in errors and "torrentio" in errors and not found[0]:
+        raise errors["nyaa"]
+    out, seen = [], set()
+    for r in (r for group in found for r in group):
+        h = (r.get("hash") or "").lower()
+        if h and h in seen:
+            continue
+        seen.add(h)
+        out.append(r)
+    return out
 
 
 def list_releases(names, season, ep, get=_get, gap=1.0):
@@ -244,7 +259,9 @@ def list_releases(names, season, ep, get=_get, gap=1.0):
     Nyaa's and Torrentio's, most seeded first, each with "arabic": True / False /
     None (not looked at): named in its title (or Torrentio's language flags), or
     listed on its Nyaa page for the best few MultiSub ones."""
-    out = sorted(_all_releases(names, season, ep, get, gap), key=lambda r: -r["seeders"])
+    # SeaDex's best pick on top, its alternatives next, then by seeders.
+    out = sorted(_all_releases(names, season, ep, get, gap),
+                 key=lambda r: ({"best": 0, "alt": 1}.get(r.get("seadex"), 2), -r["seeders"]))
     checks = ARABIC_CHECKS * 2
     for r in out:
         if r["arabic_title"]:

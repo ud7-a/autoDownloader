@@ -67,6 +67,11 @@ See [the release guide](docs/RELEASING.md).
   line, so girls are spoken of and to in the feminine (ماذا ستفعلين؟، أنا
   سعيدة). Torrent episodes no longer go to the
   website for want of Arabic; it only takes episodes no torrent has.
+- **Best releases of finished shows:** the release list now shows
+  [SeaDex](https://releases.moe)'s pick for a finished anime (the
+  community's best Blu-ray encode, often with fixed subtitles) at the top,
+  marked "Best release on SeaDex". Each episode downloads just its own file
+  from the season's torrent. Airing shows are unchanged.
 - More SubDL subtitles fit: one made for a release with a different cut,
   frame rate or lots of on-screen effects is re-timed to your episode
   ([alass](https://github.com/kaegi/alass)) instead of being skipped for a

@@ -1,0 +1,196 @@
+"""core/seadex.py: SeaDex's best releases of finished shows, in the Torrent source."""
+import json
+import os
+import unittest
+from unittest import mock
+
+from core import seadex, torrent
+
+FILES = [{"name": "NCED 01 (BD Remux 1080p AVC FLAC) [PMR].mkv", "length": 1},
+         {"name": "Show - S01E01 (BD Remux 1080p AVC FLAC AAC) [Dual Audio] [PMR].mkv", "length": 3 * 2 ** 30},
+         {"name": "Show - S01E02 (BD Remux 1080p AVC FLAC AAC) [Dual Audio] [PMR].mkv", "length": 3 * 2 ** 30},
+         {"name": "Show - S01E02.ass", "length": 10}]
+ENTRY = {"items": [{"notes": "PMR is the BD remux", "incomplete": False, "expand": {"trs": [
+    {"tracker": "AB", "url": "/torrents.php?id=1", "isBest": True, "releaseGroup": "PMR", "files": FILES,
+     "infoHash": "a" * 40},
+    {"tracker": "Nyaa", "url": "https://nyaa.si/view/111", "isBest": False, "releaseGroup": "Alt",
+     "dualAudio": False, "infoHash": "B" * 40,
+     "files": [{"name": "[Alt] Show - 02v2 (BD 1080p) [AB12CD34].mkv", "length": 2 ** 30}]},
+    {"tracker": "Nyaa", "url": "https://nyaa.si/view/222", "isBest": True, "releaseGroup": "PMR",
+     "dualAudio": True, "infoHash": "c" * 40, "files": FILES}]}}]}
+MAPPINGS = {"data": [{"attributes": {"externalSite": "myanimelist/anime", "externalId": "1"}},
+                     {"attributes": {"externalSite": "anilist/anime", "externalId": "139587"}}]}
+
+
+def page(seeders):
+    return (f'<div class="col-md-1">Seeders:</div><div class="col-md-5"><span style="color: green;">'
+            f'{seeders}</span></div>').encode()
+
+
+def fake_get(calls=None):
+    def get(url, timeout=None):
+        if calls is not None:
+            calls.append(url)
+        if "mappings" in url:
+            return json.dumps(MAPPINGS).encode()
+        if "releases.moe" in url:
+            return json.dumps(ENTRY).encode()
+        if url == "https://nyaa.si/view/111":
+            return page(40)
+        if url == "https://nyaa.si/view/222":
+            return page(12)
+        raise AssertionError(url)
+    return get
+
+
+def bencode(v):
+    if isinstance(v, int):
+        return b"i%de" % v
+    if isinstance(v, (bytes, str)):
+        v = v.encode() if isinstance(v, str) else v
+        return b"%d:%s" % (len(v), v)
+    if isinstance(v, list):
+        return b"l" + b"".join(bencode(x) for x in v) + b"e"
+    return b"d" + b"".join(bencode(k) + bencode(v[k]) for k in sorted(v)) + b"e"
+
+
+class SeaDexTests(unittest.TestCase):
+    def setUp(self):
+        for cache in (seadex._ANILIST, seadex._ENTRIES, seadex._SEEDS):
+            cache.clear()
+            self.addCleanup(cache.clear)
+        p = mock.patch("core.torrentio.kitsu_id", return_value="45242")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_episode_file_in_a_season_pack(self):
+        self.assertEqual(2, seadex.episode_file(FILES, 1, 2)[0])       # not the .ass, not NCED 01
+        self.assertIsNone(seadex.episode_file(FILES, 1, 7))
+        self.assertIsNone(seadex.episode_file([FILES[0]], 1, 1))        # an extra is never episode 1
+        pack = [{"name": "Show S03E02 [1080p].mkv"}, {"name": "Show S02E02 [1080p].mkv"}]
+        self.assertEqual(1, seadex.episode_file(pack, 2, 2)[0])         # this season's file wins
+        self.assertEqual(0, seadex.episode_file(pack, 4, 2)[0])         # else another season's
+        long = [{"name": "[A&C] One Piece S10E01 (0337) (WEB HEVC 1080p) [F161A3B0].mkv"}]
+        self.assertEqual(0, seadex.episode_file(long, 1, 337)[0])       # by its absolute number
+        self.assertEqual("Made.in.Abyss.S01E05.1080p.BluRay-Flugel.mkv", seadex.episode_file(
+            [{"name": "Made in Abyss/Made.in.Abyss.S01E05.1080p.BluRay-Flugel.mkv"}], 1, 5)[1]["name"])
+
+    def test_releases_come_from_the_seasons_anilist_entry(self):
+        calls = []
+        rows = seadex.releases(["Show"], 1, 2, fake_get(calls))
+        self.assertEqual(["PMR", "Alt"], [r["group"] for r in rows])     # best first; the AB one skipped
+        best = rows[0]
+        self.assertEqual(("seadex", "best", True, 12, "1080p", "3.00 GiB"),
+                         (best["source"], best["seadex"], best["dual_audio"], best["seeders"], best["res"],
+                          best["size"]))
+        self.assertEqual("https://nyaa.si/download/222.torrent", best["torrent"])
+        self.assertEqual(FILES[2]["name"], best["filename"])
+        self.assertEqual("b" * 40, rows[1]["hash"])                      # lower-case, like Nyaa's
+        self.assertTrue(any("filter=alID=139587" in c for c in calls))
+        calls.clear()
+        seadex.releases(["Show"], 1, 1, fake_get(calls))
+        self.assertFalse(any("releases.moe" in c or "nyaa.si/view" in c for c in calls))   # cached
+
+    def test_a_show_seadex_doesnt_know(self):
+        def get(url, timeout=None):
+            return json.dumps({"items": []} if "releases.moe" in url else MAPPINGS).encode()
+        self.assertEqual([], seadex.releases(["Show"], 1, 2, get))
+        with mock.patch("core.torrentio.kitsu_id", return_value=None):
+            seadex._ANILIST.clear()
+            self.assertEqual([], seadex.releases(["Show"], 1, 2, mock.Mock(side_effect=AssertionError)))
+
+    def test_the_file_index_aria2c_selects(self):
+        multi = bencode({"info": {"name": "Show S1", "files": [
+            {"path": ["Extras", "NCED 01.mkv"], "length": 1},
+            {"path": ["Show - S01E01.mkv"], "length": 2},
+            {"path": ["Show - S01E02.mkv"], "path.utf-8": ["Show - S01E02.mkv"], "length": 3}]}})
+        self.assertEqual(2, seadex.file_index(multi, "Show - S01E02.mkv"))
+        self.assertEqual(1, seadex.file_index(multi, "Show - S01E01.mkv"))
+        self.assertIsNone(seadex.file_index(multi, "Show - S01E05.mkv"))
+        single = bencode({"info": {"name": "Show - S01E01.mkv", "length": 5}})
+        self.assertEqual(0, seadex.file_index(single, "Show - S01E01.mkv"))
+        self.assertIsNone(seadex.file_index(b"<html>not a torrent</html>", "x"))
+
+
+class RankingTests(unittest.TestCase):
+    def rel(self, group, **kw):
+        r = {"group": group, "name": "Show", "season": 1, "ep": 2, "res": "1080p", "codec": "", "seeders": 50,
+             "cat": "1_2", "hash": group.lower() * 4, "multisub": False, "arabic_title": False}
+        r.update(kw)
+        return r
+
+    def test_seadex_best_beats_the_weekly_groups_but_not_a_picked_one(self):
+        rows = [self.rel("SubsPlease", seeders=900), self.rel("PMR", source="seadex", seadex="best", seeders=5),
+                self.rel("Alt", source="seadex", seadex="alt", seeders=40)]
+        self.assertEqual("PMR", torrent.candidates(rows, ["Show"], 1, 2)[0]["group"])
+        picked = torrent.candidates(rows, ["Show"], 1, 2, prefer={"group": "SubsPlease", "res": "1080p"})
+        self.assertEqual("SubsPlease", picked[0]["group"])
+        self.assertEqual("PMR", torrent.candidates(rows, ["Show"], 1, 2,
+                                                   prefer=torrent.preference(rows[1]))[0]["group"])
+
+    def test_sources_are_merged_and_errors_judged(self):
+        sd = [self.rel("PMR", source="seadex", seadex="best", hash="c" * 40)]
+        nyaa = [self.rel("SubsPlease")]
+        tio = [self.rel("PMR", source="torrentio", hash="c" * 40), self.rel("Other", source="torrentio")]
+        with mock.patch.object(torrent, "_seadex_releases", return_value=sd), \
+                mock.patch.object(torrent, "_episode_releases", return_value=nyaa), \
+                mock.patch.object(torrent, "_torrentio_releases", return_value=tio):
+            got = torrent._all_releases(["Show"], 1, 2, None, 0)
+        self.assertEqual([("PMR", "seadex"), ("SubsPlease", None), ("Other", "torrentio")],
+                         [(r["group"], r.get("source")) for r in got])           # same hash once
+        down = mock.Mock(side_effect=torrent.TorrentError("Nyaa couldn't be reached"))
+        with mock.patch.object(torrent, "_seadex_releases", return_value=sd), \
+                mock.patch.object(torrent, "_episode_releases", down), \
+                mock.patch.object(torrent, "_torrentio_releases", down):
+            self.assertEqual(sd, torrent._all_releases(["Show"], 1, 2, None, 0))  # SeaDex still helps
+        with mock.patch.object(torrent, "_seadex_releases", return_value=[]), \
+                mock.patch.object(torrent, "_episode_releases", down), \
+                mock.patch.object(torrent, "_torrentio_releases", down):
+            with self.assertRaises(torrent.TorrentError):
+                torrent._all_releases(["Show"], 1, 2, None, 0)
+
+
+class PickerTests(unittest.TestCase):
+    def test_seadex_rows_say_so(self):
+        from ui.release_picker import seadex_line
+        self.assertEqual("Best release on SeaDex · dual audio · from the season's torrent",
+                         seadex_line({"seadex": "best", "dual_audio": True}))
+        self.assertEqual("Alternative on SeaDex · from the season's torrent", seadex_line({"seadex": "alt"}))
+        self.assertEqual("", seadex_line({"group": "SubsPlease"}))
+
+
+class EngineTests(unittest.TestCase):
+    def test_a_seadex_episode_downloads_only_its_file(self):
+        """The season's .torrent is fetched, and aria2c gets that episode's file index."""
+        import shutil
+        import tempfile
+        from core import torrent_engine as te
+        tmp = tempfile.mkdtemp(prefix="aed_seadex_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        data = bencode({"info": {"name": "Pack", "files": [{"path": ["Show - S01E01.mkv"], "length": 1},
+                                                           {"path": ["Show - S01E02.mkv"], "length": 1}]}})
+        release = {"title": "Show - S01E02.mkv", "group": "PMR", "hash": "c" * 40, "source": "seadex",
+                   "torrent": "https://nyaa.si/download/222.torrent", "filename": "Show - S01E02.mkv",
+                   "file_index": None, "seeders": 5}
+        seen = {}
+
+        def download(ep, source, temp_dir, task_id, file_index=None):
+            seen["file_index"], seen["source"] = file_index, source
+            with open(os.path.join(temp_dir, "Show - S01E02.mkv"), "wb") as f:
+                f.write(b"video")
+            return True
+        with mock.patch.object(te.torrent, "find_release", return_value=release), \
+                mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
+                mock.patch.object(te, "download_torrent", side_effect=download), \
+                mock.patch.object(te.os.path, "exists", side_effect=lambda p: True if p == te.ARIA2C_PATH
+                                  else os.path.lexists(p)), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value=None), \
+                mock.patch.object(te, "_finish"), mock.patch.object(te, "_finish_alerts"):
+            te.run_torrent_task("Show", [2], tmp, "", "", 0, get=lambda url: data)
+        self.assertEqual(1, seen["file_index"])                       # the 2nd file: --select-file=2
+        self.assertTrue(seen["source"].endswith("release.torrent"))
+        self.assertTrue(os.path.isfile(os.path.join(tmp, "Show", "Show Ep2.mkv")))
+
+
+if __name__ == "__main__":
+    unittest.main()
