@@ -25,12 +25,13 @@
 local options = require "mp.options"
 local utils = require "mp.utils"
 
-local o = {arabic = true, custom = false, font = "", scale = 100, bold = false,
+local o = {arabic = true, japanese = true, custom = false, font = "", scale = 100, bold = false,
            color = "#FFFFFF", opacity = 100, look = "outline", edge_color = "#000000",
            outline = 2.6, shadow = 2.0, box_color = "#000000", box_opacity = 60}
 options.read_options(o, "aed-subs")
 
 local CODES = {ar = true, ara = true, arb = true}
+local JAPANESE = {ja = true, jpn = true, jp = true}
 local FOLDER = "Subtitles"
 
 -- What mpv.conf set, put back when the style is turned off.
@@ -60,6 +61,28 @@ local function load_file()
             mp.commandv("sub-add", sub, "auto", "Arabic", "ar")
             return
         end
+    end
+end
+
+-- Dual-audio releases (Japanese + an English dub) don't all put Japanese
+-- first: switch to the Japanese track as the file opens. A dub-only file has
+-- none and is left alone. japanese=no in script-opts/aed-subs.conf turns it off.
+local function is_japanese(t)
+    if JAPANESE[(t.lang or ""):lower()] then return true end
+    return (t.title or ""):lower():find("japanese", 1, true) ~= nil
+end
+
+local function choose_audio()
+    if not o.japanese then return end
+    local first
+    for _, t in ipairs(mp.get_property_native("track-list") or {}) do
+        if t.type == "audio" then
+            if t.selected and is_japanese(t) then return end     -- already Japanese
+            if not first and is_japanese(t) then first = t end
+        end
+    end
+    if first then
+        mp.set_property_number("aid", first.id)
     end
 end
 
@@ -163,6 +186,7 @@ end
 
 mp.register_event("file-loaded", function()
     options.read_options(o, "aed-subs")               -- the app may have changed it since
+    choose_audio()
     choose()
     apply_style()
 end)

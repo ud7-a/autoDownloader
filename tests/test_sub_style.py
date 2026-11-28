@@ -32,7 +32,7 @@ class SubStyleTests(unittest.TestCase):
         path = os.path.join(self.cfg, sub_style.SETTINGS_FILE)
         os.makedirs(os.path.dirname(path))
         with open(path, "w", encoding="utf-8") as f:
-            f.write("arabic=no\n# my note\nspacing=2.0\n")                # spacing: a removed option
+            f.write("arabic=no\njapanese=no\n# my note\nspacing=2.0\n")   # spacing: a removed option
         self.assertEqual(sub_style.DEFAULTS, sub_style.read_settings(self.cfg))
         want = dict(sub_style.DEFAULTS, custom=True, font="Georgia", scale=120, look="box", box_opacity=75)
         self.assertTrue(sub_style.write_settings(self.cfg, want))
@@ -40,7 +40,8 @@ class SubStyleTests(unittest.TestCase):
         self.assertEqual(want, sub_style.read_settings(self.cfg))
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        self.assertIn("arabic=no\n", text)                                 # the other option stays
+        self.assertIn("arabic=no\n", text)                                 # the other options stay
+        self.assertIn("japanese=no\n", text)
         self.assertIn("# my note\n", text)
         self.assertEqual(1, text.count("font=Georgia\n"))
         self.assertIn("custom=yes\n", text)
@@ -86,6 +87,13 @@ class SubStyleTests(unittest.TestCase):
         self.assertIn("sub-ass-style-overrides", lua)
         self.assertIn("PlayResY", lua)
         self.assertNotIn("Spacing=", lua)                                # letter spacing was removed
+        # Japanese voices in dual-audio releases, as the file opens (japanese=no turns it off).
+        self.assertEqual("true", found["japanese"].strip())
+        self.assertRegex(lua, r'choose_audio\(\)\s*\n\s*choose\(\)')
+        self.assertIn('mp.set_property_number("aid", first.id)', lua)
+        conf = os.path.join(os.path.dirname(LUA), "..", "mpv.conf")
+        with open(conf, encoding="utf-8") as f:
+            self.assertIn("\nalang=ja,jpn\n", f.read())
 
 
 if __name__ == "__main__":

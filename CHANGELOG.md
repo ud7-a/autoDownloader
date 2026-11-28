@@ -67,6 +67,9 @@ See [the release guide](docs/RELEASING.md).
   line, so girls are spoken of and to in the feminine (ماذا ستفعلين؟، أنا
   سعيدة). Torrent episodes no longer go to the
   website for want of Arabic; it only takes episodes no torrent has.
+- **Japanese voices by default:** in releases with an English dub too
+  ("dual audio"), mpv.net now starts on the Japanese track, even when the
+  release lists the dub first. Dub-only files are left as they are.
 - **Best releases of finished shows:** the release list now shows
   [SeaDex](https://releases.moe)'s pick for a finished anime (the
   community's best Blu-ray encode, often with fixed subtitles) at the top,
