@@ -235,10 +235,11 @@ class PlayerWidget(QWidget):
 
     @staticmethod
     def _divider():
-        line = QFrame()
-        line.setFixedHeight(1)
-        line.setStyleSheet("background:rgba(255,255,255,0.07);border:none;")
-        return line
+        """A gap between a card's groups -- space, not a hairline rule."""
+        gap = QFrame()
+        gap.setFixedHeight(4)
+        gap.setStyleSheet("background:transparent;border:none;")
+        return gap
 
     def _build_player_card(self):
         card, body, self.player_pill, self.lbl_player_path = self._card(

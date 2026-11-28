@@ -720,6 +720,7 @@ class DownloaderWidget(QWidget):
         where.setSpacing(6)
         self.lbl_saving_to = QLabel()
         self.lbl_saving_to.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_saving_to.setWordWrap(True)
         self.lbl_saving_to.setStyleSheet("color: #9a9a9a; font-size: 12px; background: transparent;")
         where.addWidget(self.lbl_saving_to, 1)
         btn_change_dir = TransparentPushButton(FIF.FOLDER, "Change")
@@ -781,7 +782,10 @@ class DownloaderWidget(QWidget):
         # Where from is a setting now (Settings > Downloads), so the page says it.
         where = ("a torrent first, the website as a backup" if self.download_source() == "torrent"
                  else "the website")
-        self.lbl_saving_to.setText((f"Saving to {folder}" if folder else "No download folder set")
+        # Break points after each folder: one long run of characters set the
+        # page's minimum width and pushed its right edge out of the window.
+        shown = folder.replace("\\", "\\​") if folder else ""
+        self.lbl_saving_to.setText((f"Saving to {shown}" if folder else "No download folder set")
                                    + f" · from {where}")
         self._refresh_overview()
 
