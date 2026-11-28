@@ -15,6 +15,8 @@ import re
 SETTINGS_FILE = os.path.join("script-opts", "aed-subs.conf")
 LOOKS = ("outline", "shadow", "box")
 DEFAULTS = {
+    "arabic": True,           # switch to the Arabic subtitle track as a file opens
+    "japanese": True,         # switch to the Japanese audio track (dual-audio releases)
     "custom": False,          # off: every subtitle keeps its own look
     "font": "",               # "" keeps each subtitle's own font
     "scale": 100,             # % of the subtitle's own size

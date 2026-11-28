@@ -405,7 +405,8 @@ class MpvnetTests(unittest.TestCase):
         from utils import sub_style
         w, _state = self._player_tab()
         sec = w.sub_style
-        self.assertEqual("Off", sec.pill.text())                         # nothing saved: each its own
+        self.assertTrue(sec.pill.isHidden())                            # mpv.net there: nothing to flag
+        self.assertTrue(sec.arabic.isChecked() and sec.japanese.isChecked())   # both on by default
         self.assertFalse(sec.font_list.isEnabled())
         self.assertTrue(sec.body.isHidden())                            # off: collapsed to the switch
         self.assertTrue(sec.install_note.isHidden())
@@ -421,7 +422,13 @@ class MpvnetTests(unittest.TestCase):
         saved = sub_style.read_settings(self.cfg)
         self.assertEqual((True, "Georgia", 130, "box", 75),
                          (saved["custom"], saved["font"], saved["scale"], saved["look"], saved["box_opacity"]))
-        self.assertEqual("On", sec.pill.text())
+        # Japanese audio and Arabic subtitles: switches here, saved for the player script.
+        sec.japanese.setChecked(False)
+        self.assertTrue(sec.save())
+        self.assertEqual((True, False), (sub_style.read_settings(self.cfg)["arabic"],
+                                         sub_style.read_settings(self.cfg)["japanese"]))
+        self.assertFalse(sec.status.isHidden())                         # confirms, even with the style off
+        sec.japanese.setChecked(True)
         self.assertTrue(os.path.isfile(os.path.join(self.cfg, "scripts", "aed-subs.lua")))
         self.assertFalse(os.path.exists(os.path.join(self.cfg, "mpv.conf")))   # mpv.conf untouched
         self.assertIn("no Arabic letters", sec.arabic_note.text())

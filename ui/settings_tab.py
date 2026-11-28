@@ -1,10 +1,11 @@
 """Settings: every preference in one place, at the bottom of the sidebar.
 
-The Downloader asks only what to download (anime, source, episodes). Its
-preferences -- folder, concurrent downloads, the hidden browser, the FHD/HD
-choice, the Watchlist's source, the SubDL key, sounds and notifications -- are
-built by the Downloader itself (same widgets, same code, ui/downloader_tab.py)
-into panels this page shows. The Watchlist's cloud notifications card comes here
+The Downloader asks only what to download (anime, episodes). Its preferences --
+folder, concurrent downloads, the hidden browser, where episodes come from, the
+FHD/HD choice; the subtitle keys and machine translation; sounds and
+notifications -- are built by the Downloader itself (same widgets, same code,
+ui/downloader_tab.py) into panels this page shows. How subtitles look and which
+audio plays live on the Video Player tab. The Watchlist's cloud notifications card comes here
 the same way. The Profile Manager (XPaths, automation steps) has no sidebar
 item: it opens from here.
 """
@@ -48,6 +49,11 @@ class SettingsWidget(QWidget):
         lay.addWidget(heading("Downloads", first=True))
         lay.addWidget(downloader.download_settings)
         downloader.download_settings.show()
+
+        # Where Arabic subtitles come from (how they look and play: Video Player).
+        lay.addWidget(heading("Subtitles"))
+        lay.addWidget(downloader.subtitle_settings)
+        downloader.subtitle_settings.show()
 
         lay.addWidget(heading("Notifications"))
         lay.addWidget(downloader.notify_settings)

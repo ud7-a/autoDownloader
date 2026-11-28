@@ -301,19 +301,30 @@ class SubtitleStyleSection(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(14)
 
-        top = QHBoxLayout()
-        top.setSpacing(12)
-        info = QVBoxLayout()
-        info.setSpacing(0)
-        info.addWidget(BodyLabel("Use my own style"))
-        info.addWidget(muted(CaptionLabel(
+        def switch_row(title, caption):
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            info = QVBoxLayout()
+            info.setSpacing(0)
+            info.addWidget(BodyLabel(title))
+            info.addWidget(muted(CaptionLabel(caption)))
+            row.addLayout(info, 1)
+            switch = SwitchButton()
+            switch.checkedChanged.connect(self._on_change)
+            row.addWidget(switch, 0, Qt.AlignmentFlag.AlignTop)
+            root.addLayout(row)
+            return switch
+
+        self.arabic = switch_row(
+            "Arabic subtitles first",
+            "When an episode has Arabic subtitles, they're on as it starts.")
+        self.japanese = switch_row(
+            "Japanese audio first",
+            "In releases that also have an English dub, the Japanese voices play.")
+        self.switch = switch_row(
+            "Use my own subtitle style",
             "Off: every subtitle keeps the look it came with. On: pick a font and look for "
-            "English and Arabic subtitles; signs and lines keep their place.")))
-        top.addLayout(info, 1)
-        self.switch = SwitchButton()
-        self.switch.checkedChanged.connect(self._on_change)
-        top.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
-        root.addLayout(top)
+            "English and Arabic subtitles; signs and lines keep their place.")
 
         # Everything below the switch: hidden while the style is off.
         self.body = QWidget()
@@ -426,8 +437,7 @@ class SubtitleStyleSection(QWidget):
 
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
-        self.status = muted(CaptionLabel())
-        bottom.addWidget(self.status, 1)
+        bottom.addStretch(1)
         self.btn_reset = PushButton(FIF.CANCEL, "Reset")
         self.btn_reset.setToolTip("Back to the default look (white, black outline, each subtitle's own font)")
         self.btn_reset.clicked.connect(self.reset)
@@ -438,6 +448,10 @@ class SubtitleStyleSection(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bottom.addWidget(b)
         body.addLayout(bottom)
+        # Below everything, shown whether the style part is open or not: what was
+        # saved, and when it takes effect.
+        self.status = muted(CaptionLabel())
+        root.addWidget(self.status)
         # Without mpv.net the body is hidden too: this says why.
         self.install_note = muted(CaptionLabel("Install mpv.net first."))
         root.addWidget(self.install_note)
@@ -500,6 +514,8 @@ class SubtitleStyleSection(QWidget):
     def settings(self):
         item = self.font_list.currentItem()
         return sub_style.clean({
+            "arabic": self.arabic.isChecked(),
+            "japanese": self.japanese.isChecked(),
             "custom": self.switch.isChecked(),
             "font": (item.data(FONT_ROLE) if item else "") or "",
             "scale": self.size.value(),
@@ -522,6 +538,8 @@ class SubtitleStyleSection(QWidget):
         try:
             s = sub_style.clean(settings)
             self._outline, self._shadow = s["outline"], s["shadow"]
+            self.arabic.setChecked(s["arabic"])
+            self.japanese.setChecked(s["japanese"])
             self.switch.setChecked(s["custom"])
             self._select_font(s["font"])
             self.size.setValue(s["scale"])
@@ -576,10 +594,12 @@ class SubtitleStyleSection(QWidget):
         for w in (self.search, self.font_list, self.size, self.bold, self.color, self.opacity, self.look,
                   self.edge, self.thickness, self.box_color, self.box_opacity, self.btn_reset):
             w.setEnabled(on)
-        self.switch.setEnabled(bool(self._exe))
+        for w in (self.switch, self.arabic, self.japanese):
+            w.setEnabled(bool(self._exe))
         self.btn_try.setEnabled(bool(self._exe))
-        self.body.setVisible(on)                         # off: the card collapses to the switch
+        self.body.setVisible(on)                         # off: the card collapses to the switches
         self.install_note.setVisible(not self._exe)
+        self.status.setVisible(bool(self._exe))
         item = self.font_list.currentItem()
         notes = []
         if on and s["font"] and item is not None and not item.data(ARABIC_ROLE):
@@ -588,10 +608,10 @@ class SubtitleStyleSection(QWidget):
             notes.append(f"{own_font()} has no Arabic letters, so mpv.net shows Arabic subtitles in Arial.")
         self.arabic_note.setText(" ".join(notes))
         self.arabic_note.setVisible(bool(notes))
-        if not self._exe:
-            self.pill.set_state("off", "Needs mpv.net")
-        else:
-            self.pill.set_state("ok" if s["custom"] else "off", "On" if s["custom"] else "Off")
+        # The header pill only speaks up when something is missing: with three
+        # switches in the card, one "On/Off" would say nothing useful.
+        self.pill.set_state("off", "Needs mpv.net")
+        self.pill.setVisible(not self._exe)
 
     # ------------------------------------------------------------ actions
 
@@ -614,7 +634,8 @@ class SubtitleStyleSection(QWidget):
         return True
 
     def reset(self):
-        defaults = dict(sub_style.DEFAULTS, custom=self.switch.isChecked())
+        defaults = dict(sub_style.DEFAULTS, custom=self.switch.isChecked(), arabic=self.arabic.isChecked(),
+                        japanese=self.japanese.isChecked())
         self.load(defaults)
         self._timer.start()
 

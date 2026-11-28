@@ -33,15 +33,16 @@ class SubStyleTests(unittest.TestCase):
         os.makedirs(os.path.dirname(path))
         with open(path, "w", encoding="utf-8") as f:
             f.write("arabic=no\njapanese=no\n# my note\nspacing=2.0\n")   # spacing: a removed option
-        self.assertEqual(sub_style.DEFAULTS, sub_style.read_settings(self.cfg))
-        want = dict(sub_style.DEFAULTS, custom=True, font="Georgia", scale=120, look="box", box_opacity=75)
+        self.assertEqual(dict(sub_style.DEFAULTS, arabic=False, japanese=False), sub_style.read_settings(self.cfg))
+        want = dict(sub_style.DEFAULTS, arabic=False, japanese=False, custom=True, font="Georgia", scale=120,
+                    look="box", box_opacity=75)
         self.assertTrue(sub_style.write_settings(self.cfg, want))
         self.assertTrue(sub_style.write_settings(self.cfg, want))          # twice: no duplicate lines
         self.assertEqual(want, sub_style.read_settings(self.cfg))
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        self.assertIn("arabic=no\n", text)                                 # the other options stay
-        self.assertIn("japanese=no\n", text)
+        self.assertEqual(1, text.count("arabic=no\n"))                     # saved once, not twice
+        self.assertEqual(1, text.count("japanese=no\n"))
         self.assertIn("# my note\n", text)
         self.assertEqual(1, text.count("font=Georgia\n"))
         self.assertIn("custom=yes\n", text)

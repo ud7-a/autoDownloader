@@ -160,7 +160,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
         saved, quality = saved_preference(app_settings)
         subdl_key = app_settings.get("subdl_api_key", "")
         deepl_key = app_settings.get("deepl_api_key", "")
-        gemini_key = app_settings.get("gemini_api_key", "")
+        gemini_key, machine = arabic_subs.translation_choice(app_settings)
     prefer = prefer or saved
     if prefer and prefer.get("res"):
         quality = prefer["res"]
@@ -244,7 +244,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             try:
                 subs_from[ep] = arabic_subs.ensure_arabic(
                     target, names, season, ep, subdl_key, deepl_key, release["group"],
-                    status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key)
+                    status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key, machine=machine)
             except Exception:
                 traceback.print_exc()
                 subs_from[ep] = None

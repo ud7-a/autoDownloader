@@ -367,6 +367,7 @@ def make_mkv(path, arabic=False, lines=(("Hello", 1.0), ("{\\an8}Second\\Nline",
     tracks += ebml(b"\xAE", ebml(b"\xD7", 9) + ebml(b"\x83", 2) + ebml(b"\x86", "A_PCM/INT/LIT")
                    + ebml(b"\xE1", ebml(b"\xB5", struct.pack(">d", 8000.0)) + ebml(b"\x9F", 1)
                           + ebml(b"\x62\x64", 16)))
+
     def group(i, text, rel):
         return ebml(b"\xA0", ebml(b"\xA1", block(2, rel, f"{i},0,Default,,0,0,0,,{text}".encode()))
                     + ebml(b"\x9B", 2000))
@@ -1141,7 +1142,7 @@ class EngineTests(unittest.TestCase):
         from types import SimpleNamespace
         from ui.downloader_tab import DownloaderWidget
         with mock.patch.dict("ui.downloader_tab.sites_data", {"Show": {"episode_bounds": [1, 8]}}):
-            fake = SimpleNamespace(combo_source=True, download_source=lambda: "site")
+            fake = SimpleNamespace(combo_episode_source=True, download_source=lambda: "site")
             self.assertEqual((1, 8), DownloaderWidget._profile_limits(fake, "Show"))
             fake.download_source = lambda: "torrent"
             self.assertIsNone(DownloaderWidget._profile_limits(fake, "Show"))
@@ -1205,23 +1206,38 @@ class DownloaderTabTests(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
         cls._app = QApplication.instance() or QApplication([])
 
-    def test_source_choice_shows_the_torrent_settings_and_starts_the_torrent_run(self):
+    def test_one_source_setting_and_the_subtitles_panel(self):
+        """Where episodes come from is one setting (both keys); the Downloader page
+        doesn't ask. The subtitle keys show Set / Missing; the translation choice
+        is saved."""
         from ui import downloader_tab as dt
         from utils.config import app_settings
+        saved = {k: app_settings.get(k) for k in ("subdl_api_key", "gemini_api_key", "machine_translation",
+                                                  "download_source", "watchlist_source")}
+        self.addCleanup(app_settings.update, saved)
         with mock.patch.object(dt, "save_config"):
             tab = dt.DownloaderWidget()
             tab._save_timer.stop()
             self.addCleanup(tab.deleteLater)
-            tab.combo_source.setCurrentIndex(1)
-            self.assertEqual("torrent", app_settings["download_source"])
-            self.assertFalse(tab.torrent_box.isHidden())
+            self.assertFalse(hasattr(tab, "combo_source"))           # no longer on the page
+            tab.combo_episode_source.setCurrentIndex(1)
+            self.assertEqual(("site", "site"), (app_settings["download_source"], app_settings["watchlist_source"]))
+            tab.combo_episode_source.setCurrentIndex(0)
+            self.assertEqual(("torrent", "torrent"), (app_settings["download_source"],
+                                                      app_settings["watchlist_source"]))
             self.assertFalse(hasattr(tab, "txt_deepl_key"))         # removed: SubDL only
             self.assertFalse(hasattr(tab, "combo_torrent_quality"))  # removed: always the list
-            saved_key = app_settings.get("subdl_api_key", "")
-            self.addCleanup(app_settings.__setitem__, "subdl_api_key", saved_key)
+            tab.txt_subdl_key.setText("")
+            self.assertEqual("Missing", tab.lbl_subdl_status.text())
             tab.txt_subdl_key.setText(" abc ")
+            self.assertEqual("Set", tab.lbl_subdl_status.text())
+            tab.combo_translate.setCurrentIndex(2)                   # Don't translate
             tab._save_torrent_settings()
-            self.assertEqual("abc", app_settings["subdl_api_key"])
+            self.assertEqual(("abc", "off"), (app_settings["subdl_api_key"], app_settings["machine_translation"]))
+            from utils.arabic_subs import translation_choice
+            self.assertEqual(("", False), translation_choice({"machine_translation": "off", "gemini_api_key": "g"}))
+            self.assertEqual(("", True), translation_choice({"machine_translation": "google", "gemini_api_key": "g"}))
+            self.assertEqual(("g", True), translation_choice({"gemini_api_key": "g"}))   # default: auto
             started = threading.Event()
             with mock.patch("core.torrent_engine.run_torrent_task",
                             side_effect=lambda *a, **k: started.set()) as run:
@@ -1231,11 +1247,6 @@ class DownloaderTabTests(unittest.TestCase):
                 self.assertTrue(started.wait(5))
             self.assertEqual("Show", run.call_args[0][0])
             self.assertEqual("torrent", app_settings["unfinished_session"]["source"])
-            tab.combo_source.setCurrentIndex(0)
-            self.assertFalse(tab.torrent_box.isHidden())          # Watchlist still uses torrents
-            tab.combo_watch_source.setCurrentIndex(1)
-            self.assertTrue(tab.torrent_box.isHidden())           # nothing does now
-            tab.combo_watch_source.setCurrentIndex(0)
             app_settings.pop("unfinished_session", None)
 
     def test_watchlist_downloads_try_the_torrent_first(self):
@@ -1248,17 +1259,17 @@ class DownloaderTabTests(unittest.TestCase):
             begun = []
             tab._begin_download = begun.append
             tab.txt_dir.setText(self.tmp_dir())
-            tab.combo_watch_source.setCurrentIndex(0)
+            tab.combo_episode_source.setCurrentIndex(0)
             tab.start_watch_download("Show1", "https://witanime.site/watch/show/{x}", "witanime.site", "1")
             p = begun[-1]
             self.assertEqual("torrent", p["source"])
             self.assertEqual({"headless", "concurrency", "step_paths_override", "ask_hd"}, set(p["site_fallback"]))
             self.assertTrue(p["site_fallback"]["ask_hd"])
-            tab.combo_watch_source.setCurrentIndex(1)                     # "The website only"
+            tab.combo_episode_source.setCurrentIndex(1)                   # "The website only"
             self.assertEqual("site", app_settings["watchlist_source"])
             tab.start_watch_download("Show1", "https://witanime.site/watch/show/{x}", "witanime.site", "1")
             self.assertNotIn("source", begun[-1])
-            tab.combo_watch_source.setCurrentIndex(0)
+            tab.combo_episode_source.setCurrentIndex(0)
 
     def test_choosing_from_the_list_saves_the_pick(self):
         from ui import downloader_tab as dt
@@ -1274,12 +1285,24 @@ class DownloaderTabTests(unittest.TestCase):
             tab.selected_episodes = lambda: ([6, 7], "", [])
             tab.txt_dir.setText(self.tmp_dir())
             tab._pick_release = lambda site, ep: pick
-            tab._start_torrent("Show")
+            with mock.patch.dict(dt.sites_data, {"Show": {"url": "https://site/ep-{x}"}}):
+                tab._start_torrent("Show")
             self.assertEqual({"res": "2160p", "group": "Erai-raws", "codec": "HEVC"}, begun[-1]["prefer"])
             self.assertEqual(begun[-1]["prefer"], app_settings["torrent_pick"])
+            # The website backs the torrent up: what no torrent has comes from it.
+            self.assertEqual({"headless", "concurrency", "step_paths_override", "ask_hd"},
+                             set(begun[-1]["site_fallback"]))
+            self.assertFalse(begun[-1]["site_fallback"]["ask_hd"])          # started by hand: no asking
+            with mock.patch.dict(dt.sites_data, {"Show": {}}, clear=True):
+                tab._start_torrent("Show")
+            self.assertNotIn("site_fallback", begun[-1])                    # no website to fall back on
             tab._pick_release = lambda site, ep: None                         # cancelled
             tab._start_torrent("Show")
-            self.assertEqual(1, len(begun))
+            self.assertEqual(2, len(begun))
+            tab._pick_release = lambda site, ep: "website"                    # nothing seeded: the site
+            with mock.patch.object(tab, "start_task") as start:
+                tab._start_torrent("Show")
+            start.assert_called_once_with(from_website=True)
             app_settings["torrent_pick"] = None
 
     def tmp_dir(self):
@@ -1302,7 +1325,7 @@ class PickerTests(unittest.TestCase):
              title="[Judas] ... 2160p", seeders=50, size="2 GiB", arabic=None),
     ]
 
-    def dialog(self):
+    def dialog(self, **kw):
         from ui import release_picker as rp
         p = mock.patch.object(rp.ReleasePickerDialog, "_search", lambda self: None)
         p.start()
@@ -1311,7 +1334,7 @@ class PickerTests(unittest.TestCase):
         window = QWidget()
         window.resize(1000, 800)
         self.addCleanup(window.deleteLater)
-        d = rp.ReleasePickerDialog("Show", ["Show"], 2, 10, window)
+        d = rp.ReleasePickerDialog("Show", ["Show"], 2, 10, window, **kw)
         return rp, d
 
     def test_rows_filters_and_the_preselected_arabic_release(self):
@@ -1319,7 +1342,11 @@ class PickerTests(unittest.TestCase):
         self.assertFalse(d.yesButton.isEnabled())                          # nothing yet
         d._found(self.RELEASES)
         self.assertEqual("1080p", d.combo_res.currentText())               # the last pick's resolution
-        self.assertEqual([SP_10, FRIEREN_10], [r.release["title"] for r in d.rows])
+        # "Recommended" (Arabic in the file) above "All releases".
+        self.assertEqual([FRIEREN_10, SP_10], [r.release["title"] for r in d.rows])
+        from PyQt6.QtWidgets import QLabel
+        headings = [w.text() for w in d.list.findChildren(QLabel) if w.text() in ("Recommended", "All releases")]
+        self.assertEqual(["Recommended", "All releases"], headings)
         self.assertEqual(FRIEREN_10, d.chosen["title"])                    # Arabic in the file first
         self.assertTrue(d.yesButton.isEnabled())
         self.assertEqual("1080p · AVC · 821.5 MB · 900 seeders · Erai-raws", rp.meta_line(d.chosen))
@@ -1336,14 +1363,27 @@ class PickerTests(unittest.TestCase):
     def test_picking_a_row_and_the_empty_and_failed_states(self):
         _rp, d = self.dialog()
         d._found(self.RELEASES)
-        d._pick(d.rows[0])
+        d._pick(d.rows[1])
         self.assertEqual(SP_10, d.chosen["title"])
-        self.assertTrue(d.rows[0].selected and not d.rows[1].selected)
+        self.assertTrue(d.rows[1].selected and not d.rows[0].selected)
         d._found([])
-        self.assertIn("Neither Nyaa nor Torrentio has a seeded release of Ep 10", d.state_text.text())
+        self.assertIn("No torrent of Ep 10 has seeders yet", d.state_text.text())
         self.assertFalse(d.retry.isHidden())
+        self.assertTrue(d.btn_website.isHidden())                          # no website for this profile
         d._failed("Nyaa couldn't be reached (URLError)")
         self.assertIn("Check your connection", d.state_text.text())
+
+    def test_nothing_seeded_offers_the_website(self):
+        _rp, d = self.dialog(website_backup=True)
+        d._found([])
+        self.assertIn("Download it from the website", d.state_text.text())
+        self.assertFalse(d.btn_website.isHidden())
+        # accept() itself not run: its fade-out animation outliving the deleted
+        # window crashed a later test (0xC0000005) when the event loop next ran.
+        with mock.patch.object(d, "accept") as accepted:
+            d.btn_website.click()
+        accepted.assert_called_once_with()
+        self.assertTrue(d.use_website and d.validate())
 
 
 if __name__ == "__main__":

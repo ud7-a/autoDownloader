@@ -43,33 +43,40 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🧲 New: download from torrents, with Arabic subtitles
 <!-- app: The Downloader can now take episodes from Nyaa torrents, with Arabic subtitles: Crunchyroll's own when the release has them. -->
-- **Download From** in the Downloader: the profile's website as before, or
-  **Torrent from Nyaa**. The profile still names the anime and its folder.
-- **Choose the release**, like in Harbor: on Start, Nyaa's releases of the
+- **Torrent first, the website as a backup:** episodes come from a torrent
+  when there is one, and from the profile's website for any episode no
+  torrent has, in the same run. The Downloader no longer asks; change it
+  under **Settings → Downloads → Where episodes come from** (or pick "The
+  website only"). The profile still names the anime and its folder.
+- **Choose the release**, like in Harbor: on Start, the releases of the
   first episode are listed with their resolution, codec, size, seeders, group
   and whether they carry Arabic subtitles, with resolution and codec filters.
-  The next episodes follow the same group, resolution and codec.
+  **Recommended** ones (Arabic in the file, or SeaDex's pick) come first.
+  The next episodes follow the same group, resolution and codec. When no
+  torrent has the episode yet, **Download from the website** is one click.
 - **Torrentio as the second search** (the add-on Harbor uses): its releases
   from nekoBT, The Pirate Bay and other trackers join the list (4K re-encodes,
   scene releases, the right episode out of a season pack), and an episode Nyaa
   doesn't have is looked for there before giving up.
-- **Watchlist and Discord downloads try the torrent first**, looking for the
-  release you picked last (1080p before your first pick), and take any episode Nyaa doesn't
-  have from the website in the same run. Switch back to the website only under
-  **Watchlist and Discord Downloads From**.
-- With **Torrent** chosen, the episode boxes go past the website's last
-  episode: torrents often have an airing show's new episode first.
+- **Watchlist and Discord downloads** do the same, looking for the release
+  you picked last (1080p before your first pick).
+- With torrents first, the episode boxes go past the website's last episode:
+  torrents often have an airing show's new episode first.
+- **Settings → Subtitles**, one place for where Arabic subtitles come from:
+  the SubDL and Gemini keys, each marked **Set** or **Missing**, and what to do
+  when SubDL has nothing yet (translate, Google Translate only, or wait).
 - **Machine translation when SubDL has nothing yet:** the episode's English
   subtitles are translated to Arabic, by Gemini with a free Google AI Studio
-  key in **Settings** (the whole episode at once, so it reads naturally), or
-  by Google Translate without one. Gemini gets the show's characters and
+  key (the whole episode at once, so it reads naturally), or by Google
+  Translate without one. Gemini gets the show's characters and
   their gender from AniList and works out who is talking to whom in each
   line, so girls are spoken of and to in the feminine (ماذا ستفعلين؟، أنا
   سعيدة). Torrent episodes no longer go to the
   website for want of Arabic; it only takes episodes no torrent has.
 - **Japanese voices by default:** in releases with an English dub too
   ("dual audio"), mpv.net now starts on the Japanese track, even when the
-  release lists the dub first. Dub-only files are left as they are.
+  release lists the dub first. Dub-only files are left as they are. Turn it
+  off under **Video Player → Subtitles & audio**.
 - **Best releases of finished shows:** the release list now shows
   [SeaDex](https://releases.moe)'s pick for a finished anime (the
   community's best Blu-ray encode, often with fixed subtitles) at the top,
@@ -126,7 +133,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🔤 New: your own subtitle style
 <!-- app: Pick the font, size and look of English and Arabic subtitles in Video Player, with a preview. -->
-- **Video Player → Subtitle style:** pick any font installed on your PC
+- **Video Player → Subtitles & audio:** pick any font installed on your PC
   (each one shown in its own letters, with an Arabic sample when it has
   Arabic), and the size, bold, text colour and opacity, and an outline, a
   shadow or a box behind the text. A preview shows an English and an Arabic

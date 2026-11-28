@@ -62,11 +62,10 @@ def wrappable_path(path):
 
 
 def section_label(text):
-    label = muted(CaptionLabel(text.upper()))
-    font = label.font()
-    font.setWeight(600)
-    font.setLetterSpacing(font.SpacingType.AbsoluteSpacing, 0.6)
-    label.setFont(font)
+    """A small heading inside a card: sentence case, the body size, semibold
+    (tiny letter-spaced capitals read as decoration, not structure)."""
+    label = StrongBodyLabel(text)
+    label.setWordWrap(True)
     return label
 
 
@@ -188,9 +187,10 @@ class PlayerWidget(QWidget):
             "sharper anime.")))
         layout.addSpacing(4)
         layout.addWidget(self._build_player_card())
-        layout.addWidget(self._build_shader_card())
-        layout.addWidget(self._build_skip_card())
+        # What people change most first; the shader details last.
         layout.addWidget(self._build_sub_style_card())
+        layout.addWidget(self._build_skip_card())
+        layout.addWidget(self._build_shader_card())
         layout.addStretch(1)
         # Detection reads the registry, so it waits for the tab to be opened
         # instead of slowing down app start (see showEvent).
@@ -334,8 +334,8 @@ class PlayerWidget(QWidget):
 
     def _build_shader_card(self):
         card, body, self.shader_pill, _ = self._card(
-            FIF.PALETTE, "Quality shaders",
-            "mpv.net picks the right profile for each file automatically")
+            FIF.PALETTE, "Picture quality",
+            "Upscaling shaders for sharper anime and series, picked for each file automatically")
 
         # Profiles: what runs, and on which files.
         body.addWidget(section_label("Profiles"))
@@ -366,8 +366,7 @@ class PlayerWidget(QWidget):
         body.addLayout(keys)
 
         # Footer: the one caveat, then the actions.
-        body.addSpacing(2)
-        body.addWidget(self._divider())
+        body.addSpacing(8)
         note = QHBoxLayout()
         note.setSpacing(8)
         info = IconWidget(FIF.INFO, card)
@@ -412,8 +411,8 @@ class PlayerWidget(QWidget):
     def _build_sub_style_card(self):
         from ui.sub_style_card import SubtitleStyleSection
         card, body, pill, _ = self._card(
-            FIF.FONT, "Subtitle style",
-            "Font, size and look of English and Arabic subtitles in mpv.net")
+            FIF.FONT, "Subtitles & audio",
+            "Which subtitles and voices play, and how the subtitles look")
         self.sub_style = SubtitleStyleSection(pill, card)
         body.addWidget(self.sub_style)
         return card

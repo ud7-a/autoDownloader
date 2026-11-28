@@ -57,10 +57,12 @@ app_settings = {
     # A Watchlist or Discord download whose episode is only out in HD so far:
     # "ask", "hd" (download HD now) or "wait" (for FHD). See core/hd_choice.py.
     "hd_fallback_choice": "ask",
-    # Where the Downloader gets episodes: "site" (the profile's site) or "torrent"
-    # (Nyaa, core/torrent.py). Torrent episodes without an Arabic track get an
-    # Arabic subtitle file from SubDL, or translated by DeepL (utils/arabic_subs.py).
-    "download_source": "site",
+    # Where episodes come from -- one choice (Settings > Downloads), kept in both
+    # keys: "torrent" (Nyaa / Torrentio / SeaDex first, core/torrent.py, the site
+    # for any episode no torrent has) or "site". Torrent episodes without an
+    # Arabic track get a subtitle from SubDL, or machine-translated
+    # (utils/arabic_subs.py).
+    "download_source": "torrent",
     # "choose" (pick the release from a list on Start) or a resolution ("1080p").
     "torrent_quality": "choose",
     # The release picked last ({"res", "group", "codec"}): what Watchlist downloads
@@ -74,6 +76,10 @@ app_settings = {
     # Google AI Studio key (free): Gemini translates an episode's English
     # subtitles when SubDL has no Arabic yet; Google Translate without it.
     "gemini_api_key": "",
+    # When SubDL has no Arabic subtitles yet: "auto" (translate the English ones:
+    # Gemini with its key, else Google Translate), "google" (Google Translate
+    # only) or "off" (wait for SubDL).
+    "machine_translation": "auto",
     # Followed anime for the new-episode watcher. Each entry:
     # {"title", "url", "domain", "seen_max", "latest_template", "latest_max", "checked"}
     "watchlist": [],

@@ -141,6 +141,23 @@ class FillerLookupThread(QThread):
         return found.group(1) if found else ""
 
 
+SETTING_HINT = "color: #9a9a9a; font-size: 12px; background: transparent;"
+
+
+def setting_label(text, first=False):
+    """A setting's name on the Settings page: sentence case, no colon."""
+    return QLabel(text, styleSheet=f"font-weight: 600; background: transparent;"
+                                   f" margin-top: {0 if first else 10}px;")
+
+
+def setting_hint(text):
+    """The one line under a setting that says what it does."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet(SETTING_HINT)
+    return label
+
+
 def builtin_sound_path():
     """Absolute path to the app's bundled default finish sound (frozen or source)."""
     base = getattr(sys, "_MEIPASS", None)
@@ -492,12 +509,14 @@ class DownloaderWidget(QWidget):
         title.setStyleSheet("font-size: 26px; font-weight: 600; background: transparent;")
         main_layout.addWidget(title)
 
-        self.btn_profile = PushButton(FIF.GLOBE, "Open Browser (Extensions / Login)", self)
+        self.btn_profile = PushButton(FIF.GLOBE, "Open the app's browser", self)
+        self.btn_profile.setToolTip("For site logins and browser extensions: the website downloads "
+                                    "use this browser's profile.")
         self.btn_profile.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_profile.clicked.connect(lambda: threading.Thread(target=launch_visible_browser, daemon=True).start())
         self.btn_profile.hide()
 
-        settings_layout.addWidget(QLabel("Download Location:", styleSheet="font-weight: bold;"))
+        settings_layout.addWidget(setting_label("Download folder", first=True))
         dir_layout = QHBoxLayout()
         
         # Fluent LineEdit
@@ -514,7 +533,7 @@ class DownloaderWidget(QWidget):
         dir_layout.addWidget(btn_browse_dir)
         settings_layout.addLayout(dir_layout)
 
-        main_layout.addWidget(QLabel("Anime:", styleSheet="font-weight: bold; margin-top: 5px;"))
+        main_layout.addWidget(QLabel("Anime", styleSheet="font-weight: bold; margin-top: 5px;"))
         
         # Profile dropdown + a "Create Profile" button shown only when there are none.
         site_row = QHBoxLayout()
@@ -545,7 +564,7 @@ class DownloaderWidget(QWidget):
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
 
-        settings_layout.addWidget(QLabel("Concurrent Downloads (Max Active Episode Downloading):", styleSheet="font-weight: bold; margin-top: 8px; background: transparent;"))
+        settings_layout.addWidget(setting_label("Episodes downloading at once"))
         self.chk_auto_concurrency = CheckBox("Choose automatically from my connection speed")
         self.chk_auto_concurrency.setChecked(app_settings.get("concurrency_auto", True))
         self.chk_auto_concurrency.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -560,12 +579,12 @@ class DownloaderWidget(QWidget):
         self.spin_concurrency.wheelEvent = lambda e: e.ignore() # Pass scroll events to parent
         settings_layout.addWidget(self.spin_concurrency)
 
-        self.lbl_concurrency_hint = QLabel("")
-        self.lbl_concurrency_hint.setWordWrap(True)
-        self.lbl_concurrency_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
+        self.lbl_concurrency_hint = setting_hint("")
         settings_layout.addWidget(self.lbl_concurrency_hint)
 
-        self.chk_headless = CheckBox("Run Invisibly (Headless)")
+        self.chk_headless = CheckBox("Hide the browser while downloading")
+        self.chk_headless.setToolTip("Website downloads load the site in a hidden browser window. Turn "
+                                     "this off to watch what it does, for example when a site changes.")
         self.chk_headless.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_headless.setChecked(app_settings.get("headless", True))
         self.chk_headless.toggled.connect(self.save_settings)
@@ -574,23 +593,20 @@ class DownloaderWidget(QWidget):
         # A new episode only out in HD so far, for Watchlist and Discord downloads
         # (core/hd_choice.py). "Do this every time" in that question sets it too.
         from core import hd_choice
-        settings_layout.addWidget(QLabel("New Episode Not in FHD Yet (Watchlist and Discord Downloads):",
-                                         styleSheet="font-weight: bold; margin-top: 8px;"))
+        settings_layout.addWidget(self.torrent_settings_box)
+        settings_layout.addWidget(setting_label("When a new episode isn't in FHD (1080p) yet"))
         self._hd_choices = [hd_choice.ASK, hd_choice.HD, hd_choice.WAIT]
         self.combo_hd = ComboBox()
-        self.combo_hd.addItems(["Ask me each time", "Download the HD version right away",
-                                f"Wait up to {hd_choice.WAIT_SECONDS // 60} minutes for FHD"])
+        self.combo_hd.addItems(["Ask me each time", "Download HD (720p) right away",
+                                f"Wait up to {hd_choice.WAIT_SECONDS // 60} minutes for FHD (1080p)"])
         self.sync_hd_choice()
         self.combo_hd.currentIndexChanged.connect(self._on_hd_choice_changed)
         settings_layout.addWidget(self.combo_hd)
-        hd_hint = QLabel("Sites often put a new episode up in HD first and FHD a few minutes later. "
-                         "Downloads you start from the Downloader always take HD when FHD isn't there.")
-        hd_hint.setWordWrap(True)
-        hd_hint.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
-        settings_layout.addWidget(hd_hint)
-        settings_layout.addWidget(self.torrent_settings_box)
+        settings_layout.addWidget(setting_hint(
+            "For website episodes the Watchlist and Discord download. Sites often post HD first "
+            "and FHD a few minutes later; downloads you start yourself take HD when FHD isn't there."))
 
-        notify_layout.addWidget(QLabel("Notification Sound:", styleSheet="font-weight: bold;"))
+        notify_layout.addWidget(setting_label("Sound when downloads finish", first=True))
         sound_layout = QHBoxLayout()
         
         self.combo_sound = ComboBox()
@@ -659,7 +675,9 @@ class DownloaderWidget(QWidget):
         self.refresh_sound_dropdown()
         self.on_volume_change(self.slider_vol.value())
 
-        notify_layout.addWidget(QLabel("Discord Webhook:", styleSheet="font-weight: bold; margin-top: 8px;"))
+        notify_layout.addWidget(setting_label("Discord webhook"))
+        notify_layout.addWidget(setting_hint("Posts in your Discord channel when downloads finish or "
+                                             "new episodes are found."))
         # Masked, with an eye button that toggles it visible: anyone holding this URL
         # can post to the channel, and it used to sit in plain text in every screenshot.
         self.txt_webhook = SecretLineEdit()
@@ -693,7 +711,7 @@ class DownloaderWidget(QWidget):
         self.btn_start = PrimaryPushButton(FIF.DOWNLOAD, "Start Download")
         self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_start.setMinimumHeight(40)
-        self.btn_start.clicked.connect(self.start_task)
+        self.btn_start.clicked.connect(lambda: self.start_task())   # not clicked's `checked`
         main_layout.addWidget(self.btn_start)
 
         # Where the episodes go, with a shortcut to change it (the folder itself
@@ -760,7 +778,11 @@ class DownloaderWidget(QWidget):
             pass                         # a broken Library file must not break the Downloader
 
     def _on_folder_changed(self, folder):
-        self.lbl_saving_to.setText(f"Saving to {folder}" if folder else "No download folder set")
+        # Where from is a setting now (Settings > Downloads), so the page says it.
+        where = ("a torrent first, the website as a backup" if self.download_source() == "torrent"
+                 else "the website")
+        self.lbl_saving_to.setText((f"Saving to {folder}" if folder else "No download folder set")
+                                   + f" · from {where}")
         self._refresh_overview()
 
     def _on_history_updated(self):
@@ -1109,7 +1131,7 @@ class DownloaderWidget(QWidget):
         an airing show's new episode first (Black Clover S2 Ep 9 was out while the
         website still ended at Ep 8). The release picker says when there's none."""
         from ui.search_tab import episode_bounds
-        if hasattr(self, "combo_source") and self.download_source() == "torrent":
+        if hasattr(self, "combo_episode_source") and self.download_source() == "torrent":
             return None
         return episode_bounds(sites_data.get(name, {}))
 
@@ -1375,7 +1397,10 @@ class DownloaderWidget(QWidget):
                                        ("headless", "concurrency", "step_paths_override", "ask_hd")}
         self._begin_download(params)
 
-    def start_task(self):
+    def start_task(self, from_website=False):
+        """Start: a torrent first (the Settings choice), the website for what no
+        torrent has; or straight from the website (`from_website`: the setting
+        says so, or the release picker found nothing and the user chose it)."""
         # Guard re-entry: a connection check already in flight (rapid clicks, or a
         # History/Watchlist re-download firing while one runs) must not spawn a second
         # ConnectionCheckThread and orphan the first (which would crash on GC).
@@ -1399,7 +1424,7 @@ class DownloaderWidget(QWidget):
             step_paths = profile_data.get("step_paths", {})
             base_url = profile_data.get("url", "").strip()
 
-        if self.download_source() == "torrent":
+        if self.download_source() == "torrent" and not from_website:
             self._start_torrent(site)
             return
 
@@ -1527,13 +1552,23 @@ class DownloaderWidget(QWidget):
                             isClosable=True, position=InfoBarPosition.TOP, duration=4000, parent=self)
             return
         params = {"site": site, "episodes_list": episodes_list, "target_dir": target_dir,
-                  "headless": True, "webhook": self.txt_webhook.text().strip(),
+                  "headless": self.chk_headless.isChecked(), "webhook": self.txt_webhook.text().strip(),
                   "selected_sound": app_settings.get("selected_sound", ""),
                   "volume": app_settings.get("volume", 100),
                   "concurrency": app_settings.get("concurrency", 3), "source": "torrent"}
+        with config_lock:
+            has_site = bool(sites_data.get(site, {}).get("url", "").strip())
+        if has_site:
+            # Episodes no torrent has (or whose torrent fails) come from the
+            # profile's website in the same run, as Watchlist downloads do.
+            params["site_fallback"] = {"headless": params["headless"], "concurrency": params["concurrency"],
+                                       "step_paths_override": None, "ask_hd": False}
         release = self._pick_release(site, episodes_list[0])
         if release is None:
             return                                      # cancelled
+        if release == "website":
+            self.start_task(from_website=True)          # nothing seeded: the picker offered the site
+            return
         from core.torrent import preference
         params["prefer"] = preference(release)
         with config_lock:
@@ -1549,8 +1584,13 @@ class DownloaderWidget(QWidget):
         names, season = show_names(site)
         with config_lock:
             last = (app_settings.get("torrent_pick") or {}).get("res") or "1080p"
-        dialog = ReleasePickerDialog(site, names, season, ep, self.window(), preferred_res=last)
-        return dialog.chosen if dialog.exec() else None
+        with config_lock:
+            has_site = bool(sites_data.get(site, {}).get("url", "").strip())
+        dialog = ReleasePickerDialog(site, names, season, ep, self.window(), preferred_res=last,
+                                     website_backup=has_site)
+        if not dialog.exec():
+            return None
+        return "website" if dialog.use_website else dialog.chosen
 
     def _on_connection_checked(self, ok, err, params):
         self._checking = False
@@ -1595,80 +1635,103 @@ class DownloaderWidget(QWidget):
 
     SOURCES = ("site", "torrent")
 
-    def _build_source_options(self, layout):
-        """Where episodes come from: the profile's site, or a torrent from Nyaa
-        (core/torrent_engine.py) with Arabic subtitles (utils/arabic_subs.py).
-        "Download From" goes on the page (`layout`); the Watchlist's source and the
-        SubDL key into torrent_settings_box, for the Settings page."""
-        hint_style = "color: #888888; font-size: 11px; background: transparent;"
-        layout.addWidget(QLabel("Download From:", styleSheet="font-weight: bold; margin-top: 5px;"))
-        self.combo_source = ComboBox()
-        self.combo_source.addItems(["The profile's website (Arabic subs in the video)",
-                                    "Torrent from Nyaa (English release, Arabic subtitles added)"])
-        with config_lock:
-            source = app_settings.get("download_source", "site")
-            subdl = app_settings.get("subdl_api_key", "")
-        self.combo_source.setCurrentIndex(self.SOURCES.index(source) if source in self.SOURCES else 0)
-        self.combo_source.currentIndexChanged.connect(self._on_source_changed)
-        layout.addWidget(self.combo_source)
+    # "When SubDL has no Arabic subtitles yet": app_settings["machine_translation"].
+    TRANSLATE = (("auto", "Translate the English subtitles"),
+                 ("google", "Translate with Google Translate only"),
+                 ("off", "Don't translate; wait for SubDL"))
 
+    def _build_source_options(self, _layout):
+        """Where episodes come from: ONE choice in Settings, for the Downloader,
+        the Watchlist and Discord alike -- a torrent first (core/torrent_engine.py;
+        Arabic subtitles added by utils/arabic_subs.py) with the website as a
+        backup for the episodes no torrent has, or the website only. The Downloader
+        page no longer asks. torrent_settings_box goes into Settings > Downloads;
+        subtitle_settings (the keys and machine translation) into Settings >
+        Subtitles."""
         self.torrent_settings_box = QWidget()
         layout = QVBoxLayout(self.torrent_settings_box)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-        layout.addWidget(QLabel("Watchlist and Discord Downloads From:",
-                                styleSheet="font-weight: bold; margin-top: 8px;"))
-        self.combo_watch_source = ComboBox()
-        self.combo_watch_source.addItems(["Torrent first, the website when Nyaa doesn't have it",
-                                          "The website only"])
+        layout.setSpacing(6)
+        layout.addWidget(setting_label("Where episodes come from"))
+        self.combo_episode_source = ComboBox()
+        self.combo_episode_source.addItems(["Torrent first, the website as a backup", "The website only"])
         with config_lock:
-            watch = app_settings.get("watchlist_source", "torrent")
-        self.combo_watch_source.setCurrentIndex(1 if watch == "site" else 0)
-        self.combo_watch_source.currentIndexChanged.connect(self._on_source_changed)
-        layout.addWidget(self.combo_watch_source)
+            source = app_settings.get("watchlist_source", "torrent")
+        self.combo_episode_source.setCurrentIndex(1 if source == "site" else 0)
+        self.combo_episode_source.currentIndexChanged.connect(self._on_source_changed)
+        layout.addWidget(self.combo_episode_source)
+        layout.addWidget(setting_hint(
+            "Torrents are the release groups' own files, often the sharpest picture; the app adds "
+            "Arabic subtitles. Website episodes have the Arabic in the picture. For the Downloader, "
+            "the Watchlist and Discord."))
+        self._build_subtitle_settings()
 
-        self.torrent_box = QWidget()
-        box = QVBoxLayout(self.torrent_box)
-        box.setContentsMargins(0, 4, 0, 0)
-        box.setSpacing(8)
-        self.txt_subdl_key = SecretLineEdit()
-        self.txt_subdl_key.setPlaceholderText("SubDL API key (free, subdl.com): human Arabic subtitles")
-        self.txt_subdl_key.setText(subdl)
-        self.txt_subdl_key.editingFinished.connect(self._save_torrent_settings)
-        box.addWidget(self.txt_subdl_key)
-        self.txt_gemini_key = SecretLineEdit()
-        self.txt_gemini_key.setPlaceholderText("Gemini API key (free, aistudio.google.com): "
-                                               "natural machine translation")
+    def _build_subtitle_settings(self):
+        self.subtitle_settings = QWidget(self)
+        self.subtitle_settings.setStyleSheet("QWidget { background: transparent; }")
+        self.subtitle_settings.hide()
+        lay = QVBoxLayout(self.subtitle_settings)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        def key_row(title, placeholder, setting, hint, first=False):
+            head = QHBoxLayout()
+            head.addWidget(setting_label(title, first=first))
+            head.addStretch(1)
+            status = QLabel()
+            head.addWidget(status, 0, Qt.AlignmentFlag.AlignBottom)
+            lay.addLayout(head)
+            field = SecretLineEdit()
+            field.setPlaceholderText(placeholder)
+            with config_lock:
+                field.setText(app_settings.get(setting, ""))
+            field.editingFinished.connect(self._save_torrent_settings)
+            field.textChanged.connect(lambda _text, s=status, f=field: self._show_key_status(s, f))
+            lay.addWidget(field)
+            lay.addWidget(setting_hint(hint))
+            self._show_key_status(status, field)
+            return field, status
+
+        self.txt_subdl_key, self.lbl_subdl_status = key_row(
+            "Human Arabic subtitles: SubDL key", "Paste your SubDL API key", "subdl_api_key",
+            "Free from subdl.com (your account's API page). Without it, torrent episodes only get "
+            "machine translations.", first=True)
+        self.txt_gemini_key, self.lbl_gemini_status = key_row(
+            "Natural machine translation: Gemini key", "Paste your Gemini API key", "gemini_api_key",
+            "Free from aistudio.google.com. Reads far more naturally than Google Translate, which is "
+            "used without it.")
+
+        lay.addWidget(setting_label("When SubDL has no Arabic subtitles yet"))
+        self.combo_translate = ComboBox()
+        self.combo_translate.addItems([label for _value, label in self.TRANSLATE])
         with config_lock:
-            self.txt_gemini_key.setText(app_settings.get("gemini_api_key", ""))
-        self.txt_gemini_key.editingFinished.connect(self._save_torrent_settings)
-        box.addWidget(self.txt_gemini_key)
-        hint = QLabel("Start shows Nyaa's and Torrentio's releases to choose from; Watchlist "
-                      "downloads then look for the release you picked last. Releases with "
-                      "Crunchyroll's Arabic track come first. Others get an Arabic subtitle from "
-                      "SubDL, lined up with the release. When SubDL has none yet, the English "
-                      "subtitles are machine-translated (Gemini with its key, Google Translate "
-                      "without), and the Library's \"Find Arabic subtitles\" swaps in SubDL's "
-                      "once it has one. "
-                      "Torrents share pieces with other people while they download; sharing stops "
-                      "when the episode is complete.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(hint_style)
-        box.addWidget(hint)
-        layout.addWidget(self.torrent_box)
-        self._show_torrent_box()
+            mode = app_settings.get("machine_translation", "auto")
+        values = [value for value, _label in self.TRANSLATE]
+        self.combo_translate.setCurrentIndex(values.index(mode) if mode in values else 0)
+        self.combo_translate.currentIndexChanged.connect(self._save_torrent_settings)
+        lay.addWidget(self.combo_translate)
+        lay.addWidget(setting_hint(
+            "Translated with Gemini when its key is set, else Google Translate. The Library's "
+            "\"Find Arabic subtitles\" swaps a translation for SubDL's human one once it's there."))
+
+    @staticmethod
+    def _show_key_status(label, field):
+        """"Set" / "Missing" next to a key, so a wiped or never-entered key shows."""
+        if field.text().strip():
+            label.setText("Set")
+            label.setStyleSheet("color: #6ccb5f; font-size: 12px; font-weight: 600; background: transparent;")
+        else:
+            label.setText("Missing")
+            label.setStyleSheet("color: #ff99a4; font-size: 12px; font-weight: 600; background: transparent;")
 
     def download_source(self):
-        return self.SOURCES[max(0, self.combo_source.currentIndex())]
+        """"torrent" (first, the website as a backup) or "site" -- the setting."""
+        return "site" if self.combo_episode_source.currentIndex() == 1 else "torrent"
 
     def watchlist_source(self):
-        return "site" if self.combo_watch_source.currentIndex() == 1 else "torrent"
-
-    def _show_torrent_box(self):
-        self.torrent_box.setVisible("torrent" in (self.download_source(), self.watchlist_source()))
+        return self.download_source()
 
     def _on_source_changed(self, _index):
-        self._show_torrent_box()
         name = self.combo_site.currentText() if hasattr(self, "combo_site") else ""
         with config_lock:
             app_settings["download_source"] = self.download_source()
@@ -1678,11 +1741,14 @@ class DownloaderWidget(QWidget):
         if limits is not False and hasattr(self, "ep_picker"):
             self.ep_picker.set_limits(limits)       # a torrent can go past the website
             self._update_episode_feedback()
+        if hasattr(self, "lbl_saving_to"):
+            self._on_folder_changed(self.txt_dir.text())
 
     def _save_torrent_settings(self, *_args):
         with config_lock:
             app_settings["subdl_api_key"] = self.txt_subdl_key.text().strip()
             app_settings["gemini_api_key"] = self.txt_gemini_key.text().strip()
+            app_settings["machine_translation"] = self.TRANSLATE[max(0, self.combo_translate.currentIndex())][0]
         save_config()
 
     def _on_hd_choice_changed(self, index):

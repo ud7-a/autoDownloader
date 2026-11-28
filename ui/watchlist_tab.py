@@ -386,7 +386,7 @@ class CloudSettingsDialog(MessageBoxBase):
     """Modal dialog for configuring Discord Webhook for cloud notifications."""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.titleLabel = SubtitleLabel("Cloud Discord Notifications", self)
+        self.titleLabel = SubtitleLabel("Discord notifications while your PC is off", self)
         self.descLabel = BodyLabel(
             "Enter your Discord Webhook URL to receive automatic release alerts\n"
             "on Discord even when your PC is turned off.", self)
@@ -606,7 +606,7 @@ class WatchlistWidget(QWidget):
 
         c_info = QVBoxLayout()
         c_info.setSpacing(1)
-        lbl_cloud_t = QLabel("Cloud Discord Notifications (When PC is off)")
+        lbl_cloud_t = QLabel("Discord notifications while your PC is off")
         lbl_cloud_t.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.Bold))
         lbl_cloud_t.setStyleSheet("color: #ffffff; background: transparent;")
         c_info.addWidget(lbl_cloud_t)
@@ -970,7 +970,7 @@ class WatchlistWidget(QWidget):
             self.lbl_cloud_status.setText("Connecting / Registering with cloud...")
             self.lbl_cloud_status.setStyleSheet("color: #f39c12; font-size: 11px; background: transparent;")
         else:
-            self.lbl_cloud_status.setText("Disabled (PC must be on to check)")
+            self.lbl_cloud_status.setText("Off: new episodes are only checked while your PC is on")
             self.lbl_cloud_status.setStyleSheet("color: #888888; font-size: 11px; background: transparent;")
 
     def _open_cloud_config(self):

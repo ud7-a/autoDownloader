@@ -1008,6 +1008,14 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     return None
 
 
+def translation_choice(settings):
+    """(Gemini key to use, translate at all) from Settings > Subtitles' "When
+    SubDL has no Arabic subtitles yet": "auto" (Gemini with its key, else
+    Google Translate), "google" (Google Translate only) or "off"."""
+    mode = settings.get("machine_translation", "auto")
+    return (settings.get("gemini_api_key", "") if mode == "auto" else ""), mode != "off"
+
+
 def needs_arabic(video):
     """True for an episode that has subtitle tracks but none in Arabic, and no
     Arabic file: a torrent episode SubDL can still help. Website episodes have
@@ -1020,7 +1028,7 @@ def needs_arabic(video):
 
 
 def check_subdl(videos, names, season, subdl_key, request=_request, status=lambda text: None,
-                gemini_key="", done=lambda ep, got: None):
+                gemini_key="", done=lambda ep, got: None, machine=True):
     """The Library's "Find Arabic subtitles": SubDL for each {ep: path} in
     `videos` (episodes needs_arabic() picked), else a machine translation for
     an episode that has none yet, or only Google Translate's (Gemini redoes it).
@@ -1042,7 +1050,7 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
                 out["translate_error"] = text
             status(f"Ep {ep}: {text}")
         got = ensure_arabic(path, names, season, ep, key, "", request=request, status=note,
-                            gemini_key=gemini_key)
+                            gemini_key=gemini_key, machine=machine)
         if got in ("gemini", "google"):
             out["machine"].append(ep)
         elif got:

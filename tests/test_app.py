@@ -984,14 +984,16 @@ class DeferredTabsTests(unittest.TestCase):
         d, s = w.downloader_interface, w.settings_interface
         self.assertIs(w.stackedWidget.currentWidget(), s)
         # The Downloader's own widgets, shown by Settings (same code saves them).
-        for widget in (d.download_settings, d.notify_settings, d.btn_profile, w.watchlist_interface.cloud_card):
+        for widget in (d.download_settings, d.subtitle_settings, d.notify_settings, d.btn_profile,
+                       w.watchlist_interface.cloud_card):
             self.assertTrue(s.isAncestorOf(widget), widget)
-        for widget in (d.txt_dir, d.chk_headless, d.combo_hd, d.combo_watch_source, d.txt_subdl_key,
-                       d.combo_sound, d.txt_webhook, d.chk_win_notify):
+        for widget in (d.txt_dir, d.chk_headless, d.combo_hd, d.combo_episode_source, d.txt_subdl_key,
+                       d.txt_gemini_key, d.combo_translate, d.combo_sound, d.txt_webhook, d.chk_win_notify):
             self.assertFalse(d.isAncestorOf(widget), widget)
-        # What stays on the Downloader: what to download.
-        for widget in (d.combo_site, d.combo_source, d.ep_picker, d.chk_skip_filler, d.btn_start):
+        # What stays on the Downloader: what to download (where from is a setting now).
+        for widget in (d.combo_site, d.ep_picker, d.chk_skip_filler, d.btn_start):
             self.assertTrue(d.isAncestorOf(widget), widget)
+        self.assertFalse(hasattr(d, "combo_source"))
         s.btn_profiles.click()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
 

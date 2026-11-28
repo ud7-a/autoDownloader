@@ -56,7 +56,7 @@ def arabic_line(r):
         return "Arabic subtitles in the file", True
     if r.get("arabic") is None:
         return "Has several subtitle tracks; Arabic not checked", False
-    return "No Arabic track: SubDL adds one", False
+    return "No Arabic track: added after the download (SubDL, or a translation)", False
 
 
 _RUNNING = set()     # searches still running after their dialog closed: kept alive until done
@@ -151,15 +151,19 @@ class ReleaseRow(QFrame):
 class ReleasePickerDialog(MessageBoxBase):
     """exec() -> True with .chosen set to the release dict."""
 
-    def __init__(self, show, names, season, ep, parent=None, lister=None, preferred_res="1080p"):
+    def __init__(self, show, names, season, ep, parent=None, lister=None, preferred_res="1080p",
+                 website_backup=False):
         super().__init__(parent)
         self.chosen = None
+        self.use_website = False          # nothing seeded: "Download from the website" picked
+        self.website_backup = website_backup
         self.ep = ep
         self.preferred_res = preferred_res
         self.releases = []
         self.rows = []
         self.viewLayout.addWidget(SubtitleLabel(f"Choose a release for Ep {ep}"))
-        hint = BodyLabel(f"{show} · the next episodes follow the same group, resolution and codec.")
+        hint = BodyLabel(f"{show} · the next episodes follow the same group, resolution and codec"
+                         + ("; any no torrent has come from the website." if website_backup else "."))
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {MUTED};")
         self.viewLayout.addWidget(hint)
@@ -197,11 +201,16 @@ class ReleasePickerDialog(MessageBoxBase):
         self.ring = IndeterminateProgressRing()
         self.ring.setFixedSize(22, 22)
         self.state_text = BodyLabel(f"Looking for Ep {ep} on SeaDex, Nyaa and Torrentio...")
+        self.state_text.setWordWrap(True)
         self.retry = PushButton(FIF.SYNC, "Try again")
         self.retry.hide()
+        self.btn_website = PushButton(FIF.GLOBE, "Download from the website")
+        self.btn_website.hide()
+        self.btn_website.clicked.connect(self._website)
         state.addWidget(self.ring)
         state.addWidget(self.state_text, 1)
         state.addWidget(self.retry)
+        state.addWidget(self.btn_website)
         self.viewLayout.insertWidget(3, self.state)
 
         self.yesButton.setText("Download")
@@ -217,6 +226,7 @@ class ReleasePickerDialog(MessageBoxBase):
 
     def _search(self):
         self.retry.hide()
+        self.btn_website.hide()
         self.ring.show()
         self.state.show()
         self.state_text.setText(f"Looking for Ep {self.ep} on SeaDex, Nyaa and Torrentio...")
@@ -231,9 +241,11 @@ class ReleasePickerDialog(MessageBoxBase):
         self.releases = releases
         self.ring.hide()
         if not releases:
-            self.state_text.setText(f"Neither Nyaa nor Torrentio has a seeded release of Ep {self.ep} yet. "
-                                    "Try again later, or download from the site.")
+            self.state_text.setText(f"No torrent of Ep {self.ep} has seeders yet."
+                                    + (" Download it from the website, or try again later." if self.website_backup
+                                       else " Try again later."))
             self.retry.show()
+            self.btn_website.setVisible(self.website_backup)
             return
         self.state.hide()
         res = [r["res"] for r in releases]
@@ -245,6 +257,11 @@ class ReleasePickerDialog(MessageBoxBase):
         self.ring.hide()
         self.state_text.setText(f"{message}. Check your connection and try again.")
         self.retry.show()
+        self.btn_website.setVisible(self.website_backup)
+
+    def _website(self):
+        self.use_website = True
+        self.accept()
 
     # ---------------------------------------------------------------- the list
 
@@ -269,12 +286,25 @@ class ReleasePickerDialog(MessageBoxBase):
         self.rows = []
         shown = self.visible_releases()
         self.count.setText(f"{len(shown)} of {len(self.releases)}" if self.releases else "")
-        for r in shown:
-            row = ReleaseRow(r, self.list)
-            row.picked.connect(self._pick)
-            row.confirmed.connect(self._confirm)
-            self.list_layout.addWidget(row)
-            self.rows.append(row)
+        # "Recommended": Arabic subtitles in the file, or a well-seeded SeaDex
+        # pick -- each row says which. Everything else under "All releases".
+        from core.torrent import seadex_tier
+        recommended = [r for r in shown if r.get("arabic") is True or seadex_tier(r) < 2]
+        others = [r for r in shown if r not in recommended]
+        for heading, group in (("Recommended", recommended), ("All releases", others)):
+            if not group:
+                continue
+            if recommended:                     # headings only when there are two groups' worth
+                label = QLabel(heading)
+                label.setStyleSheet("font-size: 13px; font-weight: 600; color: #d6d6d6; background: transparent;"
+                                    f" margin-top: {0 if heading == 'Recommended' else 8}px;")
+                self.list_layout.addWidget(label)
+            for r in group:
+                row = ReleaseRow(r, self.list)
+                row.picked.connect(self._pick)
+                row.confirmed.connect(self._confirm)
+                self.list_layout.addWidget(row)
+                self.rows.append(row)
         self.list_layout.addStretch(1)
         if not shown and self.releases:
             empty = BodyLabel("No release matches these filters.")
@@ -282,7 +312,6 @@ class ReleasePickerDialog(MessageBoxBase):
             self.list_layout.insertWidget(0, empty)
         # Preselect: the first with Arabic in the file, else a well-seeded SeaDex
         # pick (core.torrent.seadex_tier), else the most seeded.
-        from core.torrent import seadex_tier
         first = next((row for row in self.rows if row.release.get("arabic") is True),
                      next((row for row in self.rows if seadex_tier(row.release) < 2),
                           self.rows[0] if self.rows else None))
@@ -299,4 +328,4 @@ class ReleasePickerDialog(MessageBoxBase):
         self.accept()
 
     def validate(self):
-        return self.chosen is not None
+        return self.chosen is not None or self.use_website

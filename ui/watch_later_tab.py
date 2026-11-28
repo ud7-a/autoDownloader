@@ -386,9 +386,9 @@ class SubsCheckThread(QThread):
     advanced = pyqtSignal(int)        # episodes finished so far
     done = pyqtSignal(object)         # [(label, {"added", "machine", "missing", "error"})]
 
-    def __init__(self, jobs, key, gemini_key=""):
+    def __init__(self, jobs, key, gemini_key="", machine=True):
         super().__init__()
-        self.jobs, self.key, self.gemini_key = jobs, key, gemini_key
+        self.jobs, self.key, self.gemini_key, self.machine = jobs, key, gemini_key, machine
 
     def run(self):
         from utils import arabic_subs
@@ -402,7 +402,8 @@ class SubsCheckThread(QThread):
         for label, names, season, videos in self.jobs:
             try:
                 r = arabic_subs.check_subdl(videos, names, season, key, status=self.progress.emit,
-                                            gemini_key=self.gemini_key, done=finished_one)
+                                            gemini_key=self.gemini_key, done=finished_one,
+                                            machine=self.machine)
             except Exception as e:                       # a broken file must not kill the thread
                 r = {"added": [], "machine": [], "kept": {}, "missing": sorted(videos), "error": None,
                      "translate_error": f"Error: {str(e) or type(e).__name__}"}
@@ -1578,9 +1579,10 @@ class WatchLaterWidget(QWidget):
             InfoBar.info("Already looking", "Arabic subtitles are being looked up already.",
                          position=InfoBarPosition.TOP, duration=3000, parent=self.window())
             return
+        from utils.arabic_subs import translation_choice
         with config_lock:
             key = app_settings.get("subdl_api_key", "")
-            gemini_key = app_settings.get("gemini_api_key", "")
+            gemini_key, machine = translation_choice(app_settings)
         entry = wl.find(url) or {}
         jobs = subtitle_jobs(entry, part_index)
         if not jobs:
@@ -1590,11 +1592,13 @@ class WatchLaterWidget(QWidget):
             return
         count = sum(len(v) for _l, _n, _s, v in jobs)
         dlg = SubsProgressDialog(entry.get("title", "this anime"), count, self.window())
-        dlg.set_status("Looking on SubDL first, then translating the English subtitles..." if key else
-                       "No SubDL key: translating the English subtitles...")
+        dlg.set_status(("Looking on SubDL first, then translating the English subtitles..." if machine
+                        else "Looking on SubDL...") if key else
+                       "No SubDL key: translating the English subtitles..." if machine else
+                       "No SubDL key, and translation is off in Settings > Subtitles.")
         hidden = []
         dlg.accepted.connect(lambda: hidden.append(not dlg.complete))
-        th = SubsCheckThread(jobs, key, gemini_key)
+        th = SubsCheckThread(jobs, key, gemini_key, machine)
         th.progress.connect(dlg.set_status)
         th.advanced.connect(dlg.episode_done)
 

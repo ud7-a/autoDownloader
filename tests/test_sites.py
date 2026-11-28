@@ -596,13 +596,13 @@ class WitAnimeBrowserModeTests(unittest.TestCase):
             w.on_site_select("WitAnime Show")
             self.assertTrue(w.chk_headless.isChecked())
             self.assertTrue(w.chk_headless.isEnabled())
-            self.assertEqual(w.chk_headless.text(), "Run Invisibly (Headless)")
+            self.assertEqual(w.chk_headless.text(), "Hide the browser while downloading")
 
             # Select Animerco profile: checkbox remains enabled and checked
             w.on_site_select("Animerco Show")
             self.assertTrue(w.chk_headless.isChecked())
             self.assertTrue(w.chk_headless.isEnabled())
-            self.assertEqual(w.chk_headless.text(), "Run Invisibly (Headless)")
+            self.assertEqual(w.chk_headless.text(), "Hide the browser while downloading")
 
     def test_progress_tab_paused_panel_headless_remains_enabled(self):
         from unittest import mock
