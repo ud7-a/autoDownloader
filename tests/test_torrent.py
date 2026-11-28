@@ -367,13 +367,19 @@ def make_mkv(path, arabic=False, lines=(("Hello", 1.0), ("{\\an8}Second\\Nline",
     tracks += ebml(b"\xAE", ebml(b"\xD7", 9) + ebml(b"\x83", 2) + ebml(b"\x86", "A_PCM/INT/LIT")
                    + ebml(b"\xE1", ebml(b"\xB5", struct.pack(">d", 8000.0)) + ebml(b"\x9F", 1)
                           + ebml(b"\x62\x64", 16)))
-    groups = b"".join(
-        ebml(b"\xA0", ebml(b"\xA1", block(2, int(t * 1000) - 1000, f"{i},0,Default,,0,0,0,,{text}".encode()))
-             + ebml(b"\x9B", 2000))
-        for i, (text, t) in enumerate(lines))
+    def group(i, text, rel):
+        return ebml(b"\xA0", ebml(b"\xA1", block(2, rel, f"{i},0,Default,,0,0,0,,{text}".encode()))
+                    + ebml(b"\x9B", 2000))
+    # A block's time is 16 bits from its cluster's (32 s): later lines get a
+    # cluster of their own.
+    near = [(i, text, t) for i, (text, t) in enumerate(lines) if int(t * 1000) - 1000 < 32000]
+    far = [(i, text, t) for i, (text, t) in enumerate(lines) if int(t * 1000) - 1000 >= 32000]
+    groups = b"".join(group(i, text, int(t * 1000) - 1000) for i, text, t in near)
     audio = b"".join(ebml(b"\xA3", block(9, ms, b"\0" * 1600)) for ms in range(0, 10000, 100))
     cluster = ebml(b"\x1F\x43\xB6\x75", ebml(b"\xE7", 1000) + ebml(b"\xA3", block(1, 0, b"\0" * 5000))
                    + audio + groups)
+    cluster += b"".join(ebml(b"\x1F\x43\xB6\x75", ebml(b"\xE7", int(t * 1000)) + group(i, text, 0))
+                        for i, text, t in far)
     segment = (ebml(b"\x15\x49\xA9\x66", ebml(b"\x2A\xD7\xB1", 1_000_000))
                + ebml(b"\x16\x54\xAE\x6B", tracks) + cluster)
     with open(path, "wb") as f:
@@ -608,6 +614,74 @@ class EnsureArabicTests(Tmp):
         self.assertIn("Default,,0,0,0,,‫مترجم‬", out)
         self.assertIn("{\\an8}‫مترجم‬", out)
         self.assertFalse(os.path.exists(subs.sidecar(self.video, ".srt")))
+
+    # 30 English lines at irregular gaps (2-6.5 s, like dialogue), and SubDL's
+    # Arabic for a release with a different cut: +2 s, then +8 s from line 15
+    # on -- no single shift fits.
+    LONG = tuple((f"line {n}", round(1.0 + sum(2 + (k * 37 % 10) / 2 for k in range(n)), 2))
+                 for n in range(30))
+
+    @staticmethod
+    def srt_of(times):
+        return "\n".join(f"{n}\n{subs._srt_time(t)} --> {subs._srt_time(t + 1.5)}\nسطر {n}\n"
+                         for n, t in enumerate(times, 1))
+
+    def cut_srt(self):
+        return self.srt_of([t + (2 if n < 15 else 8) for n, (_x, t) in enumerate(self.LONG)])
+
+    def test_coverage_counts_the_english_lines_matched(self):
+        self.assertEqual(1.0, subs.coverage([1.0, 5.0], [1.2, 4.7, 9.0, 30.0]))   # extra lines: no harm
+        self.assertEqual(0.5, subs.coverage([1.0, 5.0], [1.0]))
+        self.assertEqual(0.0, subs.coverage([], [1.0]))
+
+    def test_subdl_for_another_cut_is_retimed_by_alass(self):
+        make_mkv(self.video, lines=self.LONG)
+        request, _calls = self.request(self.cut_srt())
+        asked = []
+
+        def align(english, text, ext):
+            asked.append((ext, len(subs.starts(english)), len(subs.starts(text))))
+            return self.srt_of([t for _x, t in self.LONG])               # what alass gives back
+        notes = []
+        self.assertEqual("subdl", subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request,
+                                                     align=align, status=notes.append, machine=False))
+        self.assertEqual([(".srt", 30, 30)], asked)
+        with open(subs.sidecar(self.video, ".srt"), encoding="utf-8-sig") as f:
+            self.assertEqual([t for _x, t in self.LONG], subs.starts(f.read()))
+        self.assertTrue(any("Re-timing" in n for n in notes))
+        self.assertFalse(any(n.startswith("SubDL:") for n in notes))   # not reported as a SubDL error
+
+    def test_an_alass_result_that_still_doesnt_fit_is_not_used(self):
+        """alass always returns some timing: a wrong subtitle still covers ~1/4."""
+        make_mkv(self.video, lines=self.LONG)
+        request, _calls = self.request(self.cut_srt())
+        wrong = self.srt_of([t + 1.1 * (n % 5) + 0.6 for n, (_x, t) in enumerate(self.LONG)])
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request,
+                                             align=lambda *a: wrong, machine=False))
+        self.assertIsNone(subs.existing_sidecar(self.video))
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request,
+                                             align=lambda *a: None, machine=False))   # alass missing
+
+    def test_short_tracks_are_not_retimed(self):
+        make_mkv(self.video)                                            # 2 English lines
+        request, _calls = self.request("1\n00:00:02,000 --> 00:00:03,000\nx\n\n2\n00:01:40,000 --> 00:01:41,000\ny\n")
+        align = mock.Mock(return_value=None)
+        subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request, align=align, machine=False)
+        align.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "alass-cli.exe is the Windows build")
+    def test_the_bundled_alass_finds_the_cut(self):
+        """The real program, offline: a subtitle for another cut comes back fitting."""
+        exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "alass-cli.exe")
+        english = ASS_HEADER + "".join(
+            f"Dialogue: 0,{subs._ass_time(t)},{subs._ass_time(t + 1.5)},Default,,0,0,0,,{x}\n" for x, t in self.LONG)
+        cut = self.cut_srt()
+        self.assertLess(subs.best_offset(subs.starts(english), subs.starts(cut))[1], subs.ALIGN_NEEDED)
+        aligned = subs.alass_align(english, cut, ".srt", exe=exe)
+        self.assertIsNotNone(aligned)
+        self.assertGreaterEqual(subs.coverage(subs.starts(english), subs.starts(aligned)), 0.9)
+        self.assertIn("سطر 1", aligned)                                  # the Arabic text kept
+        self.assertIsNone(subs.alass_align(english, cut, ".srt", exe=os.path.join(self.tmp, "missing.exe")))
 
     def test_no_keys_or_services_down_leave_it_alone(self):
         make_mkv(self.video)

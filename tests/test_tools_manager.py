@@ -45,7 +45,6 @@ class ToolsManagerTests(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(data)
 
-
     def test_bundled_copy_is_used_only_when_it_matches(self):
         self.write(os.path.join(self.bundle, "aria2c.exe"), GOOD)
         with mock.patch("urllib.request.urlopen") as net:
@@ -78,6 +77,39 @@ class ToolsManagerTests(unittest.TestCase):
             self.assertFalse(tm.ensure_aria2c())
         self.assertEqual(2, len(calls))
         self.assertFalse(os.path.exists(self.dest))
+
+    def test_alass_comes_out_of_its_checked_release_zip(self):
+        """Not bundled: the official zip is downloaded, its fingerprint checked,
+        and alass-cli.exe taken out of it -- kept only if that matches too."""
+        import zipfile
+
+        def zip_of(exe):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("alass-windows64/bin/alass-cli.exe", exe)
+                z.writestr("alass-windows64/ffmpeg/bin/ffmpeg.exe", b"not needed")
+            return buf.getvalue()
+        good_zip, tampered_zip = zip_of(GOOD), zip_of(BAD)
+        dest = os.path.join(self.tmp, "app", "alass-cli.exe")
+        pins = (mock.patch.dict(tm.TOOLS, {"alass": ("alass-cli.exe", "https://example.invalid/a.zip", GOOD_SHA)}),
+                mock.patch.object(tm, "ALASS_ZIP", (hashlib.sha256(good_zip).hexdigest(),
+                                                    "alass-windows64/bin/alass-cli.exe")))
+        for p in pins:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: Response(tampered_zip)):
+            self.assertFalse(tm.ensure_alass(dest))                             # the zip's pin fails
+        self.assertEqual([], os.listdir(os.path.dirname(dest)))
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: Response(good_zip)):
+            self.assertTrue(tm.ensure_alass(dest))
+        self.assertEqual(GOOD_SHA, tm.sha256(dest))
+        self.assertEqual(["alass-cli.exe"], os.listdir(os.path.dirname(dest)))  # no zip, no ffmpeg
+        with mock.patch.object(tm, "ALASS_ZIP", (hashlib.sha256(tampered_zip).hexdigest(),
+                                                 "alass-windows64/bin/alass-cli.exe")):
+            os.remove(dest)
+            with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: Response(tampered_zip)):
+                self.assertFalse(tm.ensure_alass(dest))                         # zip fine, program not
+        self.assertEqual([], os.listdir(os.path.dirname(dest)))
 
     def test_a_replaced_installed_copy_is_put_back(self):
         self.write(self.dest, BAD)                                             # swapped on disk

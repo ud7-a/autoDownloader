@@ -33,6 +33,15 @@ SUBDL_DOWNLOAD = "https://dl.subdl.com"
 SUBDL_TRIES = 3              # SubDL subtitles tried per episode
 ALIGN_TOLERANCE = 0.4        # s: a line "agrees" when it starts this close to an English one
 ALIGN_NEEDED = 0.6           # share of lines that must agree after the shift
+# A SubDL subtitle that doesn't fit with one shift (made for a release with a
+# different cut, frame rate, or so many sign/karaoke lines that the shift vote
+# goes wrong) is re-timed by alass against the English track, then kept only
+# if it covers this share of the English lines. Measured 2026-11-28 on the
+# library's episodes: right subtitles 0.85-1.00 after alass (a real Black
+# Clover fansub, a +6 s cut, a 25 fps release), wrong episode / show 0.21-0.26.
+ALASS_NEEDED = 0.7
+ALASS_MIN_LINES = 20         # fewer English lines: too few to tell a fit from luck
+ALASS_TIMEOUT = 60
 DEEPL_BATCH = 50             # lines per DeepL request
 
 ARABIC_CODES = ("ar", "ara", "arb")
@@ -307,6 +316,69 @@ def best_offset(reference, candidate):
         if i < len(reference) and abs(reference[i] - t) <= ALIGN_TOLERANCE:
             hit += 1
     return offset, hit / len(candidate)
+
+
+def coverage(reference, candidate):
+    """Share of the `reference` (English) lines that have a `candidate` line
+    starting within ALIGN_TOLERANCE. Extra lines in the candidate -- signs,
+    karaoke -- don't lower it, as they do best_offset()'s share."""
+    if not reference:
+        return 0.0
+    import bisect
+    cand = sorted(candidate)
+    hit = 0
+    for r in reference:
+        i = bisect.bisect_left(cand, r - ALIGN_TOLERANCE)
+        if i < len(cand) and abs(cand[i] - r) <= ALIGN_TOLERANCE:
+            hit += 1
+    return hit / len(reference)
+
+
+def _times_srt(ass_text):
+    """An .srt of just the timings of `ass_text`'s lines, for alass's reference
+    (it only reads times; our track_to_ass output can put an [Aegisub Extradata]
+    section where alass's parser stops)."""
+    cues = []
+    for line in ass_text.splitlines():
+        m = _ASS_LINE.match(line.strip())
+        if m:
+            cues.append((_parse_ass_time(m.group(2)), _parse_ass_time(m.group(3))))
+    return "\n".join(f"{n}\n{_srt_time(a)} --> {_srt_time(b)}\nx\n"
+                     for n, (a, b) in enumerate(sorted(cues), 1))
+
+
+def alass_align(english, text, ext, exe=None):
+    """`text` (an .ass / .srt subtitle) re-timed by alass to fit `english` (the
+    release's own .ass track), or None when alass isn't there or fails. alass
+    finds the cuts where one release differs from the other, and a different
+    frame rate, instead of a single shift."""
+    import subprocess
+    import tempfile
+    if exe is None:
+        from utils import tools_manager
+        from utils.config import ALASS_PATH
+        exe = ALASS_PATH if tools_manager.ensure_alass() else None
+    if not exe:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        ref, inc, out = (os.path.join(tmp, name) for name in ("ref.srt", "in" + ext, "out" + ext))
+        with open(ref, "w", encoding="utf-8") as f:
+            f.write(_times_srt(english))
+        with open(inc, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            done = subprocess.run([exe, "--encoding-ref", "utf-8", "--encoding-inc", "utf-8", ref, inc, out],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=ALASS_TIMEOUT,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode != 0 or not os.path.isfile(out):
+            return None
+        try:
+            with open(out, "rb") as f:
+                return decode_text(f.read())
+        except OSError:
+            return None
 
 
 def decode_text(raw):
@@ -855,7 +927,8 @@ def subdl_names(names):
 
 
 def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group="",
-                  request=_request, status=lambda text: None, gemini_key="", machine=True):
+                  request=_request, status=lambda text: None, gemini_key="", machine=True,
+                  align=alass_align):
     """Make sure `video` plays with Arabic subtitles. Returns where they come
     from: "track", "file" (already beside it), "subdl", "deepl", "gemini" or
     "google" (machine translation, when SubDL has none yet), or None.
@@ -878,6 +951,7 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
     reference = starts(english) if english else []
     if subdl_key:
         status("Looking for Arabic subtitles on SubDL...")
+        misfits = []                                # (text, ext): for alass, if nothing fits
         try:
             seen = set()
             for name in subdl_names(names):
@@ -900,8 +974,18 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
                         _retire_machine(video)
                         _write(sidecar(video, ext), fix_direction(text))   # made for this release
                         return "subdl"
+                    misfits.append((text, ext))
         except SubsError as e:
             status(f"SubDL: {e}")
+        # None fits with one shift: alass re-times them against the English track.
+        if misfits and len(reference) >= ALASS_MIN_LINES:
+            status("Re-timing SubDL's Arabic subtitle to this release...")
+            for text, ext in misfits:
+                aligned = align(english, text, ext)
+                if aligned and coverage(reference, starts(aligned)) >= ALASS_NEEDED:
+                    _retire_machine(video)
+                    _write(sidecar(video, ext), fix_direction(aligned))
+                    return "subdl"
     if deepl_key and english:
         status("Translating the English subtitles to Arabic (DeepL)...")
         try:

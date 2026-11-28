@@ -67,6 +67,11 @@ See [the release guide](docs/RELEASING.md).
   line, so girls are spoken of and to in the feminine (ماذا ستفعلين؟، أنا
   سعيدة). Torrent episodes no longer go to the
   website for want of Arabic; it only takes episodes no torrent has.
+- More SubDL subtitles fit: one made for a release with a different cut,
+  frame rate or lots of on-screen effects is re-timed to your episode
+  ([alass](https://github.com/kaegi/alass)) instead of being skipped for a
+  machine translation. It's kept only if it then lines up with the
+  episode's English subtitles.
 - **Find Arabic subtitles** in the Library (the ⋯ menu, and next to each
   season in Episodes and history): swaps a machine translation for SubDL's
   human one once SubDL has it, and translates episodes that have nothing. A

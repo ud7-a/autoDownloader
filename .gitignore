@@ -32,6 +32,7 @@ dist/
 # Exception: Bundled CLI tools required to ship in repository
 !tools/aria2c.exe
 !tools/unrar.exe
+!tools/alass-cli.exe
 !tools/ublock_lite.crx
 
 # --- Local Dev Scripts (Kept locally, not published) ---

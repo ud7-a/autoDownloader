@@ -87,6 +87,9 @@ BUNDLE_DATA = [
     ("tools/aria2c.exe", "tools"),                    # the downloader
     ("tools/unrar.exe", "tools"),                     # RAR episodes
     ("tools/ublock_lite.crx", "tools"),               # the browser's ad blocker
+    ("tools/alass-cli.exe", "tools"),                 # re-times SubDL subtitles (GPL-3.0)
+    ("tools/alass-LICENSE.txt", "tools"),             # ... its license, shipped with it
+    ("tools/THIRD_PARTY.txt", "tools"),               # ... and where its source is
     ("CHANGELOG.md", "."),                            # "What's new" after an update
 ]
 
@@ -108,6 +111,8 @@ REQUIRED_IN_BUNDLE = [
     os.path.join("_internal", "tools", "aria2c.exe"),
     os.path.join("_internal", "tools", "unrar.exe"),
     os.path.join("_internal", "tools", "ublock_lite.crx"),
+    os.path.join("_internal", "tools", "alass-cli.exe"),
+    os.path.join("_internal", "tools", "alass-LICENSE.txt"),
     os.path.join("_internal", "assets", "finishingDownloadSound.wav"),
     # The mpv.net script the Library's watched-episode tracking depends on.
     os.path.join("_internal", "assets", "mpvnet", "scripts", "aed-progress.lua"),

@@ -1,0 +1,9 @@
+Programs shipped in tools/ and run by the app as separate programs.
+
+  alass-cli.exe   alass v2.0.0, GPL-3.0, (c) Kai Gräff (kaegi)
+                  Re-times a subtitle against another one (the episode's English
+                  track), so a SubDL subtitle made for a different release fits.
+                  Unmodified binary from the official release:
+                  https://github.com/kaegi/alass/releases/tag/v2.0.0
+                  Source code: https://github.com/kaegi/alass/tree/v2.0.0
+                  License text: alass-LICENSE.txt (next to this file)

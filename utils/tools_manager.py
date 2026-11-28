@@ -1,5 +1,6 @@
-"""The helper programs the app runs: aria2c (downloads and torrents) and UnRAR
-(RAR episode archives).
+"""The helper programs the app runs: aria2c (downloads and torrents), UnRAR
+(RAR episode archives) and alass (re-times SubDL subtitles; GPL-3.0, see
+tools/THIRD_PARTY.txt).
 
 Each is pinned to a SHA-256 fingerprint. A copy is only ever used if it
 matches: the one already installed, the one bundled with the app, or -- when
@@ -18,8 +19,9 @@ import shutil
 import ssl
 import sys
 import urllib.request
+import zipfile
 
-from utils.config import ARIA2C_PATH, UNRAR_PATH
+from utils.config import ALASS_PATH, ARIA2C_PATH, UNRAR_PATH
 
 # (bundled file name, download address, SHA-256)
 TOOLS = {
@@ -27,7 +29,15 @@ TOOLS = {
                "be2099c214f63a3cb4954b09a0becd6e2e34660b886d4c898d260febfe9d70c2"),
     "unrar": ("unrar.exe", "https://github.com/ud7-a/unrar/raw/refs/heads/main/UnRAR.exe",
               "a9333c4ea58a836259de7d23cb56b645ee56b7d04655e9e0da6b486f14de92c3"),
+    "alass": ("alass-cli.exe", "https://github.com/kaegi/alass/releases/download/v2.0.0/alass-windows64.zip",
+              "9bc1f13a923590047603858149414d49d718a0629738cccf1bb35a2a6cee3f60"),
 }
+# alass is only published inside its release zip (26 MB, with an ffmpeg it
+# doesn't need for subtitle-to-subtitle timing): the zip's own fingerprint, and
+# where the program sits in it.
+ALASS_ZIP = ("e81a72f97f592910e909a2352d6b8c0de0801c51ac1383bad4ebf3f2ecdd2fd8",
+             "alass-windows64/bin/alass-cli.exe")
+ALASS_ZIP_MAX = 64 * 1024 * 1024
 
 
 def _bundle_dir():
@@ -123,3 +133,39 @@ def ensure_unrar():
 
 def ensure_aria2c():
     return _ensure("aria2c", ARIA2C_PATH)
+
+
+def ensure_alass(dest_path=None):
+    """alass-cli.exe in place: the installed copy, the bundled one, or -- when
+    neither is there -- taken out of the official release zip. Both the zip and
+    the program must match their fingerprints. True when ready."""
+    dest_path = dest_path or ALASS_PATH
+    filename, url, expected = TOOLS["alass"]
+    if matches(dest_path, expected) or restore_from_bundle(filename, dest_path, expected):
+        return True
+    zip_sha, member = ALASS_ZIP
+    archive = dest_path + ".zip"
+    try:
+        if not download_file_safely(url, archive, zip_sha, timeout=60):
+            return False
+        with zipfile.ZipFile(archive) as z:
+            info = z.getinfo(member)
+            if info.file_size > ALASS_ZIP_MAX:
+                return False
+            part = dest_path + ".part"
+            with z.open(info) as src, open(part, "wb") as out:
+                shutil.copyfileobj(src, out)
+        if not matches(part, expected):
+            os.remove(part)
+            return False
+        os.replace(part, dest_path)
+        return True
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return False
+    finally:
+        for leftover in (archive, dest_path + ".part"):
+            if os.path.exists(leftover):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
