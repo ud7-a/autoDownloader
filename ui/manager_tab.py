@@ -156,12 +156,18 @@ class SiteManagerWidget(QWidget):
         self.content.setStyleSheet("QWidget { background: transparent; }")
         
         layout = QVBoxLayout(self.content)
-        layout.setSpacing(15)
-        layout.setContentsMargins(30, 30, 30, 30)
+        layout.setSpacing(12)
+        layout.setContentsMargins(30, 20, 30, 30)
+        # Sections as on the Settings page (ui/section_panel.py): a heading, then
+        # a panel; Delete / Discard / Save on their own at the bottom.
+        from ui.section_panel import heading, section, setting_label
+        title = QLabel("Website profiles")
+        title.setStyleSheet("font-size: 26px; font-weight: 600; background: transparent;")
+        layout.addWidget(title)
 
         profile_sel_layout = QHBoxLayout()
-        profile_sel_layout.addWidget(QLabel("Load Profile:", styleSheet="font-weight: bold; background: transparent;"))
-        
+        profile_sel_layout.setSpacing(8)
+
         # 1. REVERTED FIRST DROPDOWN DESIGN
         self.profile_combo = ComboBox()
         # (Removed custom glass styling so it defaults back)
@@ -190,31 +196,30 @@ class SiteManagerWidget(QWidget):
         btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_export.clicked.connect(self.export_profile)
         profile_sel_layout.addWidget(btn_export)
-        
-        layout.addLayout(profile_sel_layout)
 
-        layout.addWidget(QLabel("Profile Name:", styleSheet="font-weight: bold; margin-top: 5px; background: transparent;"))
+        layout.addWidget(heading("Profile", first=True))
+        layout.addWidget(section(profile_sel_layout))
+
         self.name_entry = LineEdit()
         self.name_entry.textChanged.connect(self.mark_dirty)
-        layout.addWidget(self.name_entry)
-
-        layout.addWidget(QLabel("Base URL:", styleSheet="font-weight: bold; margin-top: 5px; background: transparent;"))
         self.url_entry = LineEdit()
         self.url_entry.textChanged.connect(self.mark_dirty)
         self.url_entry.textChanged.connect(self.auto_decode_url)
         # editingFinished covers manual typing; paste is auto-formatted inside
         # auto_decode_url (detected by the bulk text jump).
         self.url_entry.editingFinished.connect(self.format_url)
-        layout.addWidget(self.url_entry)
-
-        layout.addWidget(QLabel("Next Episode Button Text (or XPath):", styleSheet="font-weight: bold; margin-top: 5px; background: transparent;"))
         self.next_entry = LineEdit()
         self.next_entry.textChanged.connect(self.mark_dirty)
-        layout.addWidget(self.next_entry)
+        layout.addWidget(heading("Details"))
+        layout.addWidget(section(
+            setting_label("Name", first=True), self.name_entry,
+            setting_label("Base URL", hint="An episode's address with {x} where the episode number "
+                                           "goes, e.g. https://site/episode/show-{x}."), self.url_entry,
+            setting_label("Next episode button", hint="The text on the site's \"next episode\" button, "
+                                                      "or its XPath."), self.next_entry))
 
         step_header = QHBoxLayout()
-        step_header.addWidget(QLabel("Automation Paths:", styleSheet="font-weight: bold; margin-top: 15px; background: transparent;"))
-        
+        step_header.setSpacing(8)
         btn_add_path = PushButton(FIF.ADD, "New Path")
         btn_add_path.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_path.clicked.connect(lambda: self.add_new_path())
@@ -226,7 +231,6 @@ class SiteManagerWidget(QWidget):
         step_header.addStretch()
         step_header.addWidget(btn_add_path)
         step_header.addWidget(btn_add_step)
-        layout.addLayout(step_header)
 
         self.path_tabs = QTabWidget()
         self.path_tabs.setTabsClosable(True)
@@ -267,7 +271,18 @@ class SiteManagerWidget(QWidget):
                 color: #ffffff; 
             }
         """)
-        layout.addWidget(self.path_tabs, 1)
+        paths_heading = QHBoxLayout()
+        paths_heading.addWidget(heading("Automation paths"))
+        # The heading carries its section gap as top margin: the buttons get the
+        # same, so they sit on its line instead of above it.
+        step_header.setContentsMargins(0, 22, 0, 0)
+        paths_heading.addLayout(step_header, 1)
+        layout.addLayout(paths_heading)
+        # Room for several steps: the headings above took the height the list had.
+        self.path_tabs.setMinimumHeight(340)
+        paths = section(self.path_tabs)
+        paths.layout().setStretch(0, 1)
+        layout.addWidget(paths, 1)
 
         btn_layout = QHBoxLayout()
         
@@ -293,6 +308,7 @@ class SiteManagerWidget(QWidget):
         btn_layout.addStretch()
         btn_layout.addWidget(self.btn_discard)
         btn_layout.addWidget(self.btn_save)
+        layout.addSpacing(8)
         layout.addLayout(btn_layout)
 
         self.scroll.setWidget(self.content)

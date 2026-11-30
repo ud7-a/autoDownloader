@@ -15,46 +15,19 @@ opens from here.
 """
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import PushButton, SmoothScrollArea
 
-SECTION_STYLE = ("#SettingsSection { background: rgba(255,255,255,0.035);"
-                 " border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; }")
-
-
-def heading(text, first=False):
-    label = QLabel(text)
-    label.setStyleSheet(f"font-size: 18px; font-weight: 600; background: transparent;"
-                        f" margin-top: {8 if first else 26}px;")
-    return label
-
-
-def section(*widgets):
-    """A section's panel: its settings on one rounded surface, set apart from the
-    next section by the page's background and the heading's space."""
-    panel = QFrame()
-    panel.setObjectName("SettingsSection")
-    panel.setStyleSheet(SECTION_STYLE)
-    box = QVBoxLayout(panel)
-    box.setContentsMargins(20, 16, 20, 20)
-    box.setSpacing(12)
-    for w in widgets:
-        if isinstance(w, QWidget):
-            box.addWidget(w)
-            w.show()
-        else:
-            box.addLayout(w)
-    return panel
+from ui.section_panel import flatten_card, heading, section
 
 
 def flatten_cloud_card(card):
     """The Watchlist's cloud notifications card, as a plain row of the
     Notifications panel: no card of its own (a card inside the panel), no emoji
     icon, no grey status line under the title -- the switch says on or off."""
-    card.paintEvent = lambda _event: None
+    flatten_card(card, (0, 4, 0, 0))
     card.setFixedHeight(40)
-    card.layout().setContentsMargins(0, 4, 0, 0)
     for label in card.findChildren(QLabel):
         if label.text().strip() == "☁️":
             label.hide()

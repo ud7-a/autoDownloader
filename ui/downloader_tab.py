@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDia
 # THE UPGRADE: We are using Fluent Widgets for everything!
 from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, CheckBox,
                             ComboBox, Slider, SmoothScrollArea, SpinBox, FluentIcon as FIF, ToolButton,
-                            InfoBar, InfoBarPosition, TransparentPushButton, IconWidget)
+                            InfoBar, InfoBarPosition, TransparentPushButton)
 
 from utils.config import app_settings, sites_data, save_config, config_lock
 from core.signals import signals
@@ -141,42 +141,7 @@ class FillerLookupThread(QThread):
         return found.group(1) if found else ""
 
 
-class HintIcon(IconWidget):
-    """The small info icon next to a setting's name: what the setting does, on
-    hover. (Lines of grey text under every setting made the page look busy.)"""
-
-    def __init__(self, text="", parent=None):
-        # IconWidget's (icon, parent) form calls self.__init__(parent) itself,
-        # which re-entered this one forever: the parent-only form, then the icon.
-        super().__init__(parent)
-        self.setIcon(FIF.INFO)
-        self.setFixedSize(14, 14)
-        self.setCursor(Qt.CursorShape.WhatsThisCursor)
-        self.setText(text)
-
-    def setText(self, text):
-        self.setToolTip(text)
-        self.setVisible(bool(text))
-
-    def text(self):
-        return self.toolTip()
-
-
-def setting_label(text, first=False, hint=None):
-    """A setting's name on the Settings page: sentence case, no colon; `hint`
-    (what it does) on an info icon beside it -- `.info`, a HintIcon, whose text
-    can change later ("" hides it)."""
-    row = QWidget()
-    row.setStyleSheet("background: transparent;")
-    lay = QHBoxLayout(row)
-    lay.setContentsMargins(0, 0 if first else 12, 0, 0)
-    lay.setSpacing(6)
-    label = QLabel(text, styleSheet="font-weight: 600; background: transparent;")
-    lay.addWidget(label)
-    row.info = HintIcon(hint or "", row)
-    lay.addWidget(row.info, 0, Qt.AlignmentFlag.AlignVCenter)
-    lay.addStretch(1)
-    return row
+from ui.section_panel import HintIcon, setting_label  # noqa: E402,F401  (shared with Settings)
 
 
 def builtin_sound_path():
@@ -554,8 +519,6 @@ class DownloaderWidget(QWidget):
         dir_layout.addWidget(btn_browse_dir)
         settings_layout.addLayout(dir_layout)
 
-        main_layout.addWidget(QLabel("Anime", styleSheet="font-weight: bold; margin-top: 5px;"))
-        
         # Profile dropdown + a "Create Profile" button shown only when there are none.
         site_row = QHBoxLayout()
         site_row.setSpacing(8)
@@ -569,8 +532,7 @@ class DownloaderWidget(QWidget):
         self.btn_goto_profiles.clicked.connect(self.goto_profiles_signal.emit)
         self.btn_goto_profiles.hide()
         site_row.addWidget(self.btn_goto_profiles)
-        main_layout.addLayout(site_row)
-        
+
         # The profile's address template ("https://site/episode/name-{x}"): for
         # the Profile Manager, not here. Kept (code reads and writes it), not shown.
         self.lbl_url = QLabel("No profile selected", self)
@@ -580,7 +542,11 @@ class DownloaderWidget(QWidget):
         from ui.downloader_overview import AnimeOverview, RecentDownloads
         self.overview = AnimeOverview()
         self.overview.missing_requested.connect(self._select_episodes)
-        main_layout.addWidget(self.overview)
+        # Sections as on the Settings page (ui/section_panel.py): a heading, then
+        # a panel. The anime card is flattened into its panel (no card in a card).
+        from ui.section_panel import flatten_card, heading, section
+        main_layout.addWidget(heading("Anime", first=True))
+        main_layout.addWidget(section(site_row, flatten_card(self.overview, (0, 4, 0, 0))))
 
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
@@ -707,11 +673,9 @@ class DownloaderWidget(QWidget):
         self.txt_webhook.textChanged.connect(self.save_settings)
         notify_layout.addWidget(self.txt_webhook)
 
-        main_layout.addWidget(QLabel("Episodes", styleSheet="font-weight: bold; margin-top: 5px;"))
         self.ep_picker = EpisodeRangePicker()
         self.ep_picker.changed.connect(self.save_settings)
         self.ep_picker.changed.connect(self._update_episode_feedback)
-        main_layout.addWidget(self.ep_picker)
 
         # Leave out the episodes the site itself marks as filler.
         self._filler_thread = None
@@ -720,19 +684,20 @@ class DownloaderWidget(QWidget):
             "Leave out episodes this site marks as filler. The list comes from the "
             "site, so it is only as complete as the site's own tagging.")
         self.chk_skip_filler.toggled.connect(self.on_skip_filler_toggled)
-        main_layout.addWidget(self.chk_skip_filler)
 
         # Live total: friendly count + normalized form, red hint if a range is invalid.
         self.lbl_ep_feedback = QLabel("")
         self.lbl_ep_feedback.setWordWrap(True)
         self.lbl_ep_feedback.setStyleSheet("font-size: 12px; background: transparent;")
-        main_layout.addWidget(self.lbl_ep_feedback)
+        main_layout.addWidget(heading("Episodes"))
+        main_layout.addWidget(section(self.ep_picker, self.chk_skip_filler, self.lbl_ep_feedback))
 
-        # Fluent Primary Button (Automatically uses accent color!)
+        # The page's one action, on its own between the sections.
         self.btn_start = PrimaryPushButton(FIF.DOWNLOAD, "Start Download")
         self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_start.setMinimumHeight(40)
         self.btn_start.clicked.connect(lambda: self.start_task())   # not clicked's `checked`
+        main_layout.addSpacing(10)
         main_layout.addWidget(self.btn_start)
 
         # Where the episodes go, with a shortcut to change it (the folder itself
@@ -751,11 +716,9 @@ class DownloaderWidget(QWidget):
         main_layout.addLayout(where)
         self.txt_dir.textChanged.connect(self._on_folder_changed)
 
-        recent_title = QLabel("Recent downloads")
-        recent_title.setStyleSheet("font-size: 18px; font-weight: 600; margin-top: 14px; background: transparent;")
-        main_layout.addWidget(recent_title)
         self.recent = RecentDownloads()
-        main_layout.addWidget(self.recent)
+        main_layout.addWidget(heading("Recent downloads"))
+        main_layout.addWidget(section(self.recent))
         main_layout.addStretch()
         signals.history_updated.connect(self._on_history_updated)
 

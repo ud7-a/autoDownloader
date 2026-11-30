@@ -1007,6 +1007,13 @@ class DeferredTabsTests(unittest.TestCase):
         self.assertEqual([], grey)
         s.btn_profiles.click()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
+        # The Downloader and the Profile Manager use the same sections.
+        def sections(page):
+            return [f for f in page.findChildren(QFrame) if f.objectName() == "SettingsSection"]
+        self.assertEqual(3, len(sections(d)))                             # Anime, Episodes, Recent downloads
+        self.assertTrue(any(f.isAncestorOf(d.overview) for f in sections(d)))
+        self.assertFalse(any(f.isAncestorOf(d.btn_start) for f in sections(d)))   # the action on its own
+        self.assertEqual(3, len(sections(w.manager_interface)))           # Profile, Details, Automation paths
 
     def test_the_downloader_shows_the_anime_and_recent_downloads(self):
         from unittest import mock
