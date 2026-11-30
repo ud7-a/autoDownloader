@@ -30,6 +30,14 @@ local o = {arabic = true, japanese = true, custom = false, font = "", scale = 10
            outline = 2.6, shadow = 2.0, box_color = "#000000", box_opacity = 60}
 options.read_options(o, "aed-subs")
 
+-- Arabic subtitle files that aren't UTF-8 (the old Windows Arabic encoding):
+-- mpv's guess read short ones as Cyrillic ("نعم" as "дЪг"). Set before any file
+-- loads, and only over mpv's own "auto", so a codepage set by hand stays. UTF-8
+-- files are still read as UTF-8. (mpv.conf says the same once shaders are applied.)
+if (mp.get_property("sub-codepage") or "auto") == "auto" then
+    mp.set_property("sub-codepage", "cp1256")
+end
+
 local CODES = {ar = true, ara = true, arb = true}
 local JAPANESE = {ja = true, jpn = true, jp = true}
 local FOLDER = "Subtitles"

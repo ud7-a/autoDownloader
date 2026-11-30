@@ -381,8 +381,13 @@ SKIP_SCRIPT = "aed-skip.lua"
 LAYOUT_SCRIPT = "key-layouts.lua"
 # Switches to the Arabic subtitle track when a file has one (torrent episodes).
 SUBS_SCRIPT = "aed-subs.lua"
+# Seek-bar thumbnails: thumbfast makes the preview frames (mpv.net v7 runs it
+# with no setup) and po5's osc.lua -- mpv's standard controls with thumbfast
+# support -- shows them above the seek bar, with the chapter's name. That
+# osc.lua turns mpv's built-in controls off itself.
+THUMB_SCRIPTS = ("thumbfast.lua", "osc.lua")
 # The app's own scripts: kept installed even when the user never applies shaders.
-APP_SCRIPTS = (PROGRESS_SCRIPT, SKIP_SCRIPT, LAYOUT_SCRIPT, SUBS_SCRIPT)
+APP_SCRIPTS = (PROGRESS_SCRIPT, SKIP_SCRIPT, LAYOUT_SCRIPT, SUBS_SCRIPT) + THUMB_SCRIPTS
 
 
 def ensure_progress_script():
@@ -403,7 +408,12 @@ def ensure_progress_script():
             ok = False
             continue
         target = os.path.join(config_dir(exe), "scripts", name)
-        if _read_bytes(target) == data:
+        current = _read_bytes(target)
+        if current == data:
+            continue
+        # An osc.lua (or thumbfast.lua) the app didn't put there is the user's
+        # own: left alone. Only a copy with thumbfast support is replaced.
+        if name in THUMB_SCRIPTS and current is not None and b"thumbfast" not in current:
             continue
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)

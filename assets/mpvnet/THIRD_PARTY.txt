@@ -10,3 +10,16 @@ The shaders are shipped as separate source files. adaptive-sharpen.glsl is
 modified: its strength (curve_height) is 0.2 instead of 1.0, as noted at the
 top of the bundled file. The full LGPL license text is at
 https://www.gnu.org/licenses/lgpl-3.0.txt.
+
+Scripts bundled in scripts/ besides the app's own (aed-*.lua and others):
+
+  thumbfast.lua             MPL-2.0, (c) po5 -- seek-bar thumbnails
+                            https://github.com/po5/thumbfast (commit 3b02f84d6f)
+                            License text: thumbfast-LICENSE.txt
+  osc.lua                   mpv's standard on-screen controller with thumbfast
+                            support, from po5's vanilla-osc branch (commit
+                            9d78edc167); part of mpv, LGPL-2.1-or-later
+                            https://github.com/po5/thumbfast/tree/vanilla-osc
+                            https://github.com/mpv-player/mpv
+
+Both are shipped unmodified, as separate source files.

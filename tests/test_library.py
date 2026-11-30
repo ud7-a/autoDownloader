@@ -259,9 +259,39 @@ class WatchLaterTests(unittest.TestCase):
         with mock.patch.object(mpvnet, "find_mpvnet", return_value=(r"C:\x\mpvnet.exe", None)), \
                 mock.patch.object(mpvnet, "config_dir", return_value=cfg):
             self.assertTrue(mpvnet.ensure_progress_script())
-        self.assertEqual(["aed-progress.lua", "aed-skip.lua", "aed-subs.lua", "key-layouts.lua"],
+        self.assertEqual(["aed-progress.lua", "aed-skip.lua", "aed-subs.lua", "key-layouts.lua",
+                          "osc.lua", "thumbfast.lua"],
                          sorted(os.listdir(os.path.join(cfg, "scripts"))))
         self.assertFalse(os.path.exists(os.path.join(cfg, "mpv.conf")))
+
+    def test_seek_bar_thumbnails_leave_a_users_own_osc_alone(self):
+        """thumbfast + po5's osc.lua give the seek bar its previews; an osc.lua
+        the user put there themselves (no thumbfast support) is not replaced,
+        an older copy with thumbfast support is."""
+        from unittest import mock
+        from utils import mpvnet
+        osc = os.path.join(mpvnet.bundle_dir(), "scripts", "osc.lua")
+        with open(osc, encoding="utf-8") as f:
+            text = f.read()
+        self.assertTrue(text.startswith('mp.set_property("osc", "no")'))   # built-in OSC off
+        self.assertIn("thumbfast", text)
+        cfg = os.path.join(self.tmp, "mpvcfg")
+        scripts = os.path.join(cfg, "scripts")
+        os.makedirs(scripts)
+        mine = os.path.join(scripts, "osc.lua")
+        with open(mine, "w", encoding="utf-8") as f:
+            f.write("-- my own controls\n")
+        with mock.patch.object(mpvnet, "find_mpvnet", return_value=(r"C:\x\mpvnet.exe", None)), \
+                mock.patch.object(mpvnet, "config_dir", return_value=cfg):
+            self.assertTrue(mpvnet.ensure_progress_script())
+            with open(mine, encoding="utf-8") as f:
+                self.assertEqual("-- my own controls\n", f.read())
+            with open(mine, "w", encoding="utf-8") as f:
+                f.write("-- older copy, thumbfast support\n")
+            self.assertTrue(mpvnet.ensure_progress_script())
+        with open(mine, encoding="utf-8") as f:
+            self.assertEqual(text, f.read())
+        self.assertTrue(os.path.isfile(os.path.join(scripts, "thumbfast.lua")))
 
 
 class LibraryImportTests(unittest.TestCase):

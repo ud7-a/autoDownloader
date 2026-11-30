@@ -94,7 +94,12 @@ class SubStyleTests(unittest.TestCase):
         self.assertIn('mp.set_property_number("aid", first.id)', lua)
         conf = os.path.join(os.path.dirname(LUA), "..", "mpv.conf")
         with open(conf, encoding="utf-8") as f:
-            self.assertIn("\nalang=ja,jpn\n", f.read())
+            text = f.read()
+        self.assertIn("\nalang=ja,jpn\n", text)
+        # Arabic subtitle files that aren't UTF-8 (Windows Arabic) read correctly
+        # instead of as Cyrillic; set by the script too, over mpv's own "auto" only.
+        self.assertIn("\nsub-codepage=cp1256\n", text)
+        self.assertRegex(lua, r'== "auto" then\s*\n\s*mp\.set_property\("sub-codepage", "cp1256"\)')
 
 
 if __name__ == "__main__":

@@ -12,6 +12,15 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 🖼️ New: preview frames on mpv.net's seek bar
+<!-- app: Hover over mpv.net's seek bar to see a preview of that moment. Arabic subtitle files in the old Windows encoding now show correctly. -->
+- Hover the mouse over **mpv.net**'s seek bar and a small preview of that
+  moment appears above it, with the chapter's name. The app installs it with
+  its other mpv.net scripts (thumbfast and mpv's standard controls with
+  preview support); an `osc.lua` you put there yourself is left alone.
+- Arabic subtitle files saved in the old Windows Arabic encoding instead of
+  UTF-8 now show as Arabic. mpv used to read short ones as Cyrillic letters.
+
 ### ⚙️ New: a simpler Downloader, and one place for settings
 <!-- app: The Downloader now only asks what to download. Folder, sounds, notifications and the rest moved to the new Settings page. -->
 - The **Downloader** asks only what to download: the anime, where from, and
