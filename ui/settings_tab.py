@@ -5,24 +5,62 @@ folder, concurrent downloads, the hidden browser, where episodes come from, the
 FHD/HD choice; the subtitle keys and machine translation; sounds and
 notifications -- are built by the Downloader itself (same widgets, same code,
 ui/downloader_tab.py) into panels this page shows. How subtitles look and which
-audio plays live on the Video Player tab. The Watchlist's cloud notifications card comes here
-the same way. The Profile Manager (XPaths, automation steps) has no sidebar
-item: it opens from here.
+audio plays live on the Video Player tab.
+
+Each section is its own rounded panel under its heading, and a setting's
+explanation sits on the info icon beside its name rather than as a line of text
+under it. The Watchlist's cloud notifications row comes into Notifications the
+same way. The Profile Manager (XPaths, automation steps) has no sidebar item: it
+opens from here.
 """
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import PushButton, SmoothScrollArea
 
-HINT = "color: #9a9a9a; font-size: 12px; background: transparent;"
+SECTION_STYLE = ("#SettingsSection { background: rgba(255,255,255,0.035);"
+                 " border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; }")
 
 
 def heading(text, first=False):
     label = QLabel(text)
     label.setStyleSheet(f"font-size: 18px; font-weight: 600; background: transparent;"
-                        f" margin-top: {8 if first else 22}px;")
+                        f" margin-top: {8 if first else 26}px;")
     return label
+
+
+def section(*widgets):
+    """A section's panel: its settings on one rounded surface, set apart from the
+    next section by the page's background and the heading's space."""
+    panel = QFrame()
+    panel.setObjectName("SettingsSection")
+    panel.setStyleSheet(SECTION_STYLE)
+    box = QVBoxLayout(panel)
+    box.setContentsMargins(20, 16, 20, 20)
+    box.setSpacing(12)
+    for w in widgets:
+        if isinstance(w, QWidget):
+            box.addWidget(w)
+            w.show()
+        else:
+            box.addLayout(w)
+    return panel
+
+
+def flatten_cloud_card(card):
+    """The Watchlist's cloud notifications card, as a plain row of the
+    Notifications panel: no card of its own (a card inside the panel), no emoji
+    icon, no grey status line under the title -- the switch says on or off."""
+    card.paintEvent = lambda _event: None
+    card.setFixedHeight(40)
+    card.layout().setContentsMargins(0, 4, 0, 0)
+    for label in card.findChildren(QLabel):
+        if label.text().strip() == "☁️":
+            label.hide()
+    status = getattr(card.parent(), "lbl_cloud_status", None) or getattr(card, "lbl_cloud_status", None)
+    if status is not None:
+        status.hide()
 
 
 class SettingsWidget(QWidget):
@@ -47,37 +85,35 @@ class SettingsWidget(QWidget):
         lay.addWidget(title)
 
         lay.addWidget(heading("Downloads", first=True))
-        lay.addWidget(downloader.download_settings)
-        downloader.download_settings.show()
+        lay.addWidget(section(downloader.download_settings))
 
         # Where Arabic subtitles come from (how they look and play: Video Player).
         lay.addWidget(heading("Subtitles"))
-        lay.addWidget(downloader.subtitle_settings)
-        downloader.subtitle_settings.show()
+        lay.addWidget(section(downloader.subtitle_settings))
 
         lay.addWidget(heading("Notifications"))
-        lay.addWidget(downloader.notify_settings)
-        downloader.notify_settings.show()
-        if watchlist is not None and getattr(watchlist, "cloud_card", None) is not None:
-            lay.addWidget(watchlist.cloud_card)
+        notify = [downloader.notify_settings]
+        cloud = getattr(watchlist, "cloud_card", None) if watchlist is not None else None
+        if cloud is not None:
+            if watchlist is not None and getattr(watchlist, "lbl_cloud_status", None) is not None:
+                watchlist.lbl_cloud_status.hide()
+            flatten_cloud_card(cloud)
+            notify.append(cloud)
+        lay.addWidget(section(*notify))
 
         lay.addWidget(heading("Websites"))
-        hint = QLabel("A profile tells the app how to get episodes from a website. Search "
-                      "makes one for you; edit them by hand only when a site changes. The "
-                      "browser opens with the app's own profile, for logins and extensions.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(HINT)
-        lay.addWidget(hint)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.btn_profiles = PushButton(FIF.EDIT, "Manage website profiles")
         self.btn_profiles.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_profiles.setToolTip("A profile tells the app how to get episodes from a website. Search "
+                                     "makes one for you; edit them by hand only when a site changes.")
         self.btn_profiles.clicked.connect(self.profiles_requested.emit)
         row.addWidget(self.btn_profiles)
         row.addWidget(downloader.btn_profile)
         downloader.btn_profile.show()
         row.addStretch(1)
-        lay.addLayout(row)
+        lay.addWidget(section(row))
         lay.addStretch(1)
 
         self.scroll.setWidget(content)

@@ -994,6 +994,17 @@ class DeferredTabsTests(unittest.TestCase):
         for widget in (d.combo_site, d.ep_picker, d.chk_skip_filler, d.btn_start):
             self.assertTrue(d.isAncestorOf(widget), widget)
         self.assertFalse(hasattr(d, "combo_source"))
+        # Each section its own panel; explanations on info icons, not grey lines under settings.
+        from PyQt6.QtWidgets import QFrame, QLabel
+        from ui.downloader_tab import HintIcon
+        panels = [f for f in s.findChildren(QFrame) if f.objectName() == "SettingsSection"]
+        self.assertEqual(4, len(panels))                                  # Downloads, Subtitles, Notifications, Websites
+        hints = s.findChildren(HintIcon)
+        self.assertTrue(any("Gemini" in h.text() for h in hints))
+        self.assertIs(d.lbl_concurrency_hint, next(h for h in hints if h is d.lbl_concurrency_hint))
+        grey = [lbl.text() for lbl in s.findChildren(QLabel)
+                if "#9a9a9a" in lbl.styleSheet() and lbl.isVisibleTo(s) and len(lbl.text()) > 40]
+        self.assertEqual([], grey)
         s.btn_profiles.click()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
 

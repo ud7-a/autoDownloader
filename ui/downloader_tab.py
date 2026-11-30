@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDia
 # THE UPGRADE: We are using Fluent Widgets for everything!
 from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, CheckBox,
                             ComboBox, Slider, SmoothScrollArea, SpinBox, FluentIcon as FIF, ToolButton,
-                            InfoBar, InfoBarPosition, TransparentPushButton)
+                            InfoBar, InfoBarPosition, TransparentPushButton, IconWidget)
 
 from utils.config import app_settings, sites_data, save_config, config_lock
 from core.signals import signals
@@ -141,21 +141,42 @@ class FillerLookupThread(QThread):
         return found.group(1) if found else ""
 
 
-SETTING_HINT = "color: #9a9a9a; font-size: 12px; background: transparent;"
+class HintIcon(IconWidget):
+    """The small info icon next to a setting's name: what the setting does, on
+    hover. (Lines of grey text under every setting made the page look busy.)"""
+
+    def __init__(self, text="", parent=None):
+        # IconWidget's (icon, parent) form calls self.__init__(parent) itself,
+        # which re-entered this one forever: the parent-only form, then the icon.
+        super().__init__(parent)
+        self.setIcon(FIF.INFO)
+        self.setFixedSize(14, 14)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        self.setText(text)
+
+    def setText(self, text):
+        self.setToolTip(text)
+        self.setVisible(bool(text))
+
+    def text(self):
+        return self.toolTip()
 
 
-def setting_label(text, first=False):
-    """A setting's name on the Settings page: sentence case, no colon."""
-    return QLabel(text, styleSheet=f"font-weight: 600; background: transparent;"
-                                   f" margin-top: {0 if first else 10}px;")
-
-
-def setting_hint(text):
-    """The one line under a setting that says what it does."""
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setStyleSheet(SETTING_HINT)
-    return label
+def setting_label(text, first=False, hint=None):
+    """A setting's name on the Settings page: sentence case, no colon; `hint`
+    (what it does) on an info icon beside it -- `.info`, a HintIcon, whose text
+    can change later ("" hides it)."""
+    row = QWidget()
+    row.setStyleSheet("background: transparent;")
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 0 if first else 12, 0, 0)
+    lay.setSpacing(6)
+    label = QLabel(text, styleSheet="font-weight: 600; background: transparent;")
+    lay.addWidget(label)
+    row.info = HintIcon(hint or "", row)
+    lay.addWidget(row.info, 0, Qt.AlignmentFlag.AlignVCenter)
+    lay.addStretch(1)
+    return row
 
 
 def builtin_sound_path():
@@ -564,7 +585,8 @@ class DownloaderWidget(QWidget):
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
 
-        settings_layout.addWidget(setting_label("Episodes downloading at once"))
+        concurrency_label = setting_label("Episodes downloading at once", hint="")
+        settings_layout.addWidget(concurrency_label)
         self.chk_auto_concurrency = CheckBox("Choose automatically from my connection speed")
         self.chk_auto_concurrency.setChecked(app_settings.get("concurrency_auto", True))
         self.chk_auto_concurrency.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -579,8 +601,7 @@ class DownloaderWidget(QWidget):
         self.spin_concurrency.wheelEvent = lambda e: e.ignore() # Pass scroll events to parent
         settings_layout.addWidget(self.spin_concurrency)
 
-        self.lbl_concurrency_hint = setting_hint("")
-        settings_layout.addWidget(self.lbl_concurrency_hint)
+        self.lbl_concurrency_hint = concurrency_label.info      # its text changes with the mode
 
         self.chk_headless = CheckBox("Hide the browser while downloading")
         self.chk_headless.setToolTip("Website downloads load the site in a hidden browser window. Turn "
@@ -594,7 +615,10 @@ class DownloaderWidget(QWidget):
         # (core/hd_choice.py). "Do this every time" in that question sets it too.
         from core import hd_choice
         settings_layout.addWidget(self.torrent_settings_box)
-        settings_layout.addWidget(setting_label("When a new episode isn't in FHD (1080p) yet"))
+        settings_layout.addWidget(setting_label(
+            "When a new episode isn't in FHD (1080p) yet",
+            hint="For website episodes the Watchlist and Discord download. Sites often post HD first and "
+                 "FHD a few minutes later; downloads you start yourself take HD when FHD isn't there."))
         self._hd_choices = [hd_choice.ASK, hd_choice.HD, hd_choice.WAIT]
         self.combo_hd = ComboBox()
         self.combo_hd.addItems(["Ask me each time", "Download HD (720p) right away",
@@ -602,9 +626,6 @@ class DownloaderWidget(QWidget):
         self.sync_hd_choice()
         self.combo_hd.currentIndexChanged.connect(self._on_hd_choice_changed)
         settings_layout.addWidget(self.combo_hd)
-        settings_layout.addWidget(setting_hint(
-            "For website episodes the Watchlist and Discord download. Sites often post HD first "
-            "and FHD a few minutes later; downloads you start yourself take HD when FHD isn't there."))
 
         notify_layout.addWidget(setting_label("Sound when downloads finish", first=True))
         sound_layout = QHBoxLayout()
@@ -675,9 +696,9 @@ class DownloaderWidget(QWidget):
         self.refresh_sound_dropdown()
         self.on_volume_change(self.slider_vol.value())
 
-        notify_layout.addWidget(setting_label("Discord webhook"))
-        notify_layout.addWidget(setting_hint("Posts in your Discord channel when downloads finish or "
-                                             "new episodes are found."))
+        notify_layout.addWidget(setting_label(
+            "Discord webhook", hint="Posts in your Discord channel when downloads finish or new "
+                                    "episodes are found."))
         # Masked, with an eye button that toggles it visible: anyone holding this URL
         # can post to the channel, and it used to sit in plain text in every screenshot.
         self.txt_webhook = SecretLineEdit()
@@ -1656,7 +1677,11 @@ class DownloaderWidget(QWidget):
         layout = QVBoxLayout(self.torrent_settings_box)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        layout.addWidget(setting_label("Where episodes come from"))
+        layout.addWidget(setting_label(
+            "Where episodes come from",
+            hint="Torrents are the release groups' own files, often the sharpest picture; the app adds "
+                 "Arabic subtitles. Website episodes have the Arabic in the picture. For the Downloader, "
+                 "the Watchlist and Discord."))
         self.combo_episode_source = ComboBox()
         self.combo_episode_source.addItems(["Torrent first, the website as a backup", "The website only"])
         with config_lock:
@@ -1664,10 +1689,6 @@ class DownloaderWidget(QWidget):
         self.combo_episode_source.setCurrentIndex(1 if source == "site" else 0)
         self.combo_episode_source.currentIndexChanged.connect(self._on_source_changed)
         layout.addWidget(self.combo_episode_source)
-        layout.addWidget(setting_hint(
-            "Torrents are the release groups' own files, often the sharpest picture; the app adds "
-            "Arabic subtitles. Website episodes have the Arabic in the picture. For the Downloader, "
-            "the Watchlist and Discord."))
         self._build_subtitle_settings()
 
     def _build_subtitle_settings(self):
@@ -1680,8 +1701,7 @@ class DownloaderWidget(QWidget):
 
         def key_row(title, placeholder, setting, hint, first=False):
             head = QHBoxLayout()
-            head.addWidget(setting_label(title, first=first))
-            head.addStretch(1)
+            head.addWidget(setting_label(title, first=first, hint=hint), 1)
             status = QLabel()
             head.addWidget(status, 0, Qt.AlignmentFlag.AlignBottom)
             lay.addLayout(head)
@@ -1692,7 +1712,6 @@ class DownloaderWidget(QWidget):
             field.editingFinished.connect(self._save_torrent_settings)
             field.textChanged.connect(lambda _text, s=status, f=field: self._show_key_status(s, f))
             lay.addWidget(field)
-            lay.addWidget(setting_hint(hint))
             self._show_key_status(status, field)
             return field, status
 
@@ -1705,7 +1724,10 @@ class DownloaderWidget(QWidget):
             "Free from aistudio.google.com. Reads far more naturally than Google Translate, which is "
             "used without it.")
 
-        lay.addWidget(setting_label("When SubDL has no Arabic subtitles yet"))
+        lay.addWidget(setting_label(
+            "When SubDL has no Arabic subtitles yet",
+            hint="Translated with Gemini when its key is set, else Google Translate. The Library's "
+                 "\"Find Arabic subtitles\" swaps a translation for SubDL's human one once it's there."))
         self.combo_translate = ComboBox()
         self.combo_translate.addItems([label for _value, label in self.TRANSLATE])
         with config_lock:
@@ -1714,9 +1736,6 @@ class DownloaderWidget(QWidget):
         self.combo_translate.setCurrentIndex(values.index(mode) if mode in values else 0)
         self.combo_translate.currentIndexChanged.connect(self._save_torrent_settings)
         lay.addWidget(self.combo_translate)
-        lay.addWidget(setting_hint(
-            "Translated with Gemini when its key is set, else Google Translate. The Library's "
-            "\"Find Arabic subtitles\" swaps a translation for SubDL's human one once it's there."))
 
     @staticmethod
     def _show_key_status(label, field):
