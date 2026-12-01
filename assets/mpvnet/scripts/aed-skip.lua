@@ -205,15 +205,21 @@ local function queue_next()
     nxt.index = pos + 1
 end
 
-local function ass_colour(hex)                  -- "RRGGBB" -> "BBGGRR"
-    return hex:sub(5, 6) .. hex:sub(3, 4) .. hex:sub(1, 2)
+local function rect(w, h)
+    return string.format("m 0 0 l %d 0 l %d %d l 0 %d", w, w, h, h)
 end
 
-local function rounded(w, h, r)
-    return string.format("m %d 0 l %d 0 b %d 0 %d 0 %d %d l %d %d b %d %d %d %d %d %d "
-        .. "l %d %d b 0 %d 0 %d 0 %d l 0 %d b 0 0 0 0 %d 0",
-        r, w - r, w, w, w, r, w, h - r, w, h, w, h, w - r, h, r, h, h, h, h - r, r, r)
-end
+-- The seek-bar preview's size (thumbfast tells osc.lua; this listens too), so
+-- the card's frame is the same size. Before it says, thumbfast's own default:
+-- 200 px wide at 100 % display scaling.
+local preview = nil
+mp.register_script_message("thumbfast-info", function(json)
+    local info = utils.parse_json(json or "")
+    if type(info) == "table" and tonumber(info.width) and tonumber(info.width) > 0
+            and tonumber(info.height) and tonumber(info.height) > 0 then
+        preview = {w = math.floor(info.width), h = math.floor(info.height)}
+    end
+end)
 
 local drawn = nil        -- what the card shows now, so time-pos ticks don't redraw it
 
@@ -229,29 +235,36 @@ local function render_card(remaining)
     local w = mp.get_property_number("osd-width", 0)
     local h = mp.get_property_number("osd-height", 0)
     if w <= 0 or h <= 0 then return end
-    local k = h / 1080
-    local pad, radius = math.floor(20 * k), math.floor(14 * k)
-    local small, big = math.floor(27 * k), math.floor(38 * k)
-    local tw = thumb and thumb.w or math.floor(300 * k)
+    -- mpv's controls (osc.lua, bottombar): a square black box at boxalpha 80,
+    -- white text in the OSD font, grey (999999) for the quieter parts, and the
+    -- seek-bar preview's frame -- 2 units of white with a 1 px black edge. Sizes
+    -- in the OSC's units: 720 to the window's height.
+    local s = h / 720
+    local pad = math.floor(10 * s)
+    local small, big = math.floor(18 * s), math.floor(27 * s)
+    local frame = math.max(1, math.floor(2 * s + 0.5))
+    local tw = thumb and thumb.w or math.floor(200 * s)
     local th = thumb and thumb.h or 0
-    local cw = tw + 2 * pad
-    local text_h = math.floor(small * 1.3 + big * 1.3 + 10 * k + small * 1.3)
-    local ch = pad + th + (th > 0 and math.floor(14 * k) or 0) + text_h + pad
-    local x0 = w - cw - math.floor(48 * k)
-    local y0 = h - ch - math.floor(170 * k)     -- above the controls and the "Skip" text
-    local grey, white, accent = ass_colour("A8A8A8"), ass_colour("FFFFFF"), ass_colour("4CC2FF")
+    local gap = th > 0 and math.floor(8 * s) or 0
+    local cw = tw + 2 * (pad + frame)
+    local text_h = math.floor(small * 1.25 + big * 1.25 + 4 * s + small * 1.25)
+    local ch = pad + (th > 0 and th + 2 * frame or 0) + gap + text_h + pad
+    local x0 = w - cw - math.floor(20 * s)       -- the preview's margin from the edge
+    local y0 = h - ch - math.floor(113 * s)      -- above the controls and the "Skip" text
+    local white, grey = "FFFFFF", "999999"
     -- The last 10 s count down in the heading; Esc then means "stay on this one".
     local ending = remaining <= 10
     local heading = ending and string.format("Up next  ·  in %d s", math.max(1, math.ceil(remaining)))
                     or "Up next"
-    local keys = string.format("{\\1c&H%s&}K{\\1c&H%s&}  play now   {\\1c&H%s&}Esc{\\1c&H%s&}  %s",
-                               accent, grey, accent, grey, ending and "stay" or "hide")
+    local keys = string.format("{\\1c&H%s&}K{\\1c&H%s&}  play now     {\\1c&H%s&}Esc{\\1c&H%s&}  %s",
+                               white, grey, white, grey, ending and "stay" or "hide")
     local now = table.concat({w, h, thumb and 1 or 0, heading, keys}, "|")
     if now == drawn then return end
     drawn = now
+    local ix, iy = x0 + pad + frame, y0 + pad + frame             -- the frame's picture
     local tx = x0 + pad
-    local ty = y0 + pad + th + (th > 0 and math.floor(14 * k) or 0)
-    local base = "{\\an7\\bord0\\shad0\\fnSegoe UI\\q2"
+    local ty = y0 + pad + (th > 0 and th + 2 * frame or 0) + gap
+    local base = "{\\an7\\blur0\\bord0\\shad0\\q2"
     local label = nxt.label:gsub("[{}\\]", "")
     if #label > 28 then                         -- a long file name: cut at a UTF-8 boundary
         local cut = 26
@@ -259,19 +272,25 @@ local function render_card(remaining)
                 and label:byte(cut + 1) < 0xC0 do cut = cut - 1 end
         label = label:sub(1, cut) .. "…"
     end
-    card.res_x, card.res_y = w, h
-    card.data = table.concat({
-        string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\1c&H1C1C1C&\\1a&H10&\\p1}%s{\\p0}",
-                      x0, y0, rounded(cw, ch, radius)),
+    local events = {
+        string.format("{\\an7\\pos(%d,%d)\\blur0\\bord0\\shad0\\1c&H000000&\\1a&H50&\\p1}%s{\\p0}",
+                      x0, y0, rect(cw, ch)),
         string.format("%s\\pos(%d,%d)\\fs%d\\1c&H%s&}%s", base, tx, ty, small, grey, heading),
-        string.format("%s\\pos(%d,%d)\\fs%d\\b1\\1c&H%s&}%s", base, tx,
-                      ty + math.floor(small * 1.3), big, white, label),
+        string.format("%s\\pos(%d,%d)\\fs%d\\1c&H%s&}%s", base, tx,
+                      ty + math.floor(small * 1.25), big, white, label),
         string.format("%s\\pos(%d,%d)\\fs%d}%s", base, tx,
-                      ty + math.floor(small * 1.3 + big * 1.3 + 10 * k), small, keys),
-    }, "\n")
+                      ty + math.floor(small * 1.25 + big * 1.25 + 4 * s), small, keys),
+    }
+    if thumb then
+        table.insert(events, 2, string.format(
+            "{\\an7\\pos(%d,%d)\\blur0\\bord1\\shad0\\1c&HFFFFFF&\\3c&H000000&\\1a&H20&\\p1}%s{\\p0}",
+            ix - frame, iy - frame, rect(tw + 2 * frame, th + 2 * frame)))
+    end
+    card.res_x, card.res_y = w, h
+    card.data = table.concat(events, "\n")
     card:update()
     if thumb then
-        mp.commandv("overlay-add", tostring(THUMB_ID), tostring(x0 + pad), tostring(y0 + pad),
+        mp.commandv("overlay-add", tostring(THUMB_ID), tostring(ix), tostring(iy),
                     thumb.file, "0", "bgra", tostring(thumb.w), tostring(thumb.h),
                     tostring(4 * thumb.w))
     end
@@ -283,9 +302,13 @@ local function make_thumb()
     local h = mp.get_property_number("osd-height", 0)
     if w <= 0 or h <= 0 then return end         -- no window yet: the next tick asks again
     thumb_asked = true
+    -- The seek-bar preview's size, so both look alike.
     local aspect = mp.get_property_number("video-params/aspect") or 16 / 9
-    local tw = math.floor(300 * h / 1080 / 2) * 2
-    local th = math.floor(tw / aspect / 2) * 2
+    -- thumbfast first reports its 200 x 200 maximum, before it knows the video:
+    -- a square size isn't the preview's yet.
+    local tw = preview and preview.w ~= preview.h and math.max(preview.w, preview.h)
+               or math.floor(200 * (mp.get_property_number("display-hidpi-scale") or 1) + 0.5)
+    local th = math.floor(tw / aspect + 0.5)
     -- A frame after the next episode's opening when it's known, else a quarter in.
     local start = "25%"
     local entry = skip_data and skip_data.episodes and skip_data.episodes[nxt.name]
