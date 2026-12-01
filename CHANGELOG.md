@@ -22,13 +22,14 @@ See [the release guide](docs/RELEASING.md).
   UTF-8 now show as Arabic. mpv used to read short ones as Cyrillic letters.
 
 ### ⏭️ New: openings on the seek bar, and Up next
-<!-- app: The opening and ending are marked on mpv.net's seek bar. As the ending starts, a card shows the next episode: Enter plays it now. -->
+<!-- app: The opening and ending are marked on mpv.net's seek bar. As the ending starts, a card shows the next episode: K plays it now. -->
 - An episode's opening and ending show as marks on **mpv.net**'s seek bar, and
   hovering over them says **Opening** or **Ending** over the preview. A
   release's own named chapters are kept.
 - As the ending starts, an **Up next** card shows the next episode with a frame
-  from it. **Enter** plays it now; **Esc** hides the card and stays on this
-  episode when it ends. In the last 10 seconds it counts down to the next one.
+  from it. **K** plays it now, in place of **Skip ending**; **Esc** hides the
+  card and stays on this episode when it ends. In the last 10 seconds it counts
+  down to the next one.
   When the ending isn't known, the card shows 15 seconds before the end.
 - Turn it off on the **Video Player** tab, under **Openings, endings and next
   episode**.

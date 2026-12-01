@@ -883,9 +883,13 @@ class SkipTimesTests(unittest.TestCase):
         self.assertIn('mp.set_property_native("chapter-list", list)', lua)
         self.assertRegex(lua, r'if not generic\(c\.title\) then return end')
         # Up next: on by default (up_next=no in the same file turns it off);
-        # Enter / Esc are taken only while the card shows, like K.
+        # K (play it now, in place of "Skip ending") and Esc are taken only while
+        # the card shows; the ending's own K prompt stands aside for it.
         self.assertIn("up_next = true", lua)
-        self.assertIn('add_forced_key_binding("ENTER", "aed-next-play"', lua)
+        self.assertIn('add_forced_key_binding(KEY, "aed-next-play", play_next)', lua)
+        self.assertNotIn('"ENTER"', lua)
+        self.assertRegex(lua, r'seg\.kind == "ed" and card_state == "shown" then')
+        self.assertIn('if prompt and prompt.kind == "ed" then clear() end', lua)
         self.assertIn('add_forced_key_binding("ESC", "aed-next-hide"', lua)
         self.assertIn('remove_key_binding("aed-next-play")', lua)
         # Its frame sits in its own overlay slot: thumbfast draws the seek-bar

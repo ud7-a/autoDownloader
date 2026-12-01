@@ -22,7 +22,8 @@
 --
 -- Up next (up_next=no turns it off): when the ending starts -- or 15 s before
 -- the end when the ending isn't known -- a card shows the next episode with a
--- frame from it. Enter plays it now; Esc hides it and stops at the end of this
+-- frame from it. K plays it now (the card takes K from "Skip ending"; ending=auto
+-- still skips the song); Esc hides it and stops at the end of this
 -- one instead of going on. In the last 10 s it counts down to the next one.
 local utils = require "mp.utils"
 local options = require "mp.options"
@@ -186,7 +187,7 @@ local function find_next(path)
 end
 
 -- Put the next episode right after this one in the playlist, so mpv goes on to
--- it at the end (and Enter can play it).
+-- it at the end (and K, or input.conf's Enter, can play it).
 local function queue_next()
     if not nxt then return end
     local pos = mp.get_property_number("playlist-pos", 0)
@@ -239,15 +240,13 @@ local function render_card(remaining)
     local x0 = w - cw - math.floor(48 * k)
     local y0 = h - ch - math.floor(170 * k)     -- above the controls and the "Skip" text
     local grey, white, accent = ass_colour("A8A8A8"), ass_colour("FFFFFF"), ass_colour("4CC2FF")
-    local keys
-    if remaining <= 10 then
-        keys = string.format("{\\1c&H%s&}Plays in %d s  ·  {\\1c&H%s&}Esc{\\1c&H%s&}  stay",
-                             grey, math.max(1, math.ceil(remaining)), accent, grey)
-    else
-        keys = string.format("{\\1c&H%s&}Enter{\\1c&H%s&}  play now   {\\1c&H%s&}Esc{\\1c&H%s&}  hide",
-                             accent, grey, accent, grey)
-    end
-    local now = table.concat({w, h, thumb and 1 or 0, keys}, "|")
+    -- The last 10 s count down in the heading; Esc then means "stay on this one".
+    local ending = remaining <= 10
+    local heading = ending and string.format("Up next  ·  in %d s", math.max(1, math.ceil(remaining)))
+                    or "Up next"
+    local keys = string.format("{\\1c&H%s&}K{\\1c&H%s&}  play now   {\\1c&H%s&}Esc{\\1c&H%s&}  %s",
+                               accent, grey, accent, grey, ending and "stay" or "hide")
+    local now = table.concat({w, h, thumb and 1 or 0, heading, keys}, "|")
     if now == drawn then return end
     drawn = now
     local tx = x0 + pad
@@ -264,7 +263,7 @@ local function render_card(remaining)
     card.data = table.concat({
         string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\1c&H1C1C1C&\\1a&H10&\\p1}%s{\\p0}",
                       x0, y0, rounded(cw, ch, radius)),
-        string.format("%s\\pos(%d,%d)\\fs%d\\1c&H%s&}Up next", base, tx, ty, small, grey),
+        string.format("%s\\pos(%d,%d)\\fs%d\\1c&H%s&}%s", base, tx, ty, small, grey, heading),
         string.format("%s\\pos(%d,%d)\\fs%d\\b1\\1c&H%s&}%s", base, tx,
                       ty + math.floor(small * 1.3), big, white, label),
         string.format("%s\\pos(%d,%d)\\fs%d}%s", base, tx,
@@ -368,7 +367,8 @@ local function tick_next(t)
         if card_state ~= "shown" then
             card_state = "shown"
             queue_next()
-            mp.add_forced_key_binding("ENTER", "aed-next-play", play_next)
+            if prompt and prompt.kind == "ed" then clear() end     -- K is the card's now
+            mp.add_forced_key_binding(KEY, "aed-next-play", play_next)
             mp.add_forced_key_binding("ESC", "aed-next-hide", stay)
         end
         render_card(duration - t)
@@ -412,7 +412,16 @@ local function tick(_, t)
     if undo and t > undo["until"] then clear() end
     for _, seg in ipairs(segments) do
         local inside = t >= seg.start - 0.3 and t < seg.stop - 1
-        if inside and not handled[seg.kind] then
+        if inside and not handled[seg.kind] and seg.kind == "ed" and card_state == "shown" then
+            -- The Up next card has K (play the next episode) in place of "Skip
+            -- ending". auto still skips the song, without a K to go back.
+            if mode("ed") == "auto" then
+                skip(seg)
+                undo = {["until"] = seg.stop + 5}
+                show("Skipped the ending")
+            end
+            return
+        elseif inside and not handled[seg.kind] then
             if mode(seg.kind) == "auto" then
                 skip(seg)
                 undo = {seg = seg, ["until"] = seg.stop + 5}
