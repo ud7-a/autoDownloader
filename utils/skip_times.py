@@ -12,7 +12,8 @@ without loading any of that.
                                   "source": "audio" | "aniskip"}},
        "aniskip": {"mal_id", "episodes", "checked_at"}}
   <mpv.net config>/script-opts/aed-skip.conf   what the player does with them,
-      read by scripts/aed-skip.lua: opening=ask, ending=off (off / ask / auto).
+      read by scripts/aed-skip.lua: opening=ask, ending=off (off / ask / auto),
+      up_next=yes (the next episode, shown as the ending starts).
 """
 
 import json
@@ -127,20 +128,24 @@ def is_queued(folder):
 # ------------------------------------------------------------ player settings
 
 def read_settings(cfg_dir):
-    """{"opening": mode, "ending": mode} from the player's script-opts file."""
-    out = dict(DEFAULTS)
+    """{"opening": mode, "ending": mode, "up_next": bool} from the player's
+    script-opts file. up_next: the "Up next" card as the ending starts."""
+    out = dict(DEFAULTS, up_next=True)
     try:
         with open(os.path.join(cfg_dir, SETTINGS_FILE), encoding="utf-8") as f:
             for line in f:
                 key, _, value = line.strip().partition("=")
-                if key in out and value.strip() in MODES:
-                    out[key] = value.strip()
+                value = value.strip()
+                if key in DEFAULTS and value in MODES:
+                    out[key] = value
+                elif key == "up_next" and value in ("yes", "no"):
+                    out[key] = value == "yes"
     except OSError:
         pass
     return out
 
 
-def write_settings(cfg_dir, opening, ending):
+def write_settings(cfg_dir, opening, ending, up_next=True):
     if opening not in MODES or ending not in MODES or not cfg_dir:
         return False
     path = os.path.join(cfg_dir, SETTINGS_FILE)
@@ -149,7 +154,9 @@ def write_settings(cfg_dir, opening, ending):
         with open(path, "w", encoding="utf-8") as f:
             f.write("# Written by Auto Episodes Downloader (Video Player tab).\n"
                     "# off / ask (show \"Skip\" with the K key) / auto\n"
-                    f"opening={opening}\nending={ending}\n")
+                    f"opening={opening}\nending={ending}\n"
+                    "# The next episode, shown as the ending starts (Enter plays it).\n"
+                    f"up_next={'yes' if up_next else 'no'}\n")
     except OSError:
         return False
     return True

@@ -64,7 +64,7 @@ The Library keeps download history and source information for each show. It can 
 
 With the bundled mpv.net progress script configured, playback at 90% or later marks an episode as watched. Playback recorded while AED is closed is picked up when the Library opens again.
 
-**Skip openings and endings.** Once an anime has three or more episodes downloaded, AED finds each episode's opening and ending from the audio (the songs repeat between episodes) in the background, offline, and mpv.net shows **Skip opening** with the `K` key. With only one or two episodes, the times come from [AniSkip](https://aniskip.com) instead, when it has them for a release of the same length. The Video Player tab sets openings and endings to Off, Ask, or Skip automatically; the Library's **⋯** menu shows how many were found and can look again.
+**Skip openings and endings.** Once an anime has three or more episodes downloaded, AED finds each episode's opening and ending from the audio (the songs repeat between episodes) in the background, offline, and mpv.net shows **Skip opening** with the `K` key. With only one or two episodes, the times come from [AniSkip](https://aniskip.com) instead, when it has them for a release of the same length. The Video Player tab sets openings and endings to Off, Ask, or Skip automatically; the Library's **⋯** menu shows how many were found and can look again. The opening and ending are also marked on mpv.net's seek bar, and as the ending starts an **Up next** card shows the next episode (Enter plays it now, Esc stays).
 
 The **Video Player** tab can install mpv.net, apply shader presets, and help configure it as the default player for `.mp4` and `.mkv` files. Existing mpv.net configuration is backed up before presets are applied.
 

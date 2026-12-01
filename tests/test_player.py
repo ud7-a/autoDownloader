@@ -360,13 +360,21 @@ class MpvnetTests(unittest.TestCase):
         self.assertEqual("On", w.skip_pill.text())
         boxes["opening"].setCurrentIndex(2)            # Skip automatically
         boxes["ending"].setCurrentIndex(1)             # Ask
-        self.assertEqual({"opening": "auto", "ending": "ask"}, skip_times.read_settings(self.cfg))
+        self.assertEqual({"opening": "auto", "ending": "ask", "up_next": True},
+                         skip_times.read_settings(self.cfg))
         boxes["opening"].setCurrentIndex(0)
         boxes["ending"].setCurrentIndex(0)
+        self.assertEqual("On", w.skip_pill.text())                     # Up next is still on
+        self.assertTrue(w.switch_up_next.isChecked())
+        w.switch_up_next.setChecked(False)
         self.assertEqual("Off", w.skip_pill.text())
+        self.assertFalse(skip_times.read_settings(self.cfg)["up_next"])
+        with open(os.path.join(self.cfg, skip_times.SETTINGS_FILE), encoding="utf-8") as f:
+            self.assertIn("\nup_next=no\n", f.read())
         # Re-reading the tab shows what's saved.
         w.refresh_status()
         self.assertEqual("Off", boxes["opening"].currentText())
+        self.assertFalse(w.switch_up_next.isChecked())
 
     def test_the_preview_sizes_fonts_like_libass(self):
         """libass takes an ASS font size as the line's height (ascent + descent),
@@ -814,9 +822,13 @@ class SkipTimesTests(unittest.TestCase):
         self.assertEqual(3, len(eps))
 
     def test_player_settings_round_trip(self):
-        self.assertEqual({"opening": "ask", "ending": "off"}, self.st.read_settings(self.tmp))
+        self.assertEqual({"opening": "ask", "ending": "off", "up_next": True},
+                         self.st.read_settings(self.tmp))
         self.assertTrue(self.st.write_settings(self.tmp, "auto", "ask"))
-        self.assertEqual({"opening": "auto", "ending": "ask"}, self.st.read_settings(self.tmp))
+        self.assertEqual({"opening": "auto", "ending": "ask", "up_next": True},
+                         self.st.read_settings(self.tmp))
+        self.assertTrue(self.st.write_settings(self.tmp, "auto", "ask", up_next=False))
+        self.assertFalse(self.st.read_settings(self.tmp)["up_next"])
         self.assertFalse(self.st.write_settings(self.tmp, "sometimes", "ask"))
         with open(os.path.join(self.tmp, self.st.SETTINGS_FILE), "a", encoding="utf-8") as f:
             f.write("ending=loud\n")                  # a bad hand edit is ignored
@@ -866,6 +878,21 @@ class SkipTimesTests(unittest.TestCase):
         # The text shows for 10 s; K stays bound for the whole song (only clear()
         # unbinds it, and the timed hide only removes the overlay).
         self.assertIn("prompt_seconds = 10", lua)
+        # Seek bar: the opening and ending as chapters, keeping a release's own
+        # named chapters (only empty / "Chapter 1"-style ones are replaced).
+        self.assertIn('mp.set_property_native("chapter-list", list)', lua)
+        self.assertRegex(lua, r'if not generic\(c\.title\) then return end')
+        # Up next: on by default (up_next=no in the same file turns it off);
+        # Enter / Esc are taken only while the card shows, like K.
+        self.assertIn("up_next = true", lua)
+        self.assertIn('add_forced_key_binding("ENTER", "aed-next-play"', lua)
+        self.assertIn('add_forced_key_binding("ESC", "aed-next-hide"', lua)
+        self.assertIn('remove_key_binding("aed-next-play")', lua)
+        # Its frame sits in its own overlay slot: thumbfast draws the seek-bar
+        # preview on 42.
+        self.assertNotEqual("42", re.search(r"local THUMB_ID = (\d+)", lua).group(1))
+        # Esc's "stay" is put back on the next file.
+        self.assertRegex(lua, r'mp\.set_property\("keep-open", keep_open\)')
         timed = re.search(r"elseif text_until and t >= text_until then(.*?)\n\s*end", lua, re.S)
         self.assertIsNotNone(timed)
         self.assertIn("overlay:remove()", timed.group(1))

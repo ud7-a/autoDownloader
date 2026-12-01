@@ -386,9 +386,9 @@ class PlayerWidget(QWidget):
 
     def _build_skip_card(self):
         card, body, self.skip_pill, _ = self._card(
-            FIF.SKIP_FORWARD, "Skip openings and endings",
+            FIF.SKIP_FORWARD, "Openings, endings and next episode",
             "Found from the audio of your downloaded episodes (3 or more of an anime), "
-            "in the background after each download")
+            "in the background after each download, and marked on mpv.net's seek bar")
         self.skip_boxes = {}
         for key, title, caption in (
                 ("opening", "Openings", "Ask shows \"Skip opening\" for 10 seconds; "
@@ -407,6 +407,17 @@ class PlayerWidget(QWidget):
             self.skip_boxes[key] = box
             row = self._button_row(box, leading=info)
             body.addLayout(row)
+        info = QVBoxLayout()
+        info.setSpacing(0)
+        info.addWidget(BodyLabel("Up next"))
+        info.addWidget(muted(CaptionLabel(
+            "As the ending starts, shows the next episode. Enter plays it now; Esc stays "
+            "on this one.")))
+        self.switch_up_next = SwitchButton()
+        self.switch_up_next.setOnText("On")
+        self.switch_up_next.setOffText("Off")
+        self.switch_up_next.checkedChanged.connect(self._on_skip_mode)
+        body.addLayout(self._button_row(self.switch_up_next, leading=info))
         return card
 
     def _build_sub_style_card(self):
@@ -432,6 +443,11 @@ class PlayerWidget(QWidget):
             box.blockSignals(False)
             box.setEnabled(bool(exe))
             box.setToolTip("" if exe else "Install mpv.net first")
+        self.switch_up_next.blockSignals(True)
+        self.switch_up_next.setChecked(current["up_next"])
+        self.switch_up_next.blockSignals(False)
+        self.switch_up_next.setEnabled(bool(exe))
+        self.switch_up_next.setToolTip("" if exe else "Install mpv.net first")
         script = os.path.join(cfg, "scripts", mpvnet.SKIP_SCRIPT)
         if exe and not os.path.isfile(script):
             mpvnet.ensure_progress_script()       # the app's own scripts, not the config
@@ -439,7 +455,7 @@ class PlayerWidget(QWidget):
             self.skip_pill.set_state("off", "Needs mpv.net")
         elif not os.path.isfile(script):
             self.skip_pill.set_state("bad", "Script missing")
-        elif current["opening"] == "off" and current["ending"] == "off":
+        elif current["opening"] == "off" and current["ending"] == "off" and not current["up_next"]:
             self.skip_pill.set_state("off", "Off")
         else:
             self.skip_pill.set_state("ok", "On")
@@ -450,7 +466,7 @@ class PlayerWidget(QWidget):
             return
         modes = self._skip_modes()
         if skip_times.write_settings(mpvnet.config_dir(self._exe), modes["opening"],
-                                     modes["ending"]):
+                                     modes["ending"], self.switch_up_next.isChecked()):
             mpvnet.ensure_progress_script()       # installs the skip script too
             self._refresh_skip(self._exe)
             InfoBar.success("Saved", "Takes effect the next time an episode opens in mpv.net.",
