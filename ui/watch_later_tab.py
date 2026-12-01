@@ -857,8 +857,8 @@ class StorageDialog(MessageBoxBase):
         from utils import storage
         self.viewLayout.addWidget(SubtitleLabel("Free up space"))
         self.viewLayout.addWidget(_muted(
-            "Delete episodes after you watch them, keeping the last few in case you "
-            "want to see a scene again.", 12, wrap=True))
+            "Delete episodes after you watch them, with their subtitles, keeping the last "
+            "few in case you want to see a scene again.", 12, wrap=True))
         self._choices = list(storage.KEEP_CHOICES)
         self.combo_keep = ComboBox()
         for n in self._choices:
@@ -1084,7 +1084,7 @@ class EntryDialog(MessageBoxBase):
                  [path for items in wl.cleanup_candidates(
                      entry, _download_dir(), storage.keep_setting(_settings()),
                      finished_only=False).values() for _ep, path in items])
-        size = sum(os.path.getsize(p) for p in found if os.path.isfile(p))
+        size = storage.episode_bytes(found)             # with their subtitles
         self.btn_free = PushButton(FIF.DELETE, f"Delete watched ({storage.size_text(size)})")
         self.btn_free.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_free.setToolTip(f"{len(found)} watched episodes are still on disk")
@@ -1185,8 +1185,7 @@ class EntryDialog(MessageBoxBase):
             (f"{parts[i].get('label')} " if parts[i].get("label") else "")
             + f"Ep {storage.episode_spec([ep for ep, _p in items])}"
             for i, items in sorted(found.items()))
-        size = sum(os.path.getsize(p) for items in found.values() for _ep, p in items
-                   if os.path.isfile(p))
+        size = storage.episode_bytes(p for items in found.values() for _ep, p in items)
         permanent = bool(settings.get(storage.PERMANENT_SETTING))
         where = ("They are deleted permanently." if permanent else
                  "They go to the Recycle Bin.")

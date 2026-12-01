@@ -1,5 +1,6 @@
 """Free up space: delete watched episodes that are N behind (utils/watch_later.py
-decides which, `cleanup_candidates`); this module removes the files and records it.
+decides which, `cleanup_candidates`); this module removes the files -- each
+episode with its subtitle files -- and records it.
 
 Two settings in sites_config.json's "settings":
     cleanup_keep        0 = off (default), else how many watched episodes to keep
@@ -90,9 +91,64 @@ def remove_files(paths, permanent=False, recycle=None):
     return removed, failed, freed
 
 
+# Where utils/arabic_subs.py saves an episode's Arabic subtitles (SUBS_FOLDER
+# there; not imported, this module stays light).
+SUBS_FOLDER = "Subtitles"
+SUB_EXTS = (".ass", ".ssa", ".srt", ".vtt", ".sub", ".idx", ".sup")
+
+
+def subtitle_files(video):
+    """`video`'s own subtitle files: "<video name>.<anything>.<subtitle ext>"
+    beside it and in the anime folder's Subtitles folder -- the Arabic file
+    (".ar.ass"), a machine translation kept aside (".ar.machine.ass"), or one the
+    user put there. Another episode's ("Show Ep10..." for "Show Ep1") never
+    matches: the name has to go on with a dot."""
+    folder, name = os.path.split(video)
+    stem = os.path.splitext(name)[0].lower() + "."
+    out = []
+    for where in (folder, os.path.join(folder, SUBS_FOLDER)):
+        try:
+            names = os.listdir(where)
+        except OSError:
+            continue
+        for n in names:
+            low = n.lower()
+            if low.startswith(stem) and low.endswith(SUB_EXTS):
+                path = os.path.join(where, n)
+                if os.path.isfile(path):
+                    out.append(path)
+    return sorted(out)
+
+
+def episode_bytes(paths):
+    """What deleting these episodes frees: the videos and their subtitles."""
+    total = 0
+    for path in paths:
+        for p in [path] + subtitle_files(path):
+            try:
+                total += os.path.getsize(p)
+            except OSError:
+                pass
+    return total
+
+
+def _remove_subtitles(videos, permanent, recycle):
+    """The subtitles of episodes just deleted; then the Subtitles folder, once
+    empty. Returns the bytes freed. One that can't go stays, without a word."""
+    subs = [p for video in videos for p in subtitle_files(video)]
+    _removed, _failed, freed = remove_files(subs, permanent, recycle)
+    for folder in {os.path.join(os.path.dirname(v), SUBS_FOLDER) for v in videos}:
+        try:
+            os.rmdir(folder)                          # only when nothing is left in it
+        except OSError:
+            pass
+    return freed
+
+
 def clean(download_dir, keep, permanent=False, url=None, finished_only=True, recycle=None):
     """Delete what `wl.cleanup_candidates` picks, in every anime (or only `url`),
-    and record it so "Download missing" leaves those episodes alone.
+    with each episode's subtitles, and record it so "Download missing" leaves
+    those episodes alone.
 
     Returns [{"title", "label", "episodes", "freed", "failed"}], one per season
     that lost files or couldn't."""
@@ -109,6 +165,8 @@ def clean(download_dir, keep, permanent=False, url=None, finished_only=True, rec
             removed, failed, freed = remove_files(list(eps_of), permanent, recycle)
             if not removed and not failed:
                 continue
+            # Only the deleted episodes' subtitles: one still open keeps its own.
+            freed += _remove_subtitles(removed, permanent, recycle)
             eps = sorted(eps_of[p] for p in removed)
             if eps:
                 wl.mark_cleaned(entry.get("url"), part_index, eps,

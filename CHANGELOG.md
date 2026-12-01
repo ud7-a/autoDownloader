@@ -120,6 +120,8 @@ See [the release guide](docs/RELEASING.md).
   inside the anime's folder and loaded by mpv.net on its own: from
   [SubDL](https://subdl.com), lined up with the release's timing. SubDL needs
   a free API key, entered in **Settings**.
+- **Free up space** deletes an episode's subtitle files with it, and the
+  **Subtitles** folder once it's empty.
 - Sharing stops as soon as an episode is complete. While a torrent downloads,
   it shares pieces with other people; that's how BitTorrent works.
 

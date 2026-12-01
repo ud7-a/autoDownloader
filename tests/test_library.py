@@ -2003,6 +2003,65 @@ class FreeUpSpaceTests(unittest.TestCase):
                          self.storage.describe(report)[0])
         self.assertIn("Space Show Ep 1-16", self.storage.describe(report)[1])
 
+    def test_subtitles_go_with_their_episode(self):
+        """The Arabic file in the Subtitles folder, a machine translation kept
+        aside, and one beside the video go with the episode; a kept episode's
+        (Ep10, whose name starts like Ep1's) stay, and so does the folder."""
+        subs = os.path.join(self.folder, "Subtitles")
+        self.files(range(1, 11))
+        os.makedirs(subs)
+
+        def sub(where, name, size=100):
+            with open(os.path.join(where, name), "wb") as f:
+                f.write(b"s" * size)
+
+        sub(subs, "Space Show Ep1.ar.ass")
+        sub(subs, "Space Show Ep1.ar.machine.ass")
+        sub(self.folder, "Space Show Ep1.en.srt")
+        sub(subs, "Space Show Ep2.ar.srt")
+        sub(subs, "Space Show Ep10.ar.ass")          # Ep10 is kept
+        sub(subs, "Space Show Ep1 notes.txt")         # not a subtitle
+        self.assertEqual(3, len(self.storage.subtitle_files(
+            os.path.join(self.folder, "Space Show Ep1.mp4"))))
+        found = [os.path.join(self.folder, f"Space Show Ep{ep}.mp4") for ep in (1, 2)]
+        self.assertEqual(2000 + 400, self.storage.episode_bytes(found))    # what the button says
+        gone = []
+
+        def recycle(path):
+            os.remove(path)
+            gone.append(os.path.basename(path))
+            return True
+
+        self.finish(1, 2, 3, 4, 5)
+        report = self.storage.auto_clean({"cleanup_keep": 3}, self.downloads, recycle=recycle)
+        self.assertEqual(["Space Show Ep1.mp4", "Space Show Ep2.mp4"], gone[:2])   # videos first
+        self.assertEqual(["Space Show Ep1.ar.ass", "Space Show Ep1.ar.machine.ass",
+                          "Space Show Ep1.en.srt", "Space Show Ep2.ar.srt"], sorted(gone[2:]))
+        self.assertEqual(["Space Show Ep1 notes.txt", "Space Show Ep10.ar.ass"],
+                         sorted(os.listdir(subs)))
+        self.assertEqual(2400, report[0]["freed"])
+        # Once the last subtitle is gone, so is the empty Subtitles folder.
+        os.remove(os.path.join(subs, "Space Show Ep1 notes.txt"))
+        os.remove(os.path.join(subs, "Space Show Ep10.ar.ass"))
+        sub(subs, "Space Show Ep3.ar.ass")
+        self.finish(6)
+        self.storage.auto_clean({"cleanup_keep": 3}, self.downloads, recycle=recycle)
+        self.assertIn("Space Show Ep3.ar.ass", gone)
+        self.assertFalse(os.path.exists(subs))
+
+    def test_a_failed_episode_keeps_its_subtitles(self):
+        """Open in mpv.net (the delete fails): its subtitles stay with it."""
+        subs = os.path.join(self.folder, "Subtitles")
+        self.files(range(1, 11))
+        os.makedirs(subs)
+        with open(os.path.join(subs, "Space Show Ep1.ar.ass"), "wb") as f:
+            f.write(b"s")
+        self.finish(1, 2, 3, 4, 5)
+        report = self.storage.auto_clean({"cleanup_keep": 3}, self.downloads,
+                                         recycle=lambda path: False)
+        self.assertEqual(2, report[0]["failed"])
+        self.assertTrue(os.path.isfile(os.path.join(subs, "Space Show Ep1.ar.ass")))
+
     def test_episodes_only_implied_by_a_jump_are_never_deleted_on_their_own(self):
         """Ep 28 opened by mistake ticks 1-27; only what was really seen goes."""
         self.files(range(1, 25))
