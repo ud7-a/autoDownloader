@@ -409,10 +409,10 @@ class PlayerWidget(QWidget):
             body.addLayout(row)
         info = QVBoxLayout()
         info.setSpacing(0)
-        info.addWidget(BodyLabel("Up next"))
+        info.addWidget(BodyLabel("Next episode"))
         info.addWidget(muted(CaptionLabel(
-            "As the ending starts, shows the next episode. K plays it now (in place of "
-            "Skip ending); Esc stays on this one.")))
+            "As the ending starts, \"Play next episode\" shows in place of \"Skip ending\"; "
+            "K plays it.")))
         self.switch_up_next = SwitchButton()
         self.switch_up_next.setOnText("On")
         self.switch_up_next.setOffText("Off")

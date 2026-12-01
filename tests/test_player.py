@@ -364,7 +364,7 @@ class MpvnetTests(unittest.TestCase):
                          skip_times.read_settings(self.cfg))
         boxes["opening"].setCurrentIndex(0)
         boxes["ending"].setCurrentIndex(0)
-        self.assertEqual("On", w.skip_pill.text())                     # Up next is still on
+        self.assertEqual("On", w.skip_pill.text())                     # Next episode is still on
         self.assertTrue(w.switch_up_next.isChecked())
         w.switch_up_next.setChecked(False)
         self.assertEqual("Off", w.skip_pill.text())
@@ -882,21 +882,19 @@ class SkipTimesTests(unittest.TestCase):
         # named chapters (only empty / "Chapter 1"-style ones are replaced).
         self.assertIn('mp.set_property_native("chapter-list", list)', lua)
         self.assertRegex(lua, r'if not generic\(c\.title\) then return end')
-        # Up next: on by default (up_next=no in the same file turns it off);
-        # K (play it now, in place of "Skip ending") and Esc are taken only while
-        # the card shows; the ending's own K prompt stands aside for it.
+        # Next episode: on by default (up_next=no in the same file turns it off).
+        # Plain text like "Skip opening", in place of "Skip ending": K plays the
+        # next episode, taken only while it's offered; the ending's own K prompt
+        # stands aside for it.
         self.assertIn("up_next = true", lua)
+        self.assertIn('local NEXT_TEXT = "Play next episode  ▸  K"', lua)
         self.assertIn('add_forced_key_binding(KEY, "aed-next-play", play_next)', lua)
-        self.assertNotIn('"ENTER"', lua)
-        self.assertRegex(lua, r'seg\.kind == "ed" and card_state == "shown" then')
-        self.assertIn('if prompt and prompt.kind == "ed" then clear() end', lua)
-        self.assertIn('add_forced_key_binding("ESC", "aed-next-hide"', lua)
         self.assertIn('remove_key_binding("aed-next-play")', lua)
-        # Its frame sits in its own overlay slot: thumbfast draws the seek-bar
-        # preview on 42.
-        self.assertNotEqual("42", re.search(r"local THUMB_ID = (\d+)", lua).group(1))
-        # Esc's "stay" is put back on the next file.
-        self.assertRegex(lua, r'mp\.set_property\("keep-open", keep_open\)')
+        self.assertRegex(lua, r'seg\.kind == "ed" and next_state == "shown" then')
+        self.assertIn('if prompt and prompt.kind == "ed" then clear() end', lua)
+        self.assertIn("next_text_until = t + o.prompt_seconds", lua)
+        for gone in ('"ENTER"', '"ESC"', "overlay-add", "subprocess"):
+            self.assertNotIn(gone, lua)                 # no card, no picture
         timed = re.search(r"elseif text_until and t >= text_until then(.*?)\n\s*end", lua, re.S)
         self.assertIsNotNone(timed)
         self.assertIn("overlay:remove()", timed.group(1))
