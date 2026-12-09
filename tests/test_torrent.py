@@ -126,10 +126,28 @@ class FindReleaseTests(unittest.TestCase):
         self.assertEqual((FRIEREN_10, False), (r["title"], r["arabic"]))        # Erai first anyway
         get, calls = self.fake(rss())
         self.assertIsNone(torrent.find_release(self.NAMES + ["Frieren"], 2, 10, get=get, gap=0))
-        nyaa = [c for c in calls if "nyaa.si" in c]
+        nyaa = [c for c in calls if "nyaa.si" in c and "s=seeders" not in c]
         self.assertEqual(4, len(nyaa))                     # each name, in both naming styles
+        packs = [c for c in calls if "s=seeders" in c]
+        self.assertEqual(2, len(packs))                    # and each name once for season packs
         self.assertTrue(any("kitsu" in c for c in calls))  # then Torrentio's turn
         self.assertTrue(any("S02E10" in c for c in calls))
+
+    def test_the_watchlist_learns_of_episodes_out_on_torrent(self):
+        """The groups release before the website: the Watchlist counts the next
+        episodes once someone seeds them (core/torrent.newest_on_torrent)."""
+        feed = rss((FRIEREN_10, 500, 2),
+                   ("[SubsPlease] Sousou no Frieren S2 - 11 (1080p)", 300, 3),
+                   ("[SubsPlease] Sousou no Frieren S2 - 12 (1080p)", 0, 4),         # nobody seeds it
+                   ("[SubsPlease] Sousou no Frieren - 13 (1080p)", 300, 5))          # season 1
+        get, _ = self.fake(feed)
+        self.assertEqual(11, torrent.newest_on_torrent(self.NAMES, 2, 9, get=get, gap=0))
+        self.assertEqual(11, torrent.newest_on_torrent(self.NAMES, 2, 11, get=get, gap=0))   # nothing new
+        self.assertEqual(10, torrent.newest_on_torrent(self.NAMES, 2, 9, get=get, gap=0, most=1))
+
+        def down(url, timeout=None):
+            raise torrent.TorrentError("offline")
+        self.assertEqual(9, torrent.newest_on_torrent(self.NAMES, 2, 9, get=down, gap=0))
 
     def test_both_styles_are_searched_and_raws_left_out(self):
         feed_dash = rss((FRIEREN_10, 500, 2))
@@ -407,6 +425,33 @@ class MatroskaTests(Tmp):
         self.assertIn("Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Hello", ass)
         self.assertEqual([1.0, 5.0], subs.starts(ass))
 
+    def test_the_english_track_is_translated_even_when_it_is_srt(self):
+        # Hyouken no Majutsushi II Ep9: English as SRT, then Chinese ASS tracks.
+        from unittest import mock
+        tracks = [{"number": 3, "codec": "S_TEXT/UTF8", "lang": "en", "name": "", "private": b""},
+                  {"number": 4, "codec": "S_TEXT/ASS", "lang": "zh", "name": "Simplified",
+                   "private": ASS_HEADER.encode()}]
+        cues = {3: [(5.99, 11.12, "We just have to pray that\r\nthe <i>world</i> will be at peace."),
+                    (1.44, 4.94, "<font color=\"#fff\">Listen, okay?</font>"), (6.0, 7.0, "  ")],
+                4: [(1.44, 4.94, "0,0,Default,,0,0,0,,听好了")]}
+        with mock.patch.object(subs, "subtitle_tracks", return_value=tracks), \
+                mock.patch.object(subs, "extract_track", side_effect=lambda _v, n: cues[n]):
+            ass = subs.english_ass("x.mkv")
+            self.assertNotIn("听好了", ass)
+            self.assertIn("[V4+ Styles]", ass)
+            self.assertEqual(["Dialogue: 0,0:00:01.44,0:00:04.94,Default,,0,0,0,,Listen, okay?",
+                              "Dialogue: 0,0:00:05.99,0:00:11.12,Default,,0,0,0,,We just have to pray "
+                              "that\\Nthe {\\i1}world{\\i0} will be at peace."],
+                             [l for l in ass.splitlines() if l.startswith("Dialogue:")])
+            self.assertEqual([1.44, 5.99], subs.starts(ass))
+            # English ASS beats English SRT; only another language's track: nothing.
+            eng_ass = dict(tracks[1], number=5, lang="eng")
+            with mock.patch.object(subs, "subtitle_tracks", return_value=tracks + [eng_ass]):
+                cues[5] = [(1.0, 2.0, "0,0,Default,,0,0,0,,Hello")]
+                self.assertIn(",Hello", subs.english_ass("x.mkv"))
+            with mock.patch.object(subs, "subtitle_tracks", return_value=tracks[1:]):
+                self.assertIsNone(subs.english_ass("x.mkv"))
+
     def test_an_arabic_track_is_seen_and_other_files_have_none(self):
         make_mkv(self.video, arabic=True)
         self.assertTrue(any(subs.is_arabic(t) for t in subs.subtitle_tracks(self.video)))
@@ -663,6 +708,31 @@ class EnsureArabicTests(Tmp):
         self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request,
                                              align=lambda *a: None, machine=False))   # alass missing
 
+    def test_another_releases_arabic_comes_before_subdl(self):
+        """A Blu-ray pack without Arabic borrows another release's Arabic track
+        (core/animetosho.py), shifted onto this release; SubDL isn't asked."""
+        make_mkv(self.video)                                           # English at 1 s and 5 s
+        request = mock.Mock(side_effect=AssertionError("SubDL asked"))
+        notes = []
+        got = subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request, machine=False,
+                                 borrow=lambda: [(SRT, ".srt")], status=notes.append)   # Arabic at 3 s, 7 s
+        self.assertEqual("release", got)
+        with open(subs.sidecar(self.video, ".srt"), encoding="utf-8-sig") as f:
+            self.assertEqual([1.0, 5.0], subs.starts(f.read()))
+        self.assertTrue(any("other releases" in n for n in notes))
+
+    def test_a_borrowed_subtitle_that_doesnt_fit_leaves_it_to_subdl(self):
+        make_mkv(self.video)
+        wrong = "1\n00:00:02,000 --> 00:00:03,000\nx\n\n2\n00:01:40,000 --> 00:01:41,000\ny\n"
+        request, calls = self.request(SRT)
+        self.assertEqual("subdl", subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request,
+                                                     machine=False, borrow=lambda: [(wrong, ".srt")]))
+        self.assertTrue(any("subdl" in c for c in calls))
+        broken = mock.Mock(side_effect=RuntimeError("offline"))       # a failing borrow is no failure
+        os.remove(subs.sidecar(self.video, ".srt"))
+        self.assertEqual("subdl", subs.ensure_arabic(self.video, ["Show"], 1, 10, "KEY", "", request=request,
+                                                     machine=False, borrow=broken))
+
     def test_short_tracks_are_not_retimed(self):
         make_mkv(self.video)                                            # 2 English lines
         request, _calls = self.request("1\n00:00:02,000 --> 00:00:03,000\nx\n\n2\n00:01:40,000 --> 00:01:41,000\ny\n")
@@ -728,26 +798,27 @@ class SubtitleCheckTests(Tmp):
             keys.append(key)
             if key:
                 status("SubDL: HTTP 403")
-            return "google"
+            return "gemini"
         with mock.patch.object(subs, "ensure_arabic", side_effect=refused):
             self.assertEqual({"added": [], "machine": [8, 9, 10], "kept": {}, "missing": [], "error": "HTTP 403",
                               "translate_error": None},
                              subs.check_subdl(videos, ["Show"], 2, "bad"))
         self.assertEqual(["bad", "", ""], keys)                      # SubDL asked once, not per episode
 
-    def test_google_translate_batches_and_checks_the_count(self):
-        sent = []
+    def test_no_gemini_key_means_no_machine_translation(self):
+        """Google Translate is gone: without a Gemini key nothing is translated,
+        and the episode waits for SubDL."""
+        make_mkv(self.video)
+        calls = []
 
-        def request(url, data=None, headers=None):
-            qs = urllib.parse.parse_qs(data.decode("utf-8"))["q"]
-            sent.append(qs)
-            return json.dumps([f"ع{q}" for q in qs]).encode("utf-8")
-        import urllib.parse
-        lines = ["x" * 2000, "y" * 2000, "two\nlines"]
-        self.assertEqual(["ع" + line for line in lines], subs.google_translate(lines, request))
-        self.assertEqual(2, len(sent))                               # 4000+ chars: two requests
-        with self.assertRaises(subs.SubsError):
-            subs.google_translate(["a", "b"], lambda *a, **k: b'["only one"]')
+        def request(url, data=None, headers=None, timeout=None):
+            calls.append(url)
+            return b'{"subtitles": []}'
+        self.assertIsNone(subs.machine_translate(self.video, request))
+        self.assertIsNone(subs.ensure_arabic(self.video, ["Show"], 1, 10, "k", request=request))
+        self.assertTrue(all(c.startswith(subs.SUBDL_URL) for c in calls))   # only SubDL was asked
+        self.assertIsNone(subs.existing_sidecar(self.video))
+        self.assertFalse(hasattr(subs, "google_translate"))
 
     def test_no_subdl_subtitle_means_a_machine_translation_once(self):
         """SubDL has nothing for the episode: its English subtitles are translated
@@ -772,21 +843,24 @@ class SubtitleCheckTests(Tmp):
     def test_a_google_translation_is_redone_by_gemini(self):
         """Hyouken II Ep 8 (2026-11-26): translated by Google while Gemini was busy.
         The Library button then said "no human Arabic subtitle" and left it --
-        with a Gemini key it is translated again; if Gemini fails, Google's stays."""
-        import urllib.parse
+        with a Gemini key it is translated again; if Gemini fails, Google's stays.
+        Files like it are still on disk after Google Translate was removed."""
         make_mkv(self.video)
-
-        def google(url, data=None, **k):
-            return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
-        path, engine = subs.machine_translate(self.video, google)               # no key: Google
-        self.assertEqual(("google", "google"), (engine, subs.machine_engine(path)))
+        path = subs.sidecar(self.video, ".ass")
+        subs._write(path, "[Script Info]\n" + subs.MACHINE_MARK + "Google Translate): replaced when "
+                    "SubDL has a human one.\n\n[Events]\n")
+        self.assertEqual("google", subs.machine_engine(path))
+        r = subs.check_subdl({10: self.video}, ["Show"], 1, "k", gemini_key="",
+                             request=lambda url, **k: b'{"subtitles": []}')
+        self.assertEqual({10: "google"}, r["kept"])                            # no key: it stays
 
         def busy(url, data=None, **k):
             if url.startswith(subs.SUBDL_URL):
                 return b'{"subtitles": []}'
             raise subs.SubsError("HTTP 503")
-        r = subs.check_subdl({10: self.video}, ["Show"], 1, "k", request=busy, gemini_key="g")
-        self.assertEqual(({10: "google"}, []), (r["kept"], r["missing"]))      # Google's stays, not redone by Google
+        with mock.patch.object(subs.time, "sleep"):                           # its retries (test_gemini_retry)
+            r = subs.check_subdl({10: self.video}, ["Show"], 1, "k", request=busy, gemini_key="g")
+        self.assertEqual(({10: "google"}, []), (r["kept"], r["missing"]))      # Gemini busy: the old one stays
         self.assertIn("HTTP 503", r["translate_error"])
         self.assertEqual("google", subs.machine_engine(path))
 
@@ -814,7 +888,7 @@ class SubtitleCheckTests(Tmp):
         self.assertEqual(["ع a", "ع b"], subs.gemini_translate("k", ["a", "b"], "Show II", request))
         self.assertEqual([("gemini-2.5-flash", subs.GEMINI_TIMEOUT), ("gemini-flash-latest", subs.GEMINI_TIMEOUT)],
                          calls)
-        # Every model out of quota: a clear error (machine_translate then uses Google).
+        # Every model out of quota: a clear error (the episode then has no translation yet).
         with self.assertRaises(subs.SubsError) as e:
             subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 429")))
         self.assertIn("free daily limit", str(e.exception))
@@ -838,6 +912,24 @@ class SubtitleCheckTests(Tmp):
         with self.assertRaises(subs.SubsError):                            # most lines missing: not trusted
             subs.gemini_translate("k", lines, "", lambda *a, data=None, **k: gemini_reply(
                 data, drop={1, 2, 3, 4, 5}), fill=fill)
+
+    def test_by_default_gemini_is_asked_again_for_a_skipped_line(self):
+        """No Google Translate to fill a skipped line: Gemini gets just that line
+        again; skipped twice, it stays in English rather than leaving a gap."""
+        lines = [f"line {n}" for n in range(1, 9)]
+        asks = []
+
+        def request(url, data=None, **k):
+            asks.append(len(json.loads(data)["contents"][0]["parts"][0]["text"]))
+            return gemini_reply(data, lambda text: f"ع {text}", drop={3} if len(asks) == 1 else ())
+        got = subs.gemini_translate("k", lines, "", request)
+        self.assertEqual(2, len(asks))                                     # the episode, then line 3 alone
+        self.assertEqual(["ع line 2", "ع line 3", "ع line 4"], got[1:4])
+
+        def skips_it_again(url, data=None, **k):
+            return gemini_reply(data, lambda text: f"ع {text}", drop={3} if "line 4" in data.decode() else {1})
+        got = subs.gemini_translate("k", lines, "", skips_it_again)
+        self.assertEqual(["ع line 2", "line 3", "ع line 4"], got[1:4])
 
     def test_speaker_labels_are_dropped(self):
         """Gemini names who speaks to whom before each line (so the Arabic gets
@@ -895,18 +987,14 @@ class SubtitleCheckTests(Tmp):
         down = mock.Mock(side_effect=subs.SubsError("URLError"))
         self.assertEqual([], subs.anime_cast(["Show II"], down))           # AniList down: translated anyway
 
-    def test_machine_translate_marks_the_engine_and_falls_back_to_google(self):
+    def test_machine_translate_marks_the_engine_and_writes_nothing_when_gemini_fails(self):
         make_mkv(self.video)
 
         def request(url, data=None, headers=None, timeout=None):
-            if "generativelanguage" in url:
-                raise subs.SubsError("HTTP 503")
-            import urllib.parse
-            return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
-        path, engine = subs.machine_translate(self.video, request, gemini_key="k")
-        self.assertEqual("google", engine)                                          # Gemini down: Google
-        with open(path, encoding="utf-8-sig") as f:
-            self.assertIn(subs.MACHINE_MARK + "Google Translate)", f.read())
+            raise subs.SubsError("HTTP 503")
+        with self.assertRaises(subs.SubsError), mock.patch.object(subs.time, "sleep"):   # Gemini down: no fallback
+            subs.machine_translate(self.video, request, gemini_key="k")
+        self.assertIsNone(subs.existing_sidecar(self.video))
         path, engine = subs.machine_translate(self.video, lambda u, data=None, **k: gemini_reply(data),
                                               gemini_key="k")
         self.assertEqual("gemini", engine)
@@ -919,11 +1007,10 @@ class SubtitleCheckTests(Tmp):
     def test_machine_translation_is_marked_and_a_human_one_replaces_it(self):
         make_mkv(self.video)
 
-        def request(url, data=None, headers=None):
-            import urllib.parse
-            return json.dumps(["مرحبا" for _q in urllib.parse.parse_qs(data.decode())["q"]]).encode()
-        path, engine = subs.machine_translate(self.video, request)
-        self.assertEqual((subs.sidecar(self.video, ".ass"), "google"), (path, engine))
+        def request(url, data=None, headers=None, timeout=None):
+            return gemini_reply(data, lambda text: "مرحبا")
+        path, engine = subs.machine_translate(self.video, request, gemini_key="k")
+        self.assertEqual((subs.sidecar(self.video, ".ass"), "gemini"), (path, engine))
         with open(path, encoding="utf-8-sig") as f:
             text = f.read()
         self.assertIn(subs.MACHINE_NOTE, text)
@@ -952,7 +1039,6 @@ class SubtitleCheckTests(Tmp):
         app = QApplication.instance() or QApplication([])
         self.assertEqual((0.1, False), wlt.subtitle_step("Ep 8: Looking for Arabic subtitles on SubDL..."))
         self.assertEqual((0.2, True), wlt.subtitle_step("Translating the English subtitles to Arabic (Gemini)..."))
-        self.assertEqual((0.6, False), wlt.subtitle_step("Gemini: HTTP 503. Google Translate instead."))
         win = QWidget()
         dlg = wlt.SubsProgressDialog("Show II", 2, win)
         self.addCleanup(win.deleteLater)
@@ -1002,7 +1088,13 @@ class SubtitleCheckTests(Tmp):
             [("", {"added": [], "machine": [], "kept": {8: "google"}, "missing": [], "error": None,
                    "translate_error": "Gemini: HTTP 503: it is busy or too slow, try again later"})])
         self.assertEqual("warning", kind)
-        self.assertIn("Ep 8 keeps its Google Translate version -- Gemini couldn't redo it (HTTP 503", body)
+        self.assertIn("Ep 8 keeps its old Google Translate version -- Gemini couldn't redo it (HTTP 503", body)
+        # Translation on but no Gemini key: says what to add, not "no English subtitles".
+        kind, _t, body = wlt.describe_subtitle_check(
+            [("", {"added": [], "machine": [], "missing": [9], "error": None})], gemini_missing=True)
+        self.assertEqual("warning", kind)
+        self.assertIn("No Arabic for Ep 9.", body)
+        self.assertIn("Add a Gemini key in Settings > Subtitles", body)
         kind, _t, body = wlt.describe_subtitle_check(
             [("", {"added": [], "machine": [9], "missing": [], "error": "HTTP 403"})])
         self.assertEqual("warning", kind)
@@ -1034,17 +1126,21 @@ class EngineTests(unittest.TestCase):
         from core import torrent_engine as te
         from core.signals import signals
         release = {"title": FRIEREN_10, "torrent": "https://nyaa.si/download/2.torrent", "hash": "ab" * 20,
-                   "group": "Erai-raws", "arabic": True}
+                   "group": "Erai-raws", "arabic": True, "res": "1080p"}
 
-        def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None):
+        def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None, give_up=None):
             with open(os.path.join(temp_dir, f"[Erai-raws] Show - {ep:02d}.mkv"), "wb") as f:
                 f.write(b"\0" * 100)
             return True
-        finished, reports, history = [], [], []
+        finished, reports, history, statuses = [], [], [], []
         signals.task_finished.connect(finished.append)
         signals.run_report.connect(reports.append)
+        def on_status(text, _color):
+            statuses.append(text)
+        signals.update_status.connect(on_status)
         self.addCleanup(signals.task_finished.disconnect, finished.append)
         self.addCleanup(signals.run_report.disconnect, reports.append)
+        self.addCleanup(signals.update_status.disconnect, on_status)
         with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
                 mock.patch.object(te.torrent, "find_release",
                                   side_effect=lambda n, s, ep, q, g, prefer=None, skip=(): release if ep != 3 else None), \
@@ -1066,6 +1162,44 @@ class EngineTests(unittest.TestCase):
         self.assertIn("torrent", history[0][3])
         noted.assert_called_once_with("Show", [1, 2])
         self.assertFalse(se.cancel_event.is_set())
+        # The status line names the release in plain words, never its raw name.
+        self.assertIn("Status: Ep 1: Crunchyroll stream by Erai-raws, 1080p", statuses)
+        self.assertFalse(any(FRIEREN_10 in s for s in statuses))
+
+    def test_finished_episodes_leave_the_resume_record(self):
+        """Black Clover S2 Ep 10 (2026-12-05): downloaded by torrent, yet the next
+        launch asked to continue it -- only the site engine dropped finished
+        episodes from unfinished_session."""
+        from core import torrent_engine as te
+
+        def fake_download(ep, source, temp_dir, task_id, file_index=None, give_up=None):
+            with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
+                f.write(b"\0")
+            return True
+        release = {"title": FRIEREN_10, "torrent": "t", "hash": "ab" * 20, "group": "Erai-raws"}
+        session = {"site": "Show", "episodes": [10, 11], "source": "torrent"}
+        with mock.patch.dict("utils.config.app_settings", {"unfinished_session": session}), \
+                mock.patch("utils.config.save_config") as saved, \
+                mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
+                mock.patch.object(te.torrent, "find_release",
+                                  side_effect=lambda n, s, ep, *a, **k: release if ep == 10 else None), \
+                mock.patch.object(te, "download_torrent", side_effect=fake_download), \
+                mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
+                mock.patch("utils.database.log_history"), \
+                mock.patch("utils.watch_later.note_downloaded"), \
+                mock.patch("utils.skip_times.queue_folder"), \
+                mock.patch.object(te, "ARIA2C_PATH", __file__), \
+                mock.patch.object(te.time, "sleep"):
+            from utils.config import app_settings
+            te.run_torrent_task("Show", [10, 11], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
+            self.assertEqual([11], app_settings["unfinished_session"]["episodes"])   # Ep 11 failed: kept
+            te.run_torrent_task("Show", [11], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
+            self.assertEqual([11], app_settings["unfinished_session"]["episodes"])
+            release_for_11 = dict(release, hash="cd" * 20)
+            with mock.patch.object(te.torrent, "find_release", return_value=release_for_11):
+                te.run_torrent_task("Show", [11], self.tmp, "", "", 100, get=lambda u, timeout=None: b"d8:e")
+            self.assertNotIn("unfinished_session", app_settings)                     # all done: no prompt
+        self.assertTrue(saved.called)
 
     def test_a_dead_torrent_gives_way_to_the_next_release(self):
         from core import torrent_engine as te
@@ -1079,7 +1213,7 @@ class EngineTests(unittest.TestCase):
             skips.append(list(skip))
             return dead if not skip else good
 
-        def fake_download(ep, source, temp_dir, task_id, file_index=None):
+        def fake_download(ep, source, temp_dir, task_id, file_index=None, give_up=None):
             sources.append(source)
             if source.startswith("magnet:"):
                 return False                                   # never got its metadata
@@ -1109,7 +1243,7 @@ class EngineTests(unittest.TestCase):
                    "group": "SubsPlease", "arabic": False}
         downloads, keys = [], []
 
-        def fake_download(ep, source, temp_dir, task_id, file_index=None):
+        def fake_download(ep, source, temp_dir, task_id, file_index=None, give_up=None):
             downloads.append(ep)
             with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
                 f.write(b"\0")
@@ -1166,7 +1300,7 @@ class EngineTests(unittest.TestCase):
         from core import torrent_engine as te
         release = {"title": FRIEREN_10, "torrent": "t", "hash": "cd" * 20, "group": "Erai-raws", "arabic": True}
 
-        def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None):
+        def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None, give_up=None):
             with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
                 f.write(b"\0")
             return True
@@ -1231,12 +1365,15 @@ class DownloaderTabTests(unittest.TestCase):
             self.assertEqual("Missing", tab.lbl_subdl_status.text())
             tab.txt_subdl_key.setText(" abc ")
             self.assertEqual("Set", tab.lbl_subdl_status.text())
-            tab.combo_translate.setCurrentIndex(2)                   # Don't translate
+            self.assertEqual(["auto", "off"], [v for v, _label in tab.TRANSLATE])   # no Google option
+            tab.combo_translate.setCurrentIndex(1)                   # Don't translate
             tab._save_torrent_settings()
             self.assertEqual(("abc", "off"), (app_settings["subdl_api_key"], app_settings["machine_translation"]))
             from utils.arabic_subs import translation_choice
             self.assertEqual(("", False), translation_choice({"machine_translation": "off", "gemini_api_key": "g"}))
-            self.assertEqual(("", True), translation_choice({"machine_translation": "google", "gemini_api_key": "g"}))
+            # "google" (Google Translate, removed) counts as translating with Gemini.
+            self.assertEqual(("g", True), translation_choice({"machine_translation": "google", "gemini_api_key": "g"}))
+            self.assertEqual(("", False), translation_choice({"machine_translation": "auto", "gemini_api_key": ""}))
             self.assertEqual(("g", True), translation_choice({"gemini_api_key": "g"}))   # default: auto
             started = threading.Event()
             with mock.patch("core.torrent_engine.run_torrent_task",
@@ -1349,11 +1486,14 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(["Recommended", "All releases"], headings)
         self.assertEqual(FRIEREN_10, d.chosen["title"])                    # Arabic in the file first
         self.assertTrue(d.yesButton.isEnabled())
-        self.assertEqual("1080p · AVC · 821.5 MB · 900 seeders · Erai-raws", rp.meta_line(d.chosen))
+        self.assertEqual("1080p, AVC, 821.5 MB. Fast download: 900 people sharing it.", rp.meta_line(d.chosen))
+        self.assertEqual("Crunchyroll stream by Erai-raws", rp.readable_title(d.chosen))
+        self.assertEqual(rp.readable_title(d.chosen), d.rows[0].findChildren(QLabel)[0].text())
+        self.assertEqual(FRIEREN_10, d.rows[0].findChildren(QLabel)[0].toolTip())   # its own name on hover
         d.combo_res.setCurrentIndex(0)
         d.combo_codec.setCurrentIndex(2)                                   # HEVC
         self.assertEqual(["[Judas] ... 2160p"], [r.release["title"] for r in d.rows])
-        self.assertEqual(("Has several subtitle tracks; Arabic not checked", False),
+        self.assertEqual(("Several subtitle languages inside; Arabic not checked", False),
                          rp.arabic_line(d.rows[0].release))
         d.combo_res.setCurrentIndex(1 + rp.RESOLUTIONS.index("720p"))      # none
         self.assertEqual([], d.rows)

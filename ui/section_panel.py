@@ -27,7 +27,8 @@ class HintIcon(IconWidget):
 
     def setText(self, text):
         self.setToolTip(text)
-        self.setVisible(bool(text))
+        from ui.theme import set_shown
+        set_shown(self, bool(text))                    # often before it is in its row
 
     def text(self):
         return self.toolTip()

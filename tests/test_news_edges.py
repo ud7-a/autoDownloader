@@ -287,7 +287,9 @@ class ChangeNoticeEdgeTests(Base):
         msg = self.news.change_message
         unknown = {"kind": self.news.UNKNOWN, "key": self.news.UNKNOWN}
         self.assertIsNone(msg("X", unknown, self.state(4)))          # just found on AniList
-        self.assertIsNone(msg("X", self.state(3, status="RELEASING"), self.state(4, status="RELEASING")))
+        # A later season airing after the last one seen airing IS news now
+        # (tests/test_news_edges_audit2.py); the same season still airing isn't.
+        self.assertIsNone(msg("X", self.state(3, status="RELEASING"), self.state(3, status="RELEASING")))
         self.assertIsNone(msg("X", self.state(3), None))
         self.assertIsNone(msg("X", {}, self.state(3)))
         self.assertIsNone(msg("X", self.state(3, status="RELEASING"), self.state(3, status="HIATUS")))
@@ -756,10 +758,10 @@ class SeasonsOfOneAnimeTests(TabBase):
         self.assertEqual("All  2", w.seg.widget("all").text())
         self.assertEqual("Airing  1", w.seg.widget("airing").text())
         self.assertTrue(w.lead.text().startswith("2 shows from your Library"))
-        texts = [lbl.text() for lbl in w._rows[0].findChildren(type(w.lead))]
-        self.assertIn("Also in your Library: Black Clover", texts)
-        self.assertNotIn("Also in your Library", " ".join(
-            lbl.text() for lbl in w._rows[1].findChildren(type(w.lead))))
+        # On hover, not as another line on the row.
+        self.assertIn("Also in your Library: Black Clover", w._rows[0].extra)
+        self.assertIn("Also in your Library: Black Clover", w._rows[0].toolTip())
+        self.assertNotIn("Also in your Library", w._rows[1].toolTip())
         with mock.patch.object(w, "check") as check:
             w.recheck("bc2")                                         # the row stands for both
         self.assertEqual({"bc1", "bc2"}, {e["url"] for e in check.call_args.kwargs["entries"]})
@@ -868,8 +870,7 @@ class SeasonGroupingEdgeTests(TabBase):
                    {"url": "x2", "title": "X Season 2"}, {"url": "y", "title": "Y"}]
         w = self.shows(entries, {"x1": self.rec(1), "x2": self.rec(1), "x3": self.rec(1), "y": self.rec(2, "airing")})
         self.assertEqual(["y", "x3"], [r.url for r in w._rows])      # airing first, then coming
-        texts = [lbl.text() for lbl in w._rows[1].findChildren(type(w.lead))]
-        self.assertIn("Also in your Library: X Season 2, X", texts)
+        self.assertIn("Also in your Library: X Season 2, X", w._rows[1].extra)
         self.assertTrue(w.lead.text().startswith("2 shows from your Library"))
         self.assertEqual(("All  2", "Coming  1"), (w.seg.widget("all").text(), w.seg.widget("coming").text()))
         w._switch("coming")

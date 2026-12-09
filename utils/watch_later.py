@@ -62,13 +62,40 @@ def _empty():
     return {"entries": [], "log_offset": 0}
 
 
-def _load():
+def _read():
+    with open(FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _keep_damaged():
+    """A copy of a file that couldn't be read as a Library, before the next save
+    writes over it: it read as an empty Library, and the next change saved just
+    that change -- every entry gone (2026-12-09)."""
+    import shutil
     try:
-        with open(FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return _empty()
+        shutil.copy2(FILE, f"{FILE}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+    except OSError:
+        pass
+
+
+def _load():
+    for attempt in range(5):
+        try:
+            data = _read()
+            break
+        except FileNotFoundError:
+            return _empty()
+        except PermissionError:
+            # Held for a moment (an antivirus scan, the other process saving).
+            time.sleep(0.05 * (attempt + 1))
+        except (OSError, ValueError):
+            _keep_damaged()
+            return _empty()
+    else:
+        # Still locked: read as empty, and never saved over (see _save).
+        return dict(_empty(), _unreadable=True)
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        _keep_damaged()
         return _empty()
     data.setdefault("log_offset", 0)
     # A hand-edited or damaged file: drop what isn't an entry, and a status the
@@ -83,14 +110,15 @@ def _load():
 
 
 def _save(data):
+    if data.get("_unreadable"):
+        return          # the file couldn't be read: saving would replace it with nothing
     os.makedirs(os.path.dirname(FILE), exist_ok=True)
-    # Per process: the Play next shortcut (utils/quick_play.py) saves from its
-    # own process while the app may be saving too; a shared temp name let one
-    # write over the other's half-written file.
-    tmp = f"{FILE}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, FILE)
+    # A temp file per process and thread: the Play next shortcut (utils/quick_play.py)
+    # saves from its own process while the app may be saving too; a shared temp
+    # name let one write over the other's half-written file. Swapped in, waiting
+    # out the other process reading it (write_whole).
+    from utils.config import write_whole
+    write_whole(FILE, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _norm_url(url):
@@ -125,19 +153,35 @@ def find(url):
         return json.loads(json.dumps(e)) if e else None
 
 
-def add(title, url, domain, cover=""):
-    """Add an anime. Returns False when it is already on the list."""
+def add(title, url, domain, cover="", anilist_id=None):
+    """Add an anime. Returns False when it is already on the list: by its page,
+    or by the AniList entry it is tied to (`anilist_id`, or its AniList page)."""
+    from core.anilist_search import anilist_id_of, anilist_of
     with _lock:
         data = _load()
         if not url or _find(data, url):
             return False
-        data["entries"].append({
+        aid = anilist_id_of(url) or anilist_id
+        if aid and any(anilist_of(e) == aid for e in data["entries"]):
+            return False
+        entry = {
             "url": url, "title": title or "Anime", "domain": domain or "",
             "cover": cover or "", "status": LATER, "added": time.time(),
             "parts": [], "history": [], "last_played": None,
-        })
+        }
+        if anilist_id and not anilist_id_of(url):
+            entry["anilist_id"] = int(anilist_id)
+        data["entries"].append(entry)
         _save(data)
         return True
+
+
+def torrent_only(entry):
+    """A show no download site has (added from Search by its AniList page, or
+    downloaded with a torrent profile): one part with no episode link, its
+    episode count from AniList, its episodes from torrents."""
+    from core.anilist_search import anilist_id_of
+    return anilist_id_of((entry or {}).get("url")) is not None
 
 
 def _folders_of(entry):
@@ -209,6 +253,34 @@ def set_poster(url, cover="", page_url="", domain=""):
         return e["url"]
 
 
+def move_to_site(old_url, new_url, domain):
+    """A show kept by its AniList page (no site had it) is on a download site
+    now: its entry moves to the site's page -- its old address kept as an alias,
+    so a later add by AniList page finds it -- or, saved under the site's page
+    already, is folded into that one. Its season, profile and watched episodes
+    stay. Returns the entry's address afterwards, or None when nothing moved."""
+    with _lock:
+        data = _load()
+        e = _find(data, old_url)
+        if e is None or not torrent_only(e) or _norm_url(old_url) == _norm_url(new_url):
+            return None
+        from core.anilist_search import anilist_of
+        aid = anilist_of(e)                        # it stays tied to its AniList entry
+        owner = _find(data, new_url)
+        if owner is None:
+            e.setdefault("aliases", []).append(e["url"])
+            e["url"], e["domain"] = new_url, domain or e.get("domain", "")
+            e.pop("parts_checked_at", None)        # its seasons are read from the site next
+        elif owner is not e:
+            matched = [(_counterpart(owner, p), p) for p in e.get("parts", [])]
+            _fold(data, owner, e, [(m, t) for m, t in matched if m is not None])
+            e = owner
+        if aid and not e.get("anilist_id"):
+            e["anilist_id"] = aid
+        _save(data)
+        return e["url"]
+
+
 def remove(url):
     """Remove an entry; returns (entry, index) for an undo, or (None, None)."""
     with _lock:
@@ -257,20 +329,64 @@ def _part_key(template):
     return _template_key(template) or (template or "").rstrip("/")
 
 
-def merge_parts(old_parts, detected):
+PART_ANILIST_KEYS = ("anilist_id", "season", "names")    # a season read from AniList's chain
+
+
+def _old_part_for(d, i, detected, by_key, linkless, free, anilist_id):
+    """The old part that is detected season `d` (the i-th), or None. In order:
+    the same episode link; the same AniList season; the show's one season saved
+    before seasons came from AniList (no id of its own, the entry's id); a site
+    page's one season taking the AniList season the show was picked as; the
+    same stated season number; one season either way."""
+    from core.schedule import season_number
+    if d.get("template"):
+        old = by_key.get(_part_key(d["template"]))
+        if free(old):
+            return old
+    if d.get("anilist_id"):
+        old = next((p for p in linkless if free(p) and p.get("anilist_id") == d["anilist_id"]), None)
+        if old is not None:
+            return old
+        if anilist_id and d["anilist_id"] == anilist_id:
+            legacy = [p for p in linkless if free(p) and not p.get("anilist_id")]
+            if len(legacy) == 1:
+                return legacy[0]
+    if d.get("template") and len(detected) == 1 and anilist_id:
+        old = next((p for p in linkless if free(p) and p.get("anilist_id") == anilist_id), None)
+        if old is not None:
+            return old
+    n = d.get("season") or season_number(d.get("label") or "")
+    if n:
+        old = next((p for p in linkless if free(p) and p.get("season") == n), None)
+        if old is not None:
+            return old
+    if len(linkless) == 1 and len(detected) == 1 and free(linkless[0]):
+        return linkless[0]
+    return None
+
+
+def merge_parts(old_parts, detected, anilist_id=None):
     """Detected seasons -> parts, keeping what the user already has on each
-    (linked profile, watched episodes, progress), matched by episode template."""
-    by_key = {_part_key(p.get("template")): p for p in (old_parts or []) if p.get("template")}
-    # Found only as a folder: no episode link to match on. With one season either
-    # way it is that season; otherwise it is kept on its own below.
-    linkless = [p for p in (old_parts or []) if not p.get("template")]
-    adopt = linkless[0] if len(linkless) == 1 and len(detected or []) == 1 else None
-    adopted = False
+    (linked profile, watched episodes, progress), matched by episode template,
+    or -- for seasons with no episode link (torrent seasons from AniList, a
+    folder found on disk) -- by AniList season or season number (_old_part_for).
+    `anilist_id`: the entry's own AniList id (the season it was picked as)."""
+    old_parts, detected = old_parts or [], detected or []
+    by_key = {}
+    for p in old_parts:
+        if p.get("template"):
+            by_key.setdefault(_part_key(p["template"]), p)
+    # Found only as a folder, or a torrent season: no episode link to match on.
+    linkless = [p for p in old_parts if not p.get("template")]
+    taken = set()
+
+    def free(p):
+        return p is not None and id(p) not in taken
     parts = []
-    for i, d in enumerate(detected or []):
-        old = by_key.get(_part_key(d.get("template")))
-        if old is None and adopt is not None:
-            old, adopted = adopt, True
+    for i, d in enumerate(detected):
+        old = _old_part_for(d, i, detected, by_key, linkless, free, anilist_id)
+        if old is not None:
+            taken.add(id(old))
         old = old or {}
         parts.append({
             "label": d.get("label") or (f"Season {i + 1}" if len(detected) > 1 else ""),
@@ -286,15 +402,17 @@ def merge_parts(old_parts, detected):
         })
         if old.get("final_ep"):
             parts[-1]["final_ep"] = old["final_ep"]     # the site's "last episode" mark
+        for key in PART_ANILIST_KEYS:
+            value = d.get(key) or old.get(key)
+            if value:
+                parts[-1][key] = value
     # A part the site no longer lists but that has a profile or watch state is kept.
-    seen = {_part_key(p["template"]) for p in parts}
-    # (The folder-only part counts as taken only when a season actually took it.)
-    for p in old_parts or []:
-        if p is adopt and adopted:
+    seen = {_part_key(p["template"]) for p in parts if p.get("template")}
+    for p in old_parts:
+        if id(p) in taken or (p.get("template") and _part_key(p["template"]) in seen):
             continue
-        if not p.get("template") or _part_key(p.get("template")) not in seen:
-            if _has_state(p):
-                parts.append(p)
+        if _has_state(p):
+            parts.append(p)
     return parts
 
 
@@ -311,7 +429,8 @@ def set_parts(url, detected):
         e = _find(data, url)
         if e is None:
             return False
-        e["parts"] = merge_parts(e.get("parts"), detected)
+        from core.anilist_search import anilist_of
+        e["parts"] = merge_parts(e.get("parts"), detected, anilist_of(e))
         e["parts_checked_at"] = time.time()        # when the episode list was read (airing_due)
         _absorb_duplicates(data, e)
         _save(data)
@@ -411,16 +530,21 @@ def resolve_profiles(profiles):
     A part whose profile is gone and has no replacement keeps the old name: it
     still names the folder its episodes were downloaded to, so they stay playable
     (Download makes a new profile when it is needed)."""
-    from ui.search_tab import find_profile_for_template
+    from core.anilist_search import anilist_id_of
+    from ui.search_tab import find_profile_for_template, torrent_profile_for
     changed = False
     with _lock:
         data = _load()
         for e in data["entries"]:
+            aid = anilist_id_of(e.get("url"))
             for p in e.get("parts", []):
                 name = p.get("profile")
                 if name and name in profiles and not profiles[name].get("_transient"):
                     continue
-                found = find_profile_for_template(profiles, p.get("template"))
+                # A show no site has: its torrent profile, found by AniList id
+                # (renamed in Profile Manager, its season kept the old name).
+                found = (torrent_profile_for(profiles, aid) if aid and not p.get("template")
+                         else find_profile_for_template(profiles, p.get("template")))
                 if found and found != name:
                     p["profile"] = found
                     changed = True
@@ -765,14 +889,34 @@ def airing_due(shows=None, now=None):
     due = []
     for e in entries():
         url = e.get("url") or ""
-        if not url.startswith("http") or not e.get("parts"):
+        parts = e.get("parts") or []
+        if not url.startswith("http") or not parts:
             continue
         news = season_news(e, shows)
-        if news["kind"] != "airing" or not news["next_at"] or news["next_at"] > now:
+        if news["kind"] != "airing" or not news["next_at"]:
             continue
-        if float(e.get("parts_checked_at") or 0) < news["next_at"]:
+        out = news["next_at"] <= now
+        try:
+            checked = float(e.get("parts_checked_at") or 0)
+        except (TypeError, ValueError):
+            checked = 0.0
+        if out and checked < news["next_at"]:
+            due.append(url)
+            continue
+        # Read after the episode aired but before the site had it (subtitled
+        # releases come hours later): it wasn't looked for again until the NEXT
+        # episode aired, a week on -- and not even then once Anime news had moved
+        # on to that one. While the list has fewer episodes than have aired, it is
+        # read again every READ_AGAIN_EVERY. Counted, not numbered (sites number
+        # some seasons on from the last).
+        next_ep = news["next_ep"]
+        aired = (next_ep if out else next_ep - 1) if isinstance(next_ep, int) else 0
+        if aired > 0 and len(_known_eps(parts[-1])) < aired and now - checked >= READ_AGAIN_EVERY:
             due.append(url)
     return due
+
+
+READ_AGAIN_EVERY = 3 * 3600      # s: an aired episode the site's list still lacks is looked for again
 
 
 def _locate_template(data, template):
@@ -807,6 +951,37 @@ def _entry_for_profile(profile, snapshot):
         return None
 
 
+def _torrent_entry(profile, snapshot):
+    """A new Library entry for a torrent profile (made from Search for a show no
+    site has), or None for any other profile."""
+    from core.anilist_search import DOMAIN, LINK
+    snapshot = snapshot or {}
+    aid = snapshot.get("anilist_id")
+    if not isinstance(aid, int) or aid <= 0 or not snapshot.get("torrent_names"):
+        return None
+    bounds = snapshot.get("episode_bounds") or [1, 1]
+    try:
+        first, last = int(bounds[0]), int(bounds[1])
+    except (TypeError, ValueError, IndexError):
+        first, last = 1, 1
+    # Followed: the Watchlist's title and poster, not the folder name
+    # ("Kaguya-sama wa Kokurasetai Tensaitachi..." with its "?" and ":" gone).
+    followed = {}
+    try:
+        from utils.config import get_watchlist
+        followed = next((w for w in get_watchlist() if w.get("url") == LINK.format(aid)), {})
+    except Exception:
+        pass
+    cover = followed.get("cover") or ""
+    return {"url": LINK.format(aid), "title": followed.get("title") or profile or "Anime", "domain": DOMAIN,
+            "cover": cover if cover and os.path.exists(cover) else "",
+            "status": LATER, "added": time.time(),
+            "parts": [{"label": "", "template": "", "max_ep": last, "first_ep": first,
+                       "profile": profile, "watched": [], "progress": {}}],
+            "history": [], "last_played": None,
+            "torrent_names": list(snapshot.get("torrent_names") or [])}
+
+
 def record_download(profile, episodes_str, status, notes):
     """A download finished/failed/was cancelled for `profile`. Adds it to that
     anime's history. A profile no entry is linked to is matched to the entry
@@ -818,6 +993,7 @@ def record_download(profile, episodes_str, status, notes):
     snapshot = _profile_snapshot(profile)
     template = (snapshot or {}).get("url", "")
     candidate = _entry_for_profile(profile, snapshot) if template else None
+    torrent = None if template else _torrent_entry(profile, snapshot)
     with _lock:
         data = _load()
         e, _p = _locate_profile(data, profile)
@@ -827,6 +1003,21 @@ def record_download(profile, episodes_str, status, notes):
             e, p = _locate_template(data, template)
             if p is not None and not p.get("profile"):
                 p["profile"] = profile
+        if e is None and torrent is not None:
+            # A show no site has: its AniList entry, its unlinked season linked.
+            e = _find(data, torrent["url"])
+            if e is None:
+                e = torrent
+                data["entries"].append(e)
+            else:
+                # Its season, not linked yet, is linked. One already linked to
+                # another profile (a Watchlist download, then a Search one) is
+                # left alone: a second copy of the same season would be wrong.
+                free = [p for p in e.get("parts", []) if not p.get("template") and not p.get("profile")]
+                if free:
+                    free[0]["profile"] = profile
+                elif not e.get("parts"):
+                    e["parts"] = torrent["parts"]
         if e is None and candidate is not None:
             e = _find(data, candidate["url"])      # its page is here, its season isn't
             if e is None:
@@ -1136,13 +1327,22 @@ def next_episode(entry, download_dir):
     """What "Continue" plays: (part index, episode, file or None, percent).
 
     An episode left part-way through comes first; otherwise the first unwatched
-    episode after the last watched one, in part order. None when nothing is left.
+    episode after the last watched one. The season played last is looked at
+    first, then the rest in order. None when nothing is left.
     """
     parts = entry.get("parts") or []
-    for i, part in enumerate(parts):
+    last = (entry.get("last_played") or {}).get("profile")
+    # The season played last first. A half-watched episode of an earlier season
+    # than one already being watched is left behind: Season 1 Ep 5 stopped at 40%
+    # stayed Continue's pick through all of Season 2.
+    order = sorted(range(len(parts)), key=lambda i: not (last and parts[i].get("profile") == last))
+    for i in order:
+        part = parts[i]
         progress = {int(k): v for k, v in (part.get("progress") or {}).items()
                     if str(k).isdigit()}
-        if progress:
+        moved_on = not (last and part.get("profile") == last) and any(
+            p.get("watched") or p.get("progress") for p in parts[i + 1:])
+        if progress and not moved_on:
             ep = min(progress)
             files = episode_files(part_folder(part, download_dir))
             try:
@@ -1150,7 +1350,8 @@ def next_episode(entry, download_dir):
             except (TypeError, ValueError):
                 percent = 0.0
             return i, ep, files.get(ep), percent
-    for i, part in enumerate(parts):
+    for i in order:
+        part = parts[i]
         watched = set(part.get("watched", []))
         files = episode_files(part_folder(part, download_dir))
         candidates = set(_total_eps(part)) | set(files)
@@ -1162,15 +1363,29 @@ def next_episode(entry, download_dir):
     return None
 
 
+def _done_with(part):
+    """Episodes of a part that aren't wanted on disk any more: cleaned up by the
+    app, or watched (and then deleted some other way, e.g. in Explorer)."""
+    done = set()
+    for key in ("cleaned", "watched"):
+        for ep in part.get(key) or []:
+            try:
+                done.add(int(ep))
+            except (TypeError, ValueError):
+                pass
+    return done
+
+
 def missing_episodes(entry, download_dir):
-    """(part index, [episodes]) the site lists but that aren't downloaded, for
-    the first part that has any and whose episode link is known; else None."""
+    """(part index, [episodes]) the site lists but that aren't downloaded and
+    haven't been watched, for the first part that has any and whose episode
+    link is known (or that torrents download: torrent_only); else None."""
     for i, part in enumerate(entry.get("parts") or []):
-        if not part.get("template"):
+        if not part.get("template") and not torrent_only(entry):
             continue
         files = episode_files(part_folder(part, download_dir))
-        cleaned = set(part.get("cleaned", []))
-        missing = [ep for ep in _total_eps(part) if ep not in files and ep not in cleaned]
+        done = _done_with(part)
+        missing = [ep for ep in _total_eps(part) if ep not in files and ep not in done]
         if missing:
             return i, missing
     return None
@@ -1183,9 +1398,9 @@ def missing_from(entry, part_index, ep, download_dir):
     if not 0 <= part_index < len(parts):
         return []
     files = episode_files(part_folder(parts[part_index], download_dir))
-    cleaned = set(parts[part_index].get("cleaned", []))
+    done = _done_with(parts[part_index])
     missing = [e for e in _total_eps(parts[part_index])
-               if e >= ep and e not in files and e not in cleaned]
+               if e >= ep and e not in files and e not in done]
     if ep not in files and ep not in missing:
         missing.insert(0, ep)
     return missing

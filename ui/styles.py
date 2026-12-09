@@ -44,10 +44,9 @@ def placeholder_poster(w, h, radius=6):
     path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
     p.fillPath(path, QColor("#1e1e1e"))
     side = max(12, round(min(w, h) * 0.36))
-    icon = FIF.VIDEO.icon(color=QColor("#5c5c5c")).pixmap(round(side * scale), round(side * scale))
-    icon.setDevicePixelRatio(scale)
-    p.drawPixmap(QRectF((w - side) / 2, (h - side) / 2, side, side), icon,
-                 QRectF(0, 0, icon.width(), icon.height()))
+    # Drawn at this picture's scale: QIcon.pixmap() made it at the app's, shrunk here.
+    from ui.theme import paint_icon
+    paint_icon(p, FIF.VIDEO.icon(color=QColor("#5c5c5c")), (w - side) / 2, (h - side) / 2, side)
     p.end()
     if len(_ROUNDED_CACHE) >= _ROUNDED_CACHE_MAX:
         _ROUNDED_CACHE.pop(next(iter(_ROUNDED_CACHE)))
@@ -103,9 +102,11 @@ def rounded_pixmap(path, w, h, radius=6):
     return out
 
 
-def add_movie_badge(poster, font_px=10, padding="2px 6px", offset=6):
-    """Pin a "MOVIE" flag to a poster label's top-left corner and return it.
+def add_movie_badge(poster, font_px=12, padding="3px 8px", offset=8):
+    """Pin a "Movie" tag to a poster label's top-left corner and return it.
 
+    Design A (ui/theme.py): the accent the user picked, the text on it in
+    ON_ACCENT, the app's font, sentence case; restyled when the accent changes.
     A child of the poster, so replacing the poster's pixmap later leaves it in
     place. Search cards and Watchlist cards both use this, sized to their poster.
     The font lives in the stylesheet on purpose: a placeholder poster carries its
@@ -113,12 +114,12 @@ def add_movie_badge(poster, font_px=10, padding="2px 6px", offset=6):
     badge up when it was set through setFont().
     """
     from PyQt6.QtWidgets import QLabel
-    badge = QLabel("MOVIE", poster)
-    badge.setStyleSheet("background-color: #4cc2ff; color: #0b1a24; "
-                        f"border-radius: 4px; padding: {padding}; "
-                        "font-family: 'Segoe UI Variable', 'Segoe UI'; "
-                        f"font-size: {font_px}px; font-weight: bold; "
-                        "letter-spacing: 0.5px;")
+    from ui import theme as t
+    badge = QLabel("Movie", poster)
+    radius = 6 if font_px >= 11 else 4
+    t.styled(badge, lambda: f"background-color: {t.ACCENT}; color: {t.ON_ACCENT}; "
+                            f"border-radius: {radius}px; padding: {padding}; "
+                            f"font-family: {t.css_family()}; font-size: {font_px}px; font-weight: 700;")
     badge.setToolTip("Movie")
     badge.adjustSize()
     badge.move(offset, offset)

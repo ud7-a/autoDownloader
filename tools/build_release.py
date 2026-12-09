@@ -78,7 +78,9 @@ APP_FLAGS = [
 # either folder (an old assets/ublock.zip, __pycache__). A new runtime file has
 # to be listed here. (source in the repo, folder inside the bundle)
 BUNDLE_DATA = [
-    ("assets/app_icon.ico", "assets"),                # window, tray and shortcut icon
+    ("assets/app_icon.ico", "assets"),                # shortcut icon (default colours)
+    ("assets/app_icon.svg", "assets"),                # window and tray icon, in the user's
+    ("assets/app_icon_small.svg", "assets"),          # colours (ui/app_icon.py); 32 px and under
     ("assets/finishingDownloadSound.wav", "assets"),  # "downloads finished" sound
     ("assets/more_dark.svg", "assets"),               # Profile Manager's menu button
     ("assets/more_light.svg", "assets"),

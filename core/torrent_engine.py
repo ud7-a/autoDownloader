@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 
+from core import release_names
 from core import selenium_engine as se
 from core import torrent
 from core.signals import signals
@@ -32,6 +33,22 @@ CREATE_NO_WINDOW = 0x08000000
 STALL_SECONDS = 240          # no progress at all for this long: give up on the release
 RELEASE_TRIES = 3            # releases tried per episode before it counts as failed
 TEMP_DIR = ".aed-torrents"   # inside the download folder: the move is a rename
+# A crawling download (an old torrent with a seeder or two) gives way to a
+# release with at least twice the seeders, when one is waiting: checked once,
+# SLOW_AFTER seconds in, while it is under half done and would take SLOW_ETA more.
+SLOW_AFTER = 180
+SLOW_ETA = 40 * 60
+# Public trackers asked for peers on top of the torrent's own: an old torrent's
+# few seeders are often only known to some of them. (Nyaa's own tracker first.)
+EXTRA_TRACKERS = (
+    "http://nyaa.tracker.wf:7777/announce",
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+)
 
 
 def aria2_command(torrent_file, temp_dir, file_index=None):
@@ -40,6 +57,7 @@ def aria2_command(torrent_file, temp_dir, file_index=None):
     counts); only that file is downloaded."""
     cmd = [ARIA2C_PATH, torrent_file, f"--dir={temp_dir}", "--seed-time=0",
            "--bt-stop-timeout=" + str(STALL_SECONDS), "--summary-interval=1",
+           "--bt-tracker=" + ",".join(EXTRA_TRACKERS),
            # Local peer discovery off: it announces the torrent to every device on
            # the home network and adds nothing for public anime torrents.
            "--file-allocation=none", "--enable-dht=true", "--bt-enable-lpd=false",
@@ -71,11 +89,22 @@ def _stopped(task_id, ep):
             or (se.ep_cancel_events.get(ep) and se.ep_cancel_events[ep].is_set()))
 
 
-def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None):
+def too_slow(done, total, pct, elapsed):
+    """Is a download this far in crawling? (SLOW_AFTER seconds or more in,
+    under half done, and at its average speed more than SLOW_ETA to go.)"""
+    if elapsed < SLOW_AFTER or pct >= 50 or total <= 0:
+        return False
+    speed = done / elapsed if elapsed > 0 else 0
+    return speed <= 0 or (total - done) / speed > SLOW_ETA
+
+
+def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_up=None):
     """Run aria2c until the file is complete (`torrent_file`: a .torrent path or
     a magnet link). True when it is; False on a cancel or a failure. Pause (all
     or this episode) stops aria2c; it picks up where it left off on Resume (its
-    .aria2 control file)."""
+    .aria2 control file). give_up: asked once when the download crawls
+    (too_slow()); True stops it (False returned) for a better-seeded release."""
+    slow_checked = False
     while not _stopped(task_id, ep):
         if se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
             signals.update_active_download.emit(ep, "⏸ Paused")
@@ -86,7 +115,8 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None):
                                 errors="replace", creationflags=CREATE_NO_WINDOW)
         se.active_aria2_processes.append(proc)
         se.ep_aria2_processes[ep] = proc
-        interrupted = False
+        interrupted = slow = False
+        started = time.monotonic()
         try:
             for line in proc.stdout:
                 if _stopped(task_id, ep) or se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
@@ -95,6 +125,15 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None):
                 m = se._ARIA_PROGRESS_RE.search(line)
                 if m:
                     pct = int(m.group(3))
+                    if (give_up and not slow_checked
+                            and too_slow(se._aria_to_bytes(m.group(1)), se._aria_to_bytes(m.group(2)),
+                                         pct, time.monotonic() - started)):
+                        slow_checked = True
+                        if give_up():
+                            signals.update_active_download.emit(
+                                ep, "🐢 Too slow. Switching to a better-seeded release...")
+                            interrupted = slow = True
+                            break
                     peers = ""
                     if "SD:" in line:
                         peers = "   •   " + line.split("SD:")[1].split()[0].rstrip("]") + " seeders"
@@ -113,12 +152,28 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None):
             code = proc.wait()
             if proc in se.active_aria2_processes:
                 se.active_aria2_processes.remove(proc)
+        if slow:
+            return False
         if interrupted:
             continue                        # paused (loop waits) or cancelled (loop ends)
         return code == 0
     return False
 
 
+def _better_waiting(names, season, ep, quality, get, prefer, release, tried):
+    """download_torrent's give_up for this release: True when another release
+    of the episode has at least twice its seeders (and a try is left for it).
+    None on the last try: that one is never abandoned for being slow."""
+    if len(tried) >= RELEASE_TRIES:
+        return None
+
+    def better():
+        try:
+            other = torrent.find_release(names, season, ep, quality, get, prefer=prefer, skip=tried)
+        except torrent.TorrentError:
+            return False
+        return bool(other) and other.get("seeders", 0) >= 2 * max(1, release.get("seeders", 0))
+    return better
 
 
 def saved_preference(settings):
@@ -153,6 +208,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     se.ep_cancel_events.clear()
     se.ep_aria2_processes.clear()
     failed, done = [], []
+    awaiting = []            # downloaded, no Arabic subtitles yet: the site's episode instead
     folder = os.path.join(download_dir, safe_folder_name(site_key))
     temp_root = os.path.join(download_dir, TEMP_DIR)
     get = get or torrent._get
@@ -198,8 +254,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 # No Arabic in the release and none on SubDL yet: the episode's
                 # English subtitles are machine-translated after the download
                 # (ensure_arabic), so the torrent is taken either way.
-                via = " (Torrentio)" if release.get("source") == "torrentio" else ""
-                status(f"Ep {ep}: {release['title']}{via}", "#2ecc71")
+                status(f"Ep {ep}: {release_names.status_words(release)}", "#2ecc71")
                 temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
                 os.makedirs(temp_dir, exist_ok=True)
                 try:
@@ -217,7 +272,9 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                                 raise torrent.TorrentError("its file isn't in the season's torrent")
                     else:
                         source = release["magnet"]          # Torrentio: no .torrent file
-                    ok = download_torrent(ep, source, temp_dir, task_id, file_index=file_index)
+                    ok = download_torrent(ep, source, temp_dir, task_id, file_index=file_index,
+                                          give_up=_better_waiting(names, season, ep, quality, get, prefer,
+                                                                  release, tried))
                 except (torrent.TorrentError, OSError, KeyError) as e:
                     status(f"❌ Ep {ep}: {e}", "#e74c3c")
                     ok = False
@@ -237,22 +294,48 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 continue
             ext = os.path.splitext(video)[1]
             target = os.path.join(folder, se.episode_filename(site_key, ep, ext))
-            os.replace(video, target)
+            try:
+                os.replace(video, target)
+            except OSError as e:
+                # The old file open in mpv (re-downloading what's being watched),
+                # or the drive gone: this episode fails, not the whole run (2026-12-09).
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                status(f"❌ Ep {ep}: couldn't save it ({e.strerror or e})", "#e74c3c")
+                failed.append(ep)
+                signals.update_active_download.emit(ep, "❌ Couldn't save the episode. Is it open in the player?")
+                signals.remove_active_download.emit(ep)
+                continue
             shutil.rmtree(temp_dir, ignore_errors=True)
             signals.update_active_bar.emit(ep, 100)
             signals.update_active_download.emit(ep, "💬 Arabic subtitles...")
             try:
+                from core import animetosho
                 subs_from[ep] = arabic_subs.ensure_arabic(
                     target, names, season, ep, subdl_key, deepl_key, release["group"],
-                    status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key, machine=machine)
+                    status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key, machine=machine,
+                    borrow=lambda: animetosho.arabic_subtitles(names, season, ep, get))
             except Exception:
                 traceback.print_exc()
                 subs_from[ep] = None
+            if subs_from[ep] is None and site_fallback is not None and _set_aside(download_dir, site_key, ep,
+                                                                                  target, release):
+                # No Arabic anywhere yet: the site's episode (Arabic burned in) for
+                # now; this file takes its place once subtitles turn up.
+                del subs_from[ep]
+                awaiting.append(ep)
+                signals.update_active_download.emit(
+                    ep, "💬 No Arabic subtitles yet. Getting the website's episode for now...")
+                signals.remove_active_download.emit(ep)
+                continue
             done.append(ep)
+            # Done: it must not come back as "continue downloading?" at the next
+            # launch (the site engine drops its finished episodes the same way).
+            se._drop_from_session([ep])
             signals.remove_active_download.emit(ep)
             signals.update_progress.emit(len(done), len(episodes_list))
         cancelled = se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
-        if not cancelled and not (failed and site_fallback is not None):   # else the site takes over
+        to_site = failed + awaiting
+        if not cancelled and not (to_site and site_fallback is not None):   # else the site takes over
             if not done:
                 status("❌ No episode could be downloaded.", "#e74c3c")
             else:
@@ -268,27 +351,64 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
         except OSError:
             pass
         cancelled = se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
-        if failed and site_fallback is not None and not cancelled:
-            # Not on Nyaa (or the torrent failed): the profile's site, same run.
-            # Its finish (history, success screen, sound) covers those episodes.
+        to_site = sorted(failed + awaiting)
+        if to_site and site_fallback is not None and not cancelled:
+            # Not on Nyaa (or the torrent failed, or it has no Arabic subtitles
+            # yet): the profile's site, same run. Its finish (history, success
+            # screen, sound) covers those episodes.
             if done:
                 log_history(site_key, se.compact_spec(done), "Success",
                             "Completed successfully. (torrent, Nyaa)")
                 _after_download(site_key, done, folder)
-            status(f"From the website: Ep {se.compact_spec(failed)}...", "#f39c12")
-            se.run_selenium_task(site_key, sorted(failed), download_dir, site_fallback.get("headless", True),
-                                 webhook_url, selected_sound, volume, site_fallback.get("concurrency", 3),
-                                 site_fallback.get("step_paths_override"), bool(site_fallback.get("ask_hd")))
+            status(f"From the website: Ep {se.compact_spec(to_site)}...", "#f39c12")
+            try:
+                se.run_selenium_task(site_key, to_site, download_dir, site_fallback.get("headless", True),
+                                     webhook_url, selected_sound, volume, site_fallback.get("concurrency", 3),
+                                     site_fallback.get("step_paths_override"), bool(site_fallback.get("ask_hd")))
+            finally:
+                if awaiting:
+                    _restore_missing(download_dir, site_key, awaiting)
         else:
+            if awaiting:                    # cancelled before the site's turn: keep the torrent files
+                _restore_missing(download_dir, site_key, awaiting)
             _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
+
+
+def _set_aside(download_dir, site_key, ep, video, release):
+    """Park `video` until it has Arabic subtitles (utils/awaiting_subs.py).
+    False when it can't be moved: it is kept as it is then."""
+    from utils import awaiting_subs
+    try:
+        awaiting_subs.park(download_dir, site_key, ep, video, (release or {}).get("group", ""))
+    except OSError:
+        traceback.print_exc()
+        return False
+    return True
+
+
+def _restore_missing(download_dir, site_key, eps):
+    """The episodes the site couldn't give either keep their torrent file."""
+    from utils import awaiting_subs
+    try:
+        back = awaiting_subs.restore_missing(download_dir, site_key, eps)
+    except Exception:
+        traceback.print_exc()
+        return
+    if back:
+        try:
+            from utils.watch_later import note_downloaded
+            note_downloaded(site_key, back)
+        except Exception:
+            traceback.print_exc()
 
 
 def subtitle_summary(subs_from):
     """'Arabic subtitles: in the file for Ep 1-2; translated by DeepL for Ep 3.'"""
     from utils.storage import episode_spec
-    words = {"track": "in the video", "file": "already beside it", "subdl": "from SubDL",
+    words = {"track": "in the video", "file": "already beside it",
+             "release": "from another release of the episode", "subdl": "from SubDL",
              "deepl": "translated by DeepL", "gemini": "machine-translated by Gemini (SubDL had none yet)",
-             "google": "machine-translated by Google (SubDL had none yet)", None: "none found"}
+             None: "none found"}
     parts = []
     for key, word in words.items():
         eps = [ep for ep, v in subs_from.items() if v == key]

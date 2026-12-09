@@ -54,6 +54,10 @@ app_settings = {
     "news_notify": True,
     # The version whose "What's new" was last shown (ui/whats_new.py); "" until then.
     "whats_new_seen": "",
+    # Settings > Appearance: the page background ("#rrggbb"); "" is the default.
+    "background_color": "",
+    # Settings > Appearance: the accent ("#rrggbb"); "" is the default pink.
+    "accent_color": "",
     # A Watchlist or Discord download whose episode is only out in HD so far:
     # "ask", "hd" (download HD now) or "wait" (for FHD). See core/hd_choice.py.
     "hd_fallback_choice": "ask",
@@ -74,11 +78,11 @@ app_settings = {
     "subdl_api_key": "",
     "deepl_api_key": "",
     # Google AI Studio key (free): Gemini translates an episode's English
-    # subtitles when SubDL has no Arabic yet; Google Translate without it.
+    # subtitles when SubDL has no Arabic yet; without it, the episode waits.
     "gemini_api_key": "",
-    # When SubDL has no Arabic subtitles yet: "auto" (translate the English ones:
-    # Gemini with its key, else Google Translate), "google" (Google Translate
-    # only) or "off" (wait for SubDL).
+    # When SubDL has no Arabic subtitles yet: "auto" (translate the English ones
+    # with Gemini, when its key is set) or "off" (wait for SubDL). "google",
+    # from before Google Translate was removed, counts as "auto".
     "machine_translation": "auto",
     # Followed anime for the new-episode watcher. Each entry:
     # {"title", "url", "domain", "seen_max", "latest_template", "latest_max", "checked"}
@@ -245,81 +249,91 @@ def load_config():
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                sites_data.update(data.get("sites", {}))
+            # Closed before anything below saves: on Windows a file still open can't be
+            # replaced, and save_config swaps a new file in (2026-12-09).
+            sites_data.update(data.get("sites", {}))
 
-                needs_save = False
-                import re
-                for k in list(sites_data.keys()):
-                    if "witanime" in k.lower() and "witanime.site" not in k.lower():
-                        new_k = re.sub(r'witanime\.[a-z]+', 'witanime.site', k, flags=re.I)
-                        sites_data[new_k] = sites_data.pop(k)
-                        needs_save = True
-
-                for _, site_config in sites_data.items():
-                    old_url = site_config.get("url", "")
-                    new_url = migrate_witanime_url(old_url)
-                    if new_url != old_url:
-                        site_config["url"] = new_url
-                        needs_save = True
-                    if "steps" in site_config and "step_paths" not in site_config:
-                        site_config["step_paths"] = {"Path 1": site_config["steps"]}
-                        del site_config["steps"]
-                        needs_save = True
-                    
-                saved_settings = data.get("settings", {})
-                done = set(saved_settings.get("migrations_done") or [])
-                ran = _run_profile_migrations(done)
-                if ran:
+            needs_save = False
+            import re
+            for k in list(sites_data.keys()):
+                if "witanime" in k.lower() and "witanime.site" not in k.lower():
+                    new_k = re.sub(r'witanime\.[a-z]+', 'witanime.site', k, flags=re.I)
+                    sites_data[new_k] = sites_data.pop(k)
                     needs_save = True
 
-                for k in app_settings.keys():
-                    if k in saved_settings:
-                        app_settings[k] = saved_settings[k]
-                if ran:
-                    app_settings["migrations_done"] = sorted(done | set(ran))
-                        
-                for w in app_settings.get("watchlist", []):
-                    # url AND latest_template: the template is what a Watchlist or
-                    # Discord download actually opens, and migrating only the url
-                    # left it on the dead host until the anime was re-checked.
-                    for field in ("url", "latest_template"):
-                        old = w.get(field) or ""
-                        new = migrate_witanime_url(old)
-                        if new != old:
-                            w[field] = new
-                            needs_save = True
-                    if "witanime" in (w.get("url") or "").lower() and w.get("domain") != "witanime.site":
-                        w["domain"] = "witanime.site"
+            for _, site_config in sites_data.items():
+                old_url = site_config.get("url", "")
+                new_url = migrate_witanime_url(old_url)
+                if new_url != old_url:
+                    site_config["url"] = new_url
+                    needs_save = True
+                if "steps" in site_config and "step_paths" not in site_config:
+                    site_config["step_paths"] = {"Path 1": site_config["steps"]}
+                    del site_config["steps"]
+                    needs_save = True
+                
+            saved_settings = data.get("settings", {})
+            done = set(saved_settings.get("migrations_done") or [])
+            ran = _run_profile_migrations(done)
+            if ran:
+                needs_save = True
+
+            for k in app_settings.keys():
+                if k in saved_settings:
+                    app_settings[k] = saved_settings[k]
+            if ran:
+                app_settings["migrations_done"] = sorted(done | set(ran))
+                    
+            for w in app_settings.get("watchlist", []):
+                # url AND latest_template: the template is what a Watchlist or
+                # Discord download actually opens, and migrating only the url
+                # left it on the dead host until the anime was re-checked.
+                for field in ("url", "latest_template"):
+                    old = w.get(field) or ""
+                    new = migrate_witanime_url(old)
+                    if new != old:
+                        w[field] = new
                         needs_save = True
+                if "witanime" in (w.get("url") or "").lower() and w.get("domain") != "witanime.site":
+                    w["domain"] = "witanime.site"
+                    needs_save = True
 
-                # Decrypt webhook, cloud token and API keys back to cleartext in-memory
-                for key in OBFUSCATED_SETTINGS:
-                    if app_settings.get(key):
-                        app_settings[key] = decrypt_webhook(app_settings[key])
+            # Decrypt webhook, cloud token and API keys back to cleartext in-memory
+            for key in OBFUSCATED_SETTINGS:
+                if app_settings.get(key):
+                    app_settings[key] = decrypt_webhook(app_settings[key])
 
-                if "custom_sound_path" in saved_settings and saved_settings["custom_sound_path"]:
-                    old_path = saved_settings["custom_sound_path"]
-                    if old_path not in app_settings["custom_sounds"]:
-                        app_settings["custom_sounds"].append(old_path)
-                    if not app_settings.get("selected_sound"):
-                        app_settings["selected_sound"] = old_path
+            if "custom_sound_path" in saved_settings and saved_settings["custom_sound_path"]:
+                old_path = saved_settings["custom_sound_path"]
+                if old_path not in app_settings["custom_sounds"]:
+                    app_settings["custom_sounds"].append(old_path)
+                if not app_settings.get("selected_sound"):
+                    app_settings["selected_sound"] = old_path
 
-                # Save LAST -- after settings are copied in AND the secrets are
-                # decrypted. save_config() writes whatever is in memory, encrypting the
-                # webhook and token on the way out, so saving any earlier writes a
-                # broken file:
-                #   * before the settings loop, it wrote factory defaults over the
-                #     user's watchlist, cloud credentials and download folder;
-                #   * before the decrypt, it encrypted values that were still
-                #     ciphertext, leaving E(E(x)) on disk -- the next launch decrypts
-                #     once, gets garbage, and cloud auth plus the webhook stay broken,
-                #     because the migration that triggered the save never fires again.
-                # Both happened here. One save, at the end, cannot do either.
-                if needs_save:
-                    save_config()
+            # Save LAST -- after settings are copied in AND the secrets are
+            # decrypted. save_config() writes whatever is in memory, encrypting the
+            # webhook and token on the way out, so saving any earlier writes a
+            # broken file:
+            #   * before the settings loop, it wrote factory defaults over the
+            #     user's watchlist, cloud credentials and download folder;
+            #   * before the decrypt, it encrypted values that were still
+            #     ciphertext, leaving E(E(x)) on disk -- the next launch decrypts
+            #     once, gets garbage, and cloud auth plus the webhook stay broken,
+            #     because the migration that triggered the save never fires again.
+            # Both happened here. One save, at the end, cannot do either.
+            if needs_save:
+                save_config()
 
         except Exception as e:
             print(f"Error loading config: {e}")
+            # The app goes on with its defaults, and its next save writes them
+            # over this file: a copy keeps the profiles and Watchlist it had.
+            try:
+                import shutil
+                import time as _time
+                shutil.copy2(CONFIG_FILE, f"{CONFIG_FILE}.damaged-{_time.strftime('%Y%m%d-%H%M%S')}")
+            except OSError:
+                pass
     else:
         # Fresh install: profiles made from now on already get the current built-in
         # flows, so every migration counts as applied. Leaving the list empty let a
@@ -377,6 +391,49 @@ def update_watch(url, **fields):
     save_config()
 
 
+def move_watch(old_url, new_url, domain):
+    """A show followed by its AniList page (no site had it) is on a download
+    site now: its entry moves to the site's page, keeping what was seen and
+    announced, so it isn't followed twice (two rows, two notifications).
+    Followed under the site's page already, the two become that one. Returns
+    True when an entry moved."""
+    from core.anilist_search import anilist_of
+
+    def same(a, b):
+        return (a or "").rstrip("/") == (b or "").rstrip("/")
+    with config_lock:
+        wl = app_settings.setdefault("watchlist", [])
+        old = next((w for w in wl if same(w.get("url"), old_url)), None)
+        if old is None or same(old_url, new_url):
+            return False
+        new = next((w for w in wl if same(w.get("url"), new_url)), None)
+        # The AniList entry stays with the show: it is still checked there first,
+        # the site being its fallback (core/anilist_link.py).
+        aid = anilist_of(old)
+        if new is None:
+            old.update(url=new_url, domain=domain, latest_template="", new_count=0)
+            if aid:
+                old["anilist_id"] = aid
+            # What the site has is learned by its first check; until then the
+            # torrent count stands (the check counts torrents ahead of the site).
+            old.pop("site_max", None)
+            if not aid:
+                old.pop("release_day", None)   # from the site's schedule from now on
+        else:
+            for key in ("seen_max", "notified_max", "latest_max"):
+                values = [int(w[key]) for w in (old, new) if w.get(key) is not None]
+                if values:
+                    new[key] = max(values)
+            if not new.get("cover") and old.get("cover"):
+                new["cover"] = old["cover"]
+            if aid and not new.get("anilist_id"):
+                new["anilist_id"] = aid
+            wl.remove(old)
+    save_config()
+    _trigger_bg_cloud_sync()
+    return True
+
+
 # --- Cloud Notification Client ---
 def _trigger_bg_cloud_sync():
     with config_lock:
@@ -426,7 +483,15 @@ def cloud_register_and_sync(service_url: str = None, webhook_url: str = None) ->
     ok, msg = cloud_sync_watchlist(_allow_recovery=False)
     if not ok:
         return True, f"Registered on cloud, but initial sync had an issue: {msg}"
-    return True, f"Successfully registered and synced {len(get_watchlist())} anime with cloud service!"
+    synced = sum(1 for w in get_watchlist() if not _app_checks_only(w.get("url")))
+    return True, f"Successfully registered and synced {synced} anime with cloud service!"
+
+
+def _app_checks_only(url):
+    """A followed show no site has (its address is its AniList page): checked
+    by the app alone, never sent to the cloud service, which reads the sites'
+    pages."""
+    return "anilist.co/anime/" in str(url or "").lower()
 
 
 _cloud_log_seen = {}
@@ -540,7 +605,7 @@ def cloud_sync_watchlist(_allow_recovery: bool = True) -> tuple[bool, str]:
         "title": w.get("title", ""),
         "release_day": w.get("release_day", ""),
         "seen_max": int(w.get("seen_max") or 0)
-    } for w in watchlist if w.get("url")]
+    } for w in watchlist if w.get("url") and not _app_checks_only(w["url"])]
     sync_endpoint = f"{s_url}/v1/subscribers/{sub_id}/watchlist"
     payload = json.dumps({"items": items}).encode("utf-8")
     req = urllib.request.Request(
@@ -736,6 +801,31 @@ def cloud_ack_command(command_id: int) -> bool:
         return False
 
 
+def write_whole(path, text):
+    """Write `text` to `path` whole: to a temp file, then swapped in, so a crash
+    or a full disk never leaves half a file. Another process reading the file
+    (the watcher, the Play next shortcut) can hold the swap off for a moment;
+    still held after a few tries, it is written in place as before -- a save is
+    never lost to it."""
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def save_config():
     try:
         os.makedirs(APP_DIR, exist_ok=True)
@@ -750,8 +840,12 @@ def save_config():
             # only -- never persist them to disk.
             sites_to_save = {k: v for k, v in sites_data.items() if not v.get("_transient")}
 
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump({"settings": settings_to_save, "sites": sites_to_save}, f, indent=4, ensure_ascii=False)
+            # Written whole to a temp file, then swapped in. Opened with "w" the
+            # file was emptied first: a value json can't write, a full disk or a
+            # crash mid-write left half a file, and the next launch read none of
+            # it -- profiles, Watchlist and webhook gone (2026-12-09).
+            write_whole(CONFIG_FILE, json.dumps({"settings": settings_to_save, "sites": sites_to_save},
+                                                indent=4, ensure_ascii=False))
     except Exception as e:
         # A disk/permission failure must never crash a UI slot that called save.
         print(f"Error saving config: {e}")

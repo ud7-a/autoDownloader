@@ -2097,6 +2097,19 @@ class FreeUpSpaceTests(unittest.TestCase):
         self.assertEqual((0, [20]), self.wl.missing_episodes(entry, self.downloads))
         self.assertEqual([20], self.wl.missing_from(entry, 0, 9, self.downloads))
 
+    def test_watched_then_deleted_in_explorer_is_not_a_new_episode(self):
+        """Ep 1-6 watched, then deleted outside the app (no "cleaned" record):
+        the Library said "6 new episodes" for a show watched to the end."""
+        self.files(range(1, 25))
+        self.finish(*range(1, 25))
+        for ep in range(1, 7):
+            os.remove(os.path.join(self.folder, f"{self.PROFILE} Ep{ep}.mp4"))
+        entry = self.wl.find(self.URL)
+        self.assertIsNone(self.wl.missing_episodes(entry, self.downloads))
+        self.assertEqual([], self.wl.missing_from(entry, 0, 7, self.downloads))
+        # Asked for by name (an "Ep 3 isn't downloaded" card), it still downloads.
+        self.assertEqual([3], self.wl.missing_from(entry, 0, 3, self.downloads))
+
     def test_keeps_three_files_the_one_playing_and_skip_neighbours(self):
         from utils import skip_times
         wl = self.wl

@@ -199,7 +199,10 @@ def cleanup_old_exe():
                 time.sleep(2)
 
 if __name__ == "__main__":
-    app = QApplication(sys.argv)
+    # Grey anti-aliased, unhinted text instead of ClearType's fringes (ui/theme.py).
+    from ui.theme import qt_args, smooth_text
+    app = QApplication(qt_args(sys.argv))
+    smooth_text(app)
     _startup_mark("QApplication created")
 
     # "Fusion" instantly removes ugly grey borders from dropdowns
@@ -209,8 +212,14 @@ if __name__ == "__main__":
     from ui import smooth_scroll
     smooth_scroll.install()
 
-    # App icon (title bar, taskbar, Alt-Tab). Resolve from the PyInstaller bundle
-    # when frozen, else from the repo.
+    # The app's own Windows identity, before any window opens: the taskbar then
+    # shows the window's icon (in the user's colours, ui/app_icon.py) instead of
+    # the .exe's built-in one.
+    from ui import app_icon as _app_icon
+    _app_icon.set_app_id()
+
+    # App icon (title bar, taskbar, Alt-Tab) until the coloured one replaces it
+    # below. Resolve from the PyInstaller bundle when frozen, else from the repo.
     from PyQt6.QtGui import QIcon
     _base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     _icon_path = os.path.join(_base, "assets", "app_icon.ico")
@@ -262,25 +271,51 @@ if __name__ == "__main__":
     from qfluentwidgets import setTheme, Theme, setThemeColor
     undefer_scipy()
     setTheme(Theme.DARK)
-    setThemeColor('#4cc2ff')
+    # Design A (ui/theme.py): its main colour, and its font registered for the
+    # screens rebuilt in it.
+    from ui import theme as design
+    setThemeColor(design.ACCENT)
+    design.load_fonts()
+    # Text as heavy as the browser draws it, in every widget (ui/theme.py).
+    design.tune_text(app)
+    from utils.config import app_settings as _settings
+    design.set_background(_settings.get("background_color"), restyle_now=False)   # Settings > Appearance
+    design.set_accent(_settings.get("accent_color"), restyle_now=False)
+    # The icon (window, taskbar, tray) in those colours, redrawn when they change.
+    from ui import app_icon
+    app_icon.install(app)
     _startup_mark("qfluentwidgets imported + theme set")
 
     # Every hint in the app draws as a Fluent tooltip (see ui/tooltips.py).
     from ui.tooltips import install_fluent_tooltips
     install_fluent_tooltips(app)
+    # A widget cut loose from its parent never opens as an empty "python"
+    # window; each one is logged to APP_DIR/stray_windows.log (ui/stray_windows.py).
+    from ui import stray_windows
+    stray_windows.install(app)
     # Dropdowns fade in place instead of sliding, which stuttered (ui/menus.py).
     from ui.menus import install_smooth_menus
     install_smooth_menus()
+    # Notifications, menus, dropdown lists and dialogs in design A (ui/popups.py).
+    from ui import popups
+    popups.install()
 
     # Load and apply the modern WinUI 3 custom stylesheet to standard controls
     from ui.styles import WIN11_QSS, generate_ui_icons
     check_icon, arrow_icon = generate_ui_icons()
     qss = WIN11_QSS.replace("ICON_CHECK", check_icon).replace("ICON_ARROW", arrow_icon)
+    # Its text in the design's font, so it gets the screen weight like the rest.
+    qss = qss.replace('"Segoe UI Variable", "Segoe UI", sans-serif', design.css_family())
     app.setStyleSheet(qss)
 
-    # Globally set standard Segoe UI Variable font for typography layout matching WinUI 3
-    font = QFont("Segoe UI Variable Text", 10)
-    app.setFont(font)
+    # The default font for text no stylesheet sets: the design's, at the size the
+    # old Segoe UI Variable Text default had (it got no screen weight).
+    font = QFont(design.family(), 10)
+    font.setFamilies([design.family(), design.FALLBACK_FAMILY, "Segoe UI"])
+    app.setFont(design.ink_tuned(font))
+    # Again: the new app font dropped smooth_text's unhinted glyphs, and every
+    # stylesheet font is resolved from it (they came out hinted, unlike t.font()).
+    smooth_text(app)
     _startup_mark("stylesheet + font applied")
 
     # Acquire Windows Named Mutex so only ONE GUI instance ever runs
@@ -322,6 +357,8 @@ if __name__ == "__main__":
                 user32.BringWindowToTop.argtypes = [wintypes.HWND]
                 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
                 user32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
+                user32.IsIconic.argtypes = [wintypes.HWND]
+                user32.IsIconic.restype = wintypes.BOOL
 
                 def _enum_win_cb(hwnd, _lparam):
                     length = user32.GetWindowTextLengthW(hwnd)
@@ -331,7 +368,8 @@ if __name__ == "__main__":
                         # The title carries the version ("... | Version 4.4.0"), so match
                         # on the prefix rather than the whole string.
                         if buf.value.startswith("Auto Episodes Downloader"):
-                            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                            if user32.IsIconic(hwnd):           # a maximized window stays so
+                                user32.ShowWindow(hwnd, 9)      # SW_RESTORE
                             user32.BringWindowToTop(hwnd)
                             user32.SetForegroundWindow(hwnd)
                             user32.SwitchToThisWindow(hwnd, True)
@@ -392,17 +430,7 @@ if __name__ == "__main__":
     # Finger drags scroll the pages and lists (Qt treats them as mouse drags otherwise).
     from ui.touch import install as _install_touch
     _install_touch(app)
-    window.showNormal()
-    window.raise_()
-    window.activateWindow()
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            hwnd = int(window.winId())
-            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
-        except Exception:
-            pass
+    window.show_first()           # maximized at once when it was closed maximized
     _startup_mark("window shown")
     if os.environ.get("AED_STARTUP_LOG"):
         # Paint and the deferred tabs happen once the event loop runs.

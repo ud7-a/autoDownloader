@@ -474,7 +474,8 @@ class ReleaseBundleTests(unittest.TestCase):
     def test_every_file_the_app_opens_is_bundled(self):
         br = self._build_release()
         bundled = set(self._bundled(br))
-        for rel in ("assets/app_icon.ico", "assets/finishingDownloadSound.wav",
+        for rel in ("assets/app_icon.ico", "assets/app_icon.svg", "assets/app_icon_small.svg",
+                    "assets/finishingDownloadSound.wav",
                     "assets/more_dark.svg", "assets/more_light.svg",
                     "assets/site_icons/witanime.site.png",
                     "assets/mpvnet/mpv.conf", "assets/mpvnet/input.conf",

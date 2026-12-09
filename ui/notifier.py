@@ -6,6 +6,7 @@ window back); staying resident after close is still the watcher's job.
 Notifications are skipped while the app is the window being used: its own
 in-app messages cover that case.
 """
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -49,12 +50,21 @@ class Notifier:
             self._tray.activated.connect(self._bring_back)
             self._tray.messageClicked.connect(self._clicked)
             self._tray.show()
+            # The icon follows the accent and background (ui/app_icon.py redraws
+            # the app's first: it was installed before any window).
+            from ui import theme as t
+            t.on_change(self._recolour)
         return self._tray
+
+    def _recolour(self):
+        if self._tray is not None:
+            icon = self._window.windowIcon()
+            self._tray.setIcon(icon if not icon.isNull() else QApplication.windowIcon())
 
     def _bring_back(self, *_):
         w = self._window
-        if w.isMinimized():
-            w.showNormal()
+        if w.isMinimized():         # back as it was: maximized stays maximized
+            w.setWindowState(w.windowState() & ~Qt.WindowState.WindowMinimized)
         w.show()
         w.raise_()
         w.activateWindow()

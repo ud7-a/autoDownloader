@@ -1,15 +1,16 @@
 import os
 import subprocess
+import threading
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                              QFrame, QLabel)
-from qfluentwidgets import (CardWidget, IconWidget, SubtitleLabel, StrongBodyLabel,
-                            BodyLabel, CaptionLabel, PrimaryPushButton, PushButton,
+from qfluentwidgets import (StrongBodyLabel, PrimaryPushButton, PushButton,
                             HyperlinkButton, IndeterminateProgressBar, InfoBar, InfoBarPosition,
                             SmoothScrollArea, SwitchButton, ComboBox, FluentIcon as FIF)
 
+from ui import theme as t
 from utils import mpvnet
 from utils.config import app_settings, config_lock, save_config
 
@@ -38,14 +39,6 @@ PILL_COLORS = {
     "busy": ("#4cc2ff", "rgba(76,194,255,0.14)"),
     "bad": ("#ff99a4", "rgba(255,153,164,0.14)"),
 }
-PANEL_STYLE = ("#ProfilePanel{background:rgba(255,255,255,0.035);"
-               "border:1px solid rgba(255,255,255,0.07);border-radius:8px;}")
-STEP_STYLE = ("background:rgba(76,194,255,0.16);color:#4cc2ff;border-radius:10px;"
-              "font:600 11px 'Segoe UI';")
-KEYCAP_STYLE = ("background:rgba(255,255,255,0.06);color:#e8e8e8;"
-                "border:1px solid rgba(255,255,255,0.12);"
-                "border-bottom:2px solid rgba(255,255,255,0.20);"
-                "border-radius:4px;padding:1px 7px;font:12px 'Segoe UI';")
 
 
 def muted(label):
@@ -70,21 +63,57 @@ def section_label(text):
 
 
 class StatusPill(QLabel):
-    """Small rounded status tag shown in a card's header."""
+    """A section's state in words, in its colour (design A's .state): "On",
+    "Installed 7.1.2.0", "Not applied"."""
+
+    COLORS = {"ok": "MINT", "off": "MUTED", "busy": "AMBER", "bad": "CORAL"}
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.set_state("off", "")
 
     def set_state(self, state, text):
-        fg, bg = PILL_COLORS[state]
+        from ui import theme as t
         self.setText(text)
-        self.setStyleSheet(f"background:{bg};color:{fg};border-radius:11px;"
-                           f"padding:3px 11px;font:600 12px 'Segoe UI';")
+        t.set_state(self, getattr(t, self.COLORS[state]))
 
 
-class WingetInstallThread(QThread):
+class _Worker(QObject):
+    """run() in a daemon thread, its signals queued to the UI as a QThread's.
+    A QThread still running when the app closes takes the process down on the
+    way out (0xC0000409, "QThread: Destroyed while thread is still running"):
+    a winget install takes minutes, the weekly update check up to 10 s, and
+    Windows' permission prompt as long as it stays open. A daemon thread just
+    ends with the app."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._thread = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._main, name=type(self).__name__, daemon=True)
+        self._thread.start()
+
+    def _main(self):
+        try:
+            self.run()
+        except RuntimeError:            # its widget is gone: nobody to tell
+            pass
+
+    def run(self):
+        raise NotImplementedError
+
+    def isRunning(self):
+        return bool(self._thread and self._thread.is_alive())
+
+    def wait(self, msecs=None):
+        if self._thread is not None:
+            self._thread.join(None if msecs is None else msecs / 1000)
+        return not self.isRunning()
+
+
+class WingetInstallThread(_Worker):
     """winget install (or, with upgrade=True, winget upgrade) of mpv.net."""
     line = pyqtSignal(str)
     done = pyqtSignal(int)
@@ -103,7 +132,7 @@ class WingetInstallThread(QThread):
         self.done.emit(code)
 
 
-class UpdateCheckThread(QThread):
+class UpdateCheckThread(_Worker):
     """Asks GitHub for mpv.net's newest release (network: off the UI thread)."""
     done = pyqtSignal(object)        # mpvnet.check_update's dict, or {"error": text}
 
@@ -119,7 +148,7 @@ class UpdateCheckThread(QThread):
         self.done.emit(result)
 
 
-class ElevatedThread(QThread):
+class ElevatedThread(_Worker):
     """Runs an elevated step (UAC prompt + wait) off the UI thread."""
     done = pyqtSignal(int)
 
@@ -162,6 +191,7 @@ class PlayerWidget(QWidget):
         self._quiet_thread = None
         self._update = None          # check_update's result while a newer mpv.net exists
 
+        t.page_ground(self)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         # The other tabs' scroll area: one eased animation, drawn at the display's
@@ -177,150 +207,88 @@ class PlayerWidget(QWidget):
         scroll.setWidget(page)
 
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(16)
-        title = SubtitleLabel("Video Player")
-        title.setObjectName("PageTitle")             # a page title, as on the other tabs
-        layout.addWidget(title)
-        layout.addWidget(muted(BodyLabel(
-            "Watch your downloads in mpv.net with upscaling shaders for noticeably "
-            "sharper anime.")))
-        layout.addSpacing(4)
-        layout.addWidget(self._build_player_card())
-        # What people change most first; the shader details last.
-        layout.addWidget(self._build_sub_style_card())
-        layout.addWidget(self._build_skip_card())
-        layout.addWidget(self._build_shader_card())
+        layout.setContentsMargins(28, 4, 28, 48)
+        layout.setSpacing(0)
+        layout.addWidget(t.page_heading("Video player"))
+        # The sections as tabs (ui/theme.SectionTabs). What people change most
+        # first; the shader details last.
+        self.sections = t.SectionTabs()
+        self.sections.add("mpv", "mpv.net", *self._build_player_card())
+        self.sections.add("subtitles", "Subtitles", *self._build_sub_style_card())
+        self.sections.add("skips", "Openings and endings", *self._build_skip_card())
+        self.sections.add("quality", "Picture quality", *self._build_shader_card())
+        layout.addWidget(self.sections)
         layout.addStretch(1)
         # Detection reads the registry, so it waits for the tab to be opened
         # instead of slowing down app start (see showEvent).
 
     # ------------------------------------------------------------ layout
-
-    def _card(self, icon, title, subtitle):
-        """Card with a header row (icon, title, subtitle, status pill on the right)."""
-        card = CardWidget(self)
-        body = QVBoxLayout(card)
-        body.setContentsMargins(20, 18, 20, 18)
-        body.setSpacing(12)
-
-        header = QHBoxLayout()
-        header.setSpacing(14)
-        ico = IconWidget(icon, card)
-        ico.setFixedSize(28, 28)
-        header.addWidget(ico)
-        titles = QVBoxLayout()
-        titles.setSpacing(0)
-        titles.addWidget(StrongBodyLabel(title))
-        sub = muted(CaptionLabel(subtitle))
-        titles.addWidget(sub)
-        header.addLayout(titles, 1)
-        pill = StatusPill(card)
-        header.addWidget(pill, 0, Qt.AlignmentFlag.AlignTop)
-        body.addLayout(header)
-        return card, body, pill, sub
-
-    @staticmethod
-    def _button_row(*buttons, leading=None):
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        if leading is not None:
-            row.addLayout(leading, 1)
-        else:
-            row.addStretch(1)
-        for btn in buttons:
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            row.addWidget(btn)
-        return row
-
-    @staticmethod
-    def _divider():
-        """A gap between a card's groups -- space, not a hairline rule."""
-        gap = QFrame()
-        gap.setFixedHeight(4)
-        gap.setStyleSheet("background:transparent;border:none;")
-        return gap
+    # Design A (ui/theme.py), the sections as tabs: each builder returns its
+    # section's line on what it is for, its rows, and its state (or nothing).
 
     def _build_player_card(self):
-        card, body, self.player_pill, self.lbl_player_path = self._card(
-            FIF.VIDEO, "mpv.net", "")
-        self.lbl_player_path.setWordWrap(True)
-
-        self.install_bar = IndeterminateProgressBar(card)
+        self.player_pill = StatusPill()
+        self.lbl_player_path = t.label("", 14, 400, t.MUTED, wrap=True)
+        self.install_bar = IndeterminateProgressBar()
         self.install_bar.hide()
-        body.addWidget(self.install_bar)
-        self.lbl_install_line = muted(CaptionLabel())
-        self.lbl_install_line.setWordWrap(True)
+        self.lbl_install_line = t.label("", 14, 400, t.MUTED, wrap=True)
         self.lbl_install_line.hide()
-        body.addWidget(self.lbl_install_line)
 
-        self.btn_recheck = PushButton(FIF.SYNC, "Check again")
-        self.btn_open_player = PushButton(FIF.PLAY, "Open mpv.net")
-        self.btn_install = PrimaryPushButton(FIF.DOWNLOAD, "Install with winget")
-        self.btn_update = PrimaryPushButton(FIF.UPDATE, "Update")
+        self.btn_recheck = t.fluent_button(PushButton(FIF.SYNC, "Check again"))
+        self.btn_open_player = t.fluent_button(PushButton(FIF.PLAY, "Open mpv.net"))
+        self.btn_install = t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Install with winget"), "primary")
+        self.btn_update = t.fluent_button(PrimaryPushButton(FIF.UPDATE, "Update"), "primary")
         self.btn_update.hide()
         self.btn_install.clicked.connect(self.install_mpvnet)
         self.btn_update.clicked.connect(self.update_mpvnet)
         self.btn_open_player.clicked.connect(self.open_player)
         self.btn_recheck.clicked.connect(self.check_now)
-        body.addLayout(self._button_row(self.btn_recheck, self.btn_open_player,
-                                        self.btn_update, self.btn_install))
+        status = t.SettingRow("mpv.net", self.lbl_player_path, self.player_pill, self.btn_recheck,
+                              self.btn_open_player, self.btn_update, self.btn_install)
+        status.add_below(self.install_bar)
+        status.add_below(self.lbl_install_line)
+
+        # Shown and hidden with the two rows below (no mpv.net, no rows); no space
+        # of its own any more.
+        self.default_divider = QWidget(self)
+        self.default_divider.setFixedSize(0, 0)
+        self.default_divider.hide()
 
         # Play the app's own downloads in mpv.net -- needs nothing from Windows.
-        self.default_divider = self._divider()
-        body.addWidget(self.default_divider)
-        play_info = QVBoxLayout()
-        play_info.setSpacing(0)
-        play_info.addWidget(BodyLabel("Play downloads in mpv.net"))
-        play_info.addWidget(muted(CaptionLabel(
-            "\"Start Watching\" and History open mpv.net directly, with the whole "
-            "session queued, whatever your Windows default is.")))
-        self.switch_play = SwitchButton()
-        self.switch_play.setOnText("On")
-        self.switch_play.setOffText("Off")
+        self.switch_play = t.bare_switch(SwitchButton())
         self.switch_play.setChecked(mpvnet.play_in_mpvnet_enabled())
         self.switch_play.checkedChanged.connect(self._on_play_switch)
-        self.play_row = QWidget()
-        self.play_row.setStyleSheet("background:transparent;")
-        prow = self._button_row(self.switch_play, leading=play_info)
-        prow.setContentsMargins(0, 0, 0, 0)
-        self.play_row.setLayout(prow)
-        body.addWidget(self.play_row)
+        self.play_row = t.SettingRow(
+            "Play downloads in mpv.net",
+            "\"Start Watching\" and History open mpv.net directly, with the whole session queued, "
+            "whatever your Windows default is.", self.switch_play)
 
         # Default player for Explorer: register with Windows, then the user
         # confirms in Settings (Windows allows no other way).
-        info = QVBoxLayout()
-        info.setSpacing(0)
-        info.addWidget(BodyLabel("Default player in Windows"))
-        self.lbl_default = muted(CaptionLabel())
-        self.lbl_default.setWordWrap(True)
-        info.addWidget(self.lbl_default)
-        self.btn_make_default = PushButton(FIF.PIN, "Make default player")
+        self.lbl_default = t.label("", 14, 400, t.MUTED, wrap=True)
+        self.btn_make_default = t.fluent_button(PushButton(FIF.PIN, "Make it the default"))
         self.btn_make_default.setToolTip("One permission prompt; Windows switches .mp4 and .mkv "
                                          "to mpv.net at your next sign-in.")
         self.btn_make_default.clicked.connect(self.make_default_player)
-        self.btn_default_now = PushButton(FIF.SETTING, "Set it now in Settings")
-        self.btn_default_now.setToolTip("Don't want to wait for the next sign-in? Click .mp4 and "
+        self.btn_default_now = t.fluent_button(PushButton(FIF.SETTING, "Set it now"))
+        self.btn_default_now.setToolTip("Opens Windows Settings, to skip waiting for the next sign-in: click .mp4 and "
                                         ".mkv on mpv.net's page and choose \"Set default\".")
         self.btn_default_now.clicked.connect(self._open_default_settings)
-        self.btn_stop_default = PushButton(FIF.CANCEL, "Stop managing")
+        self.btn_stop_default = t.fluent_button(PushButton(FIF.CANCEL, "Stop managing"))
         self.btn_stop_default.setToolTip("Remove the setting that re-applies mpv.net at every "
                                          "sign-in.")
         self.btn_stop_default.clicked.connect(self.stop_managing_default)
-        self.default_row = QWidget()
-        self.default_row.setStyleSheet("background:transparent;")
-        row = self._button_row(self.btn_default_now, self.btn_stop_default,
-                               self.btn_make_default, leading=info)
-        row.setContentsMargins(0, 0, 0, 0)
-        self.default_row.setLayout(row)
-        body.addWidget(self.default_row)
+        self.default_row = t.SettingRow("Default player in Windows", self.lbl_default,
+                                        self.btn_default_now, self.btn_stop_default,
+                                        self.btn_make_default)
 
         self._register_thread = None
         # Coming back from Settings: show the new state straight away.
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state)
-        return card
+        return ("The free player your episodes open in.",
+                t.SettingsGroup(status, self.play_row, self.default_row))
 
     def _on_app_state(self, state):
         if (state == Qt.ApplicationState.ApplicationActive and self.isVisible()
@@ -334,100 +302,70 @@ class PlayerWidget(QWidget):
         save_config()
 
     def _build_shader_card(self):
-        card, body, self.shader_pill, _ = self._card(
-            FIF.PALETTE, "Picture quality",
-            "Upscaling shaders for sharper anime and series, picked for each file automatically")
+        self.shader_pill = StatusPill()
+        self.btn_open_config = t.fluent_button(PushButton(FIF.FOLDER, "Open config folder"))
+        self.btn_apply = t.fluent_button(PrimaryPushButton(FIF.BRUSH, "Apply shaders"), "primary")
+        self.btn_open_config.clicked.connect(self.open_config_folder)
+        self.btn_apply.clicked.connect(self.apply_shaders)
+        shaders = t.SettingRow("Shaders", "The anime profile needs a strong graphics card. Your "
+                               "current config is backed up first.", self.shader_pill,
+                               self.btn_open_config, self.btn_apply)
 
         # Profiles: what runs, and on which files.
-        body.addWidget(section_label("Profiles"))
         panels = QHBoxLayout()
         panels.setSpacing(12)
         self._panels = panels          # side by side; stacked on narrow windows
         self._profile_when = {}
         for name, stems in mpvnet.bundled_profiles():
             panels.addWidget(self._profile_panel(name, stems), 1)
-        body.addLayout(panels)
+        profiles = t.SettingBlock(t.label("What runs on each file", 16, 600), panels)
 
         # Shortcuts inside the player.
-        body.addSpacing(2)
-        body.addWidget(section_label("Shortcuts in mpv.net"))
         keys = QGridLayout()
-        keys.setHorizontalSpacing(10)
-        keys.setVerticalSpacing(8)
+        keys.setHorizontalSpacing(12)
+        keys.setVerticalSpacing(10)
         for i, (key, action) in enumerate(SHORTCUTS):
-            cap = QLabel(key)
-            cap.setStyleSheet(KEYCAP_STYLE)
+            cap = t.label(key, 13, 700)
+            cap.setStyleSheet(cap.styleSheet() + f"background: {t.RAISED2}; border-radius: 8px; padding: 3px 9px;")
             row, col = divmod(i, 2)
-            keys.addWidget(cap, row, col * 2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            action_label = BodyLabel(action)
-            action_label.setWordWrap(True)
-            keys.addWidget(action_label, row, col * 2 + 1)
+            keys.addWidget(cap, row, col * 2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            keys.addWidget(t.label(action, 14, 400, t.MUTED, wrap=True), row, col * 2 + 1)
         keys.setColumnStretch(1, 1)
         keys.setColumnStretch(3, 1)
-        body.addLayout(keys)
-
-        # Footer: the one caveat, then the actions.
-        body.addSpacing(8)
-        note = QHBoxLayout()
-        note.setSpacing(8)
-        info = IconWidget(FIF.INFO, card)
-        info.setFixedSize(16, 16)
-        note.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
-        note.addWidget(muted(CaptionLabel(
-            "The anime profile needs a high-end GPU. Your current config is backed up "
-            "first.")), 1)
-
-        self.btn_open_config = PushButton(FIF.FOLDER, "Open config folder")
-        self.btn_apply = PrimaryPushButton(FIF.BRUSH, "Apply shaders")
-        self.btn_open_config.clicked.connect(self.open_config_folder)
-        self.btn_apply.clicked.connect(self.apply_shaders)
-        body.addLayout(self._button_row(self.btn_open_config, self.btn_apply, leading=note))
-        return card
+        shortcuts = t.SettingBlock(t.label("Shortcuts in mpv.net", 16, 600), keys)
+        return ("Upscaling shaders for sharper anime and series, picked for each file.",
+                t.SettingsGroup(shaders, profiles, shortcuts))
 
     def _build_skip_card(self):
-        card, body, self.skip_pill, _ = self._card(
-            FIF.SKIP_FORWARD, "Openings, endings and next episode",
-            "Found from the audio of your downloaded episodes (3 or more of an anime), "
-            "in the background after each download, and marked on mpv.net's seek bar")
+        self.skip_pill = StatusPill()
         self.skip_boxes = {}
+        rows = []
         for key, title, caption in (
                 ("opening", "Openings", "Ask shows \"Skip opening\" for 10 seconds; "
                                         "K skips until the opening ends."),
                 ("ending", "Endings", "Skips to the end of the song, so a scene after "
                                       "the credits still plays.")):
-            info = QVBoxLayout()
-            info.setSpacing(0)
-            info.addWidget(BodyLabel(title))
-            info.addWidget(muted(CaptionLabel(caption)))
             box = ComboBox()
             for _mode, label in SKIP_MODES:
                 box.addItem(label)
-            box.setMinimumWidth(190)
+            t.fluent_combo(box)
+            box.setMinimumWidth(210)
             box.currentIndexChanged.connect(self._on_skip_mode)
             self.skip_boxes[key] = box
-            row = self._button_row(box, leading=info)
-            body.addLayout(row)
-        info = QVBoxLayout()
-        info.setSpacing(0)
-        info.addWidget(BodyLabel("Next episode"))
-        info.addWidget(muted(CaptionLabel(
-            "As the ending starts, \"Play next episode\" shows in place of \"Skip ending\"; "
-            "K plays it.")))
-        self.switch_up_next = SwitchButton()
-        self.switch_up_next.setOnText("On")
-        self.switch_up_next.setOffText("Off")
+            rows.append(t.SettingRow(title, caption, box))
+        self.switch_up_next = t.bare_switch(SwitchButton())
         self.switch_up_next.checkedChanged.connect(self._on_skip_mode)
-        body.addLayout(self._button_row(self.switch_up_next, leading=info))
-        return card
+        rows.append(t.SettingRow("Next episode", "As the ending starts, \"Play next episode\" shows "
+                                 "in place of \"Skip ending\"; K plays it.", self.switch_up_next))
+        return ("Openings, endings and the next episode, found from the audio of your episodes "
+                "(3 or more of an anime) after each download, and marked on the seek bar.",
+                t.SettingsGroup(*rows), self.skip_pill)
 
     def _build_sub_style_card(self):
         from ui.sub_style_card import SubtitleStyleSection
-        card, body, pill, _ = self._card(
-            FIF.FONT, "Subtitles & audio",
-            "Which subtitles and voices play, and how the subtitles look")
-        self.sub_style = SubtitleStyleSection(pill, card)
-        body.addWidget(self.sub_style)
-        return card
+        pill = StatusPill()
+        self.sub_style = SubtitleStyleSection(pill)
+        return "How the subtitles look in mpv.net.", t.SettingsGroup(self.sub_style), pill
 
     def _skip_modes(self):
         return {key: SKIP_MODES[box.currentIndex()][0] for key, box in self.skip_boxes.items()}
@@ -465,53 +403,62 @@ class PlayerWidget(QWidget):
         if not self._exe:
             return
         modes = self._skip_modes()
-        if skip_times.write_settings(mpvnet.config_dir(self._exe), modes["opening"],
-                                     modes["ending"], self.switch_up_next.isChecked()):
+        cfg = mpvnet.config_dir(self._exe)
+        if skip_times.write_settings(cfg, modes["opening"], modes["ending"],
+                                     self.switch_up_next.isChecked()):
             mpvnet.ensure_progress_script()       # installs the skip script too
             self._refresh_skip(self._exe)
             InfoBar.success("Saved", "Takes effect the next time an episode opens in mpv.net.",
                             position=InfoBarPosition.TOP, duration=2500, parent=self.window())
+            return
+        # Not written (the file read-only or locked): the boxes showed the new
+        # choice while mpv.net kept the old one. Back to what is saved.
+        self._refresh_skip(self._exe)
+        InfoBar.error("Couldn't save", f"mpv.net's settings file can't be written: "
+                      f"{os.path.join(cfg, skip_times.SETTINGS_FILE)}",
+                      position=InfoBarPosition.TOP, duration=6000, parent=self.window())
 
     def _profile_panel(self, name, stems):
         panel = QFrame()
         panel.setObjectName("ProfilePanel")
-        panel.setStyleSheet(PANEL_STYLE)
+        t.rounded_panel(panel, "RAISED", 14)
         box = QVBoxLayout(panel)
-        box.setContentsMargins(14, 12, 14, 14)
-        box.setSpacing(8)
+        box.setContentsMargins(16, 14, 16, 16)
+        box.setSpacing(10)
 
-        box.addWidget(StrongBodyLabel(PROFILE_TITLES.get(name, name.title())))
-        when = muted(CaptionLabel())
-        when.setWordWrap(True)
+        head = QVBoxLayout()
+        head.setSpacing(2)
+        head.addWidget(t.label(PROFILE_TITLES.get(name, name.title()), 15, 700))
+        when = t.label("", 13, 400, t.MUTED, wrap=True)
         self._profile_when[name] = when
-        box.addWidget(when)
-        box.addSpacing(2)
+        head.addWidget(when)
+        box.addLayout(head)
 
         for i, stem in enumerate(stems, 1):
             title, purpose = SHADER_INFO.get(stem, (stem, ""))
             row = QHBoxLayout()
             row.setSpacing(10)
-            num = QLabel(str(i))
-            num.setFixedSize(20, 20)
+            num = t.label(str(i), 12, 700)
+            num.setFixedSize(22, 22)
             num.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            num.setStyleSheet(STEP_STYLE)
+            num.setStyleSheet(num.styleSheet() + f"background: {t.RAISED3}; border-radius: 8px;")
             row.addWidget(num, 0, Qt.AlignmentFlag.AlignTop)
             # Name over purpose, the purpose wrapping: side by side and unwrapped,
             # three panels needed a page wider than the tab and cut its right
             # edge off (the page never scrolls sideways).
             text = QVBoxLayout()
-            text.setSpacing(0)
-            label = BodyLabel(title)
+            text.setSpacing(1)
+            label = t.label(title, 14, 600)
             label.setToolTip(f"{stem}.glsl")
             text.addWidget(label)
             if purpose:
-                text.addWidget(muted(CaptionLabel(purpose)))
+                text.addWidget(t.label(purpose, 13, 400, t.MUTED, wrap=True))
             row.addLayout(text, 1)
             box.addLayout(row)
         box.addStretch(1)
         return panel
 
-    STACK_PANELS_BELOW = 1100  # px of tab width: under this the three profiles stack
+    STACK_PANELS_BELOW = 820   # px of tab width: under this the profiles stack (rows are 800 at most)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -745,8 +692,13 @@ class PlayerWidget(QWidget):
         import time
         now = time.time() if now is None else now
         with config_lock:
-            last = float(app_settings.get("mpvnet_update_checked") or 0)
-        if now - last < QUIET_CHECK_EVERY:
+            try:
+                last = float(app_settings.get("mpvnet_update_checked") or 0)
+            except (TypeError, ValueError):
+                last = 0
+        # A check "in the future" (the clock was set ahead once) would hold every
+        # check back until that date: it counts as long ago.
+        if 0 <= now - last < QUIET_CHECK_EVERY:
             return False
         self.refresh_status()
         if not self._exe or any(t is not None for t in (self._check_thread, self._quiet_thread,
@@ -862,7 +814,14 @@ class PlayerWidget(QWidget):
 
     def open_player(self):
         if self._exe and os.path.isfile(self._exe):
-            subprocess.Popen([self._exe], close_fds=True)
+            try:
+                subprocess.Popen([self._exe], close_fds=True)
+            except OSError as e:            # blocked by antivirus, or no permission
+                self._couldnt_open("Couldn't open mpv.net", e)
+
+    def _couldnt_open(self, title, error):
+        """The button did nothing before: the error went to the error log only."""
+        InfoBar.error(title, str(error), duration=6000, position=InfoBarPosition.TOP, parent=self)
 
     # ----------------------------------------------------------- shaders
 
@@ -885,4 +844,7 @@ class PlayerWidget(QWidget):
     def open_config_folder(self):
         cfg = mpvnet.config_dir(self._exe)
         if os.path.isdir(cfg):
-            os.startfile(cfg)
+            try:
+                os.startfile(cfg)
+            except OSError as e:
+                self._couldnt_open("Couldn't open the config folder", e)

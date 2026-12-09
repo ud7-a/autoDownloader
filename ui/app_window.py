@@ -13,6 +13,11 @@ from utils.config import APP_VERSION, app_settings, get_watchlist
 from utils.naming import VIDEO_EXTENSIONS
 
 
+# Small enough for a 1080p laptop at 150% scaling (1280x720 usable) or 1280x720
+# at 125%; every tab is laid out to fit this (see ui/responsive.py).
+MIN_WIDTH, MIN_HEIGHT = 860, 520
+
+
 def place_window(settings, screens, primary):
     """Where the window opens: its saved geometry when that lies wholly on one
     display, else centred on the display it was mostly on (the main one when it
@@ -31,6 +36,10 @@ def place_window(settings, screens, primary):
             return default
     w, h = number("window_width", 1100), number("window_height", 800)
     x, y = number("window_x", -1), number("window_y", -1)
+    if w < MIN_WIDTH or h < MIN_HEIGHT:
+        # Smaller than the window can be: what the shrinking save left (see
+        # AppWindow.restore_rect), not a size anyone chose -- the default, centred.
+        w, h, x, y = 1100, 800, -1, -1
     saved = QRect(x, y, w, h)
     unplaced = x == -1 and y == -1                     # never saved: the default
     screens = [s for s in screens if not s.isEmpty()] or [primary]
@@ -231,19 +240,33 @@ class AppWindow(FluentWindow):
         self._download_next_msg = message_id(DOWNLOAD_NEXT_MESSAGE)
 
         self.setWindowTitle(f"Auto Episodes Downloader | Version {APP_VERSION}")
+        from ui import app_icon
+        app_icon.dress(self)
 
-        # Small enough for a 1080p laptop at 150% scaling (1280x720 usable) or
-        # 1280x720 at 125%; every tab is laid out to fit this (see ui/responsive.py).
-        self.setMinimumSize(860, 520)
+        self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
+        # Moves over the window's own edge pixels: the button there lights up
+        # (see edge_target).
+        self.setMouseTracking(True)
 
         # The saved position and size, kept wholly on a display.
         self.setGeometry(place_window(
             app_settings, [s.availableGeometry() for s in QApplication.screens()],
             QApplication.primaryScreen().availableGeometry()))
 
-        # Defer maximization slightly to prevent any Windows 7 title bar flash
-        if app_settings.get("window_maximized", False):
-            QTimer.singleShot(50, self.maximize_window)
+        # Saved maximized: show_first opens it maximized straight away. It used to
+        # open at the saved size and maximize 50 ms later -- a timer that only ran
+        # after the first paint and the tabs' build, so the small window stayed up
+        # for most of a second, then jumped (2026-12-07).
+        self.opens_maximized = bool(app_settings.get("window_maximized", False))
+        # The saved size while a window opened maximized hasn't been restored yet
+        # (Windows would restore it to the full display it was laid out at), and
+        # the last size it had when neither maximized nor minimized.
+        self._restore_rect = None
+        self._normal_rect = None
+        self._normal_timer = QTimer(self)
+        self._normal_timer.setSingleShot(True)
+        self._normal_timer.setInterval(200)
+        self._normal_timer.timeout.connect(self._note_normal)
 
         # Only the Downloader (the tab the window opens on) and Active Tasks are
         # built now. The other tabs were most of the window's build time, so they
@@ -270,7 +293,9 @@ class AppWindow(FluentWindow):
         # room, so it gets a wider column.
         from ui.responsive import cap_width
         self._width_caps = [cap_width(page, width) for page, width in (
-            (self.downloader_interface, 1100), (self.progress_interface, 1300))]
+            # The Downloader (design A) fills a maximized 2560 px (125%) window:
+            # seven week columns and the season bar use the room.
+            (self.downloader_interface, 2000), (self.progress_interface, 1300))]
 
         # Track if the progress tab has been added yet
         self.progress_added = False
@@ -285,7 +310,29 @@ class AppWindow(FluentWindow):
         # Transparency (Mica/Acrylic) is forced OFF, regardless of system settings.
         self.setMicaEffectEnabled(False)
         self.navigationInterface.setAcrylicEnabled(False)
-        
+
+        # The window around the tabs takes the chosen background colour (Settings >
+        # Appearance), so the sidebar and the design A pages are one surface. Only
+        # after Mica is off: with it on, the colour animates to transparent instead.
+        from ui import theme as design
+
+        def paint_ground():
+            from PyQt6.QtGui import QColor
+            ground = QColor(design.GROUND)
+            self.setCustomBackgroundColor(ground, ground)
+            # At once, not qfluentwidgets' 120 ms fade: the tabs' content fills
+            # read this colour right after (smooth_scroll.FastPages), and Settings
+            # cross-fades the whole change itself (theme.crossfade).
+            self.backgroundColorAni.stop()
+            self.setBackgroundColor(ground)
+        paint_ground()
+        design.on_change(paint_ground)
+
+        # Tabs scroll by copying the pixels on screen instead of repainting
+        # (ui/smooth_scroll.py): ~2 ms a step instead of ~10.
+        from ui import smooth_scroll
+        self.fast_pages = smooth_scroll.FastPages(self)
+
         # Disable the interface switching animation
         if hasattr(self, 'stackedWidget'):
             self.stackedWidget.setAnimationEnabled(False)
@@ -300,6 +347,10 @@ class AppWindow(FluentWindow):
         # cleared before the next one sets it again.
         self._download_running = False
         self._current_download_key = None
+        # The run that just ended did so on its own with nothing downloaded
+        # (_on_run_report): its "cancelled" isn't the user's (_clear_download_queue).
+        self._run_failed_whole = False
+        signals.task_started.connect(lambda: setattr(self, "_run_failed_whole", False))
         signals.task_started.connect(lambda: setattr(self, "_download_running", True))
         signals.task_finished.connect(lambda *_: setattr(self, "_download_running", False))
         signals.task_cancelled.connect(lambda *_: setattr(self, "_download_running", False))
@@ -367,8 +418,10 @@ class AppWindow(FluentWindow):
         (core/watcher.py), which launches this app on demand instead of keeping a
         whole Qt process in memory waiting.
         """
-        self.showNormal()
+        # Un-minimized into the state it had: a maximized window stays maximized
+        # (showNormal and SW_RESTORE both shrank it to its normal size).
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized | Qt.WindowState.WindowActive)
+        self.show()
         self.activateWindow()
         self.raise_()
         import sys
@@ -376,7 +429,8 @@ class AppWindow(FluentWindow):
             try:
                 import ctypes
                 hwnd = int(self.winId())
-                ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE = 9
+                if ctypes.windll.user32.IsIconic(hwnd):
+                    ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE: back to maximized if it was
                 ctypes.windll.user32.BringWindowToTop(hwnd)
                 ctypes.windll.user32.SetForegroundWindow(hwnd)
                 ctypes.windll.user32.SwitchToThisWindow(hwnd, True)
@@ -513,10 +567,10 @@ class AppWindow(FluentWindow):
     @staticmethod
     def _download_key(item):
         """What makes two downloads the same one: the episode page and the episodes."""
-        _title, template, _domain, _max, episodes = item
+        _title, template, _domain, _max, episodes = item[:5]     # [5]: the release picked, if any
         return ((template or "").rstrip("/"), str(episodes).strip())
 
-    def _queue_remote_downloads(self, items):
+    def _queue_remote_downloads(self, items, remote=True):
         """Start Discord-requested downloads without ever interrupting a running one.
 
         These used to go straight to on_watch_download_all, which starts at once --
@@ -528,6 +582,9 @@ class AppWindow(FluentWindow):
 
         Now a request for what is already running or queued is ignored, and anything
         else waits its turn behind the current download.
+
+        The Watchlist's own Download new / Download all new come through here too
+        (`remote` False): they also started on top of a running download.
         """
         from qfluentwidgets import InfoBar, InfoBarPosition
         running = self._current_download_key if self._download_running else None
@@ -548,11 +605,14 @@ class AppWindow(FluentWindow):
 
         if self._download_running:
             self._download_queue.extend(fresh)
-            InfoBar.info("Queued from Discord",
+            InfoBar.info("Queued from Discord" if remote else "Queued",
                          f"{len(fresh)} download(s) will start when the current one finishes.",
                          parent=self, position=InfoBarPosition.TOP, duration=4000)
             return
 
+        if not remote:
+            self.on_watch_download_all(fresh)
+            return
         InfoBar.success(
             "Remote Download Started",
             f"Auto-downloading {len(fresh)} anime release(s) triggered from Discord!",
@@ -658,23 +718,61 @@ class AppWindow(FluentWindow):
         self.switchTo(self.downloader_interface)
 
     def on_watch_download_all(self, items):
-        """Start a batch of Watchlist downloads; the rest are queued behind it."""
+        """Start a batch of Watchlist downloads; the rest are queued behind it.
+        Behind a download already running, the whole batch waits its turn."""
+        if self._download_running:
+            self._queue_remote_downloads(items, remote=False)
+            return
         self._download_queue = list(items)
         self._start_next_queued()
 
     def _start_next_queued(self, _results=None):
-        if not self._download_queue:
-            self._current_download_key = None
-            return
-        item = self._download_queue.pop(0)
-        self._current_download_key = self._download_key(item)
-        title, template, domain, _max_ep, episodes_str = item
-        self.switchTo(self.downloader_interface)
-        self.downloader_interface.start_watch_download(title, template, domain, episodes_str)
+        # A show that can't start (no download steps, no folder, nothing new)
+        # sends no task_finished: the next one starts now, or the rest of the
+        # batch waited for ever (2026-12-09).
+        while self._download_queue:
+            item = self._download_queue.pop(0)
+            self._current_download_key = self._download_key(item)
+            title, template, domain, _max_ep, episodes_str = item[:5]
+            prefer = item[5] if len(item) > 5 else None          # picked on the Watchlist row
+            self.switchTo(self.downloader_interface)
+            started = (self.downloader_interface.start_watch_download(title, template, domain, episodes_str, prefer)
+                       if prefer is not None else
+                       self.downloader_interface.start_watch_download(title, template, domain, episodes_str))
+            if started:
+                return
+        self._current_download_key = None
 
     def _clear_download_queue(self):
-        """Cancelling one download abandons the whole batch."""
+        """Cancelling one download abandons the whole batch. A run that ended on
+        its own with every episode failed ends the same way (the engines report
+        it as cancelled): that one moves on to the next instead -- one show
+        nothing could be found for made "Download all new" drop all the others."""
+        if self._run_failed_whole:
+            self._run_failed_whole = False
+            self._start_next_queued()
+            return
         self._download_queue = []
+
+    def _link_anilist(self, then_check=False):
+        """Tie shows kept by their site alone to AniList (ui/watchlist_tab.
+        AniListLinkThread), then -- `then_check` -- check today's Watchlist.
+        Once a show is tied, or was asked about this week, it costs nothing."""
+        from ui.watchlist_tab import AniListLinkThread
+        if self._link_thread is not None and self._link_thread.isRunning():
+            return
+        th = AniListLinkThread()
+        self._link_thread = th
+
+        def done(watch, library):
+            if watch:
+                self.watchlist_interface.refresh_cards()
+            if library and self.watch_later_interface is not None:
+                self.watch_later_interface.refresh()
+            if then_check:
+                self.watchlist_interface.check_today()
+        th.done.connect(done)
+        th.start()
 
     def on_new_episodes_found(self, _count):
         """A Watchlist check turned up new episodes -> take the user straight there.
@@ -786,26 +884,169 @@ class AppWindow(FluentWindow):
         self.open_tab("search_interface")
         self.search_interface.search_for(query, domain)
 
-    def on_watch_later_add(self, title, url, domain, cover):
+    def on_watch_later_add(self, title, url, domain, cover, replaces=""):
         # A Search result was saved for later -> add it (no profile) and show it.
+        # `replaces`: the AniList page it was kept under when no site had it.
         self.switchTo(self.watch_later_interface)
-        self.watch_later_interface.add(title, url, domain, cover)
+        self.watch_later_interface.add(title, url, domain, cover, replaces)
 
-    def on_follow_anime(self, title, url, domain, cover):
+    def on_follow_anime(self, title, url, domain, cover, replaces=""):
         # A Search result was followed -> add to the Watchlist and jump there.
-        self.watchlist_interface.follow(title, url, domain, cover)
+        self.watchlist_interface.follow(title, url, domain, cover, replaces)
         self.switchTo(self.watchlist_interface)
 
-    def on_watch_download_new(self, title, template, domain, max_ep, episodes_str):
-        # Download the new episodes directly -- no saved/duplicate profile is created.
-        self.switchTo(self.downloader_interface)
-        self.downloader_interface.start_watch_download(title, template, domain, episodes_str)
+    def on_watch_download_new(self, title, template, domain, max_ep, episodes_str, prefer=None):
+        # Download the new episodes directly -- no saved/duplicate profile is
+        # created -- or after the download running now. `prefer`: the release
+        # picked on the row (WatchlistWidget._choose_release).
+        item = (title, template, domain, max_ep, episodes_str)
+        self._queue_remote_downloads([item + (prefer,) if prefer is not None else item], remote=False)
 
-    def maximize_window(self):
-        if hasattr(self, 'titleBar') and hasattr(self.titleBar, 'maxBtn'):
-            self.titleBar.maxBtn.click()
-        else:
+    _NOT_NORMAL = Qt.WindowState.WindowMaximized | Qt.WindowState.WindowMinimized | Qt.WindowState.WindowFullScreen
+
+    def restore_rect(self):
+        """The size and place the window has when not maximized: what close saves.
+
+        Not normalGeometry(): for this frameless window, once it has been
+        maximized that reports the restore size less the frame's margins -- 16 px
+        a side at 100% -- so each maximized close saved a smaller window, launch
+        after launch, until it fell below the minimum (846 x 506 saved, 2026-12-07)."""
+        if self._is_normal():
+            return QRect(self.geometry())
+        for rect in (self._restore_rect, self._normal_rect):
+            if rect is not None:
+                return QRect(rect)
+        return self.normalGeometry()
+
+    def _is_normal(self):
+        return (self._restore_rect is None and self.isVisible()
+                and not self.windowState() & self._NOT_NORMAL)
+
+    def _note_normal(self):
+        if self._is_normal():
+            self._normal_rect = QRect(self.geometry())
+
+    def _geometry_changed(self):
+        # Kept only if the window is still normal a moment later: on maximize,
+        # Windows sends the full-size resize before the state change.
+        if getattr(self, "_normal_timer", None) is None:
+            return
+        self._normal_timer.start()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._geometry_changed()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._geometry_changed()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.WindowStateChange
+                and getattr(self, "_restore_rect", None) is not None
+                and not self.windowState() & self._NOT_NORMAL):
+            # First restore of a window opened maximized: its saved size.
+            rect, self._restore_rect = self._restore_rect, None
+            QTimer.singleShot(0, lambda: self.setGeometry(rect))
+
+    # The screen's outermost pixels. At a fractional scale (125%) the last pixel
+    # column of a maximized window is at x 2047.2 in a 2048 px window: past the
+    # children's whole-pixel rects, so Qt gave those clicks to the window itself.
+    # Pushed into the screen's top-right corner, the mouse was on the close
+    # button but clicking did nothing (2026-12-07). Mouse events landing on the
+    # window's own outer pixel go to the widget just inside it.
+    EDGE = 1
+
+    def edge_target(self, pos):
+        """The widget an edge position belongs to, and the position in it; or
+        (None, None) away from the edges or where nothing is."""
+        from PyQt6.QtCore import QPoint
+        x, y, w, h = pos.x(), pos.y(), self.width(), self.height()
+        if self.EDGE <= x < w - self.EDGE and self.EDGE <= y < h - self.EDGE:
+            return None, None
+        inside = QPoint(min(max(int(x), 0), w - 1), min(max(int(y), 0), h - 1))
+        child = self.childAt(inside)
+        if child is None:
+            return None, None
+        return child, child.mapFrom(self, inside)
+
+    def _forward_edge(self, event):
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QMouseEvent
+        child, local = self.edge_target(event.position())
+        if child is None:
+            return False
+        sent = QMouseEvent(event.type(), QPointF(local), event.globalPosition(),
+                           event.button(), event.buttons(), event.modifiers())
+        QApplication.sendEvent(child, sent)
+        return True
+
+    def _edge_hover(self, child):
+        """Light up the title bar button under an edge pixel, as the pixel next
+        to it does (qframelesswindow's buttons keep their own hover state)."""
+        old = getattr(self, "_edge_hovered", None)
+        new = child if hasattr(child, "setState") and hasattr(child, "isPressed") else None
+        if old is new:
+            return
+        # The buttons' state enum, from the button (qframelesswindow comes with
+        # qfluentwidgets; it isn't a requirement of its own to import from).
+        if old is not None and not old.underMouse():
+            old.setState(type(old._state).NORMAL)
+        if new is not None:
+            new.setState(type(new._state).HOVER)
+        self._edge_hovered = new
+
+    def mousePressEvent(self, event):
+        if not self._forward_edge(event):
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if not self._forward_edge(event):
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self._forward_edge(event):
+            super().mouseDoubleClickEvent(event)
+
+    def mouseMoveEvent(self, event):
+        child, _local = self.edge_target(event.position())
+        self._edge_hover(child)
+        if not (event.buttons() and self._forward_edge(event)):
+            super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self._edge_hover(None)
+        super().leaveEvent(event)
+
+    def show_first(self):
+        """Put the window on screen at start-up in the state it was closed in:
+        maximized (its saved size stays the one it restores to), or at its saved
+        size. Brought to the front without SW_RESTORE, which would shrink a
+        maximized window back to normal."""
+        if self.opens_maximized:
+            # Laid out at the display's full size before it shows. Windows
+            # maximizes the window at once, but Qt only takes the new size on a
+            # later event pass -- after the first paint, which starts the tabs'
+            # build and holds the event loop -- so the first frame was drawn at
+            # the saved size inside the maximized window and stayed for most of
+            # a second before the layout jumped to full size.
+            self._restore_rect = QRect(self.geometry())
+            screen = QApplication.screenAt(self._restore_rect.center()) or self.screen()
+            self.setGeometry(screen.availableGeometry())
             self.showMaximized()
+        else:
+            self.showNormal()
+            self._normal_rect = QRect(self.geometry())
+        self.raise_()
+        self.activateWindow()
+        import sys
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
+            except Exception:
+                pass
 
     # The tabs built after the window first paints: (attribute = route key, icon,
     # label), in navigation order.
@@ -822,10 +1063,11 @@ class AppWindow(FluentWindow):
     # Built with them but not in the sidebar: XPaths and automation steps are not
     # for everyday use. Opened from Settings, or the Downloader's Create Profile.
     HIDDEN_PAGES = ("manager_interface",)
-    DEFERRED_WIDTHS = {"search_interface": 1700, "watchlist_interface": 1300,
-                       "watch_later_interface": 1300, "news_interface": 1300,
-                       "manager_interface": 1300, "player_interface": 1200,
-                       "settings_interface": 1100}
+    # The Library and Anime news (design A) list a lot per row: a wider column.
+    DEFERRED_WIDTHS = {"search_interface": 1700, "watchlist_interface": 1600,   # design A, as the Library
+                       "watch_later_interface": 1600, "news_interface": 1600,
+                       "manager_interface": 1200, "player_interface": 1200,   # design A settings pages:
+                       "settings_interface": 1200}                            # 250 + 44 + 800 + margins
     NEWS_CHECK_DELAY_MS = 20 * 1000          # first background check, after start-up
     NEWS_CHECK_EVERY_MS = 6 * 3600 * 1000    # then; each show is asked once a day
     MPVNET_CHECK_DELAY_MS = 60 * 1000        # the weekly mpv.net update check, after start-up
@@ -863,6 +1105,7 @@ class AppWindow(FluentWindow):
             self._first_paint_seen = True
             self._first_page.removeEventFilter(self)
             QTimer.singleShot(0, self._build_tabs)
+            self.fast_pages.current_changed()          # the first tab: no switch to it
         return super().eventFilter(obj, event)
 
     def nativeEvent(self, eventType, message):
@@ -1018,15 +1261,20 @@ class AppWindow(FluentWindow):
         self.downloader_interface.webhook_changed.connect(self.watchlist_interface.on_webhook_updated)
         self.watchlist_interface.webhook_changed.connect(self.downloader_interface.on_webhook_updated)
 
-        # Auto-check the Watchlist shortly after launch and periodically while open
-        if get_watchlist():
-            # Only today's anime on launch. A full sweep is slow, hammers both sites
-            # and mostly re-reads anime that cannot have a new episode today; "Check
-            # all now" in the Watchlist tab is there for the full pass.
-            QTimer.singleShot(8000, self.watchlist_interface.check_today)
-            self._watchlist_timer = QTimer(self)
-            self._watchlist_timer.timeout.connect(self.watchlist_interface.check_today)
-            self._watchlist_timer.start(30 * 60 * 1000)  # Check today's releases every 30 minutes
+        # Auto-check the Watchlist shortly after launch and periodically while open.
+        # First every show still kept by its site alone is tied to its AniList
+        # entry (core/anilist_link.py), so the check goes to AniList and the
+        # torrents first; then today's anime are checked. A full sweep is slow,
+        # hammers both sites and mostly re-reads anime that cannot have a new
+        # episode today; "Check all now" in the Watchlist tab is there for that.
+        self._link_thread = None
+        self._later(3000, lambda: self._link_anilist(then_check=bool(get_watchlist())))
+        # Every 30 minutes, even when nothing was followed at launch: the first
+        # show followed later was otherwise never checked again until a restart.
+        # (check_today with nothing to check does nothing.)
+        self._watchlist_timer = QTimer(self)
+        self._watchlist_timer.timeout.connect(lambda: self._link_anilist(then_check=True))
+        self._watchlist_timer.start(30 * 60 * 1000)
 
         # What's new: once, on the first launch after an update.
         self._later(self.WHATS_NEW_DELAY_MS, self._maybe_show_whats_new)
@@ -1072,9 +1320,18 @@ class AppWindow(FluentWindow):
 
     def _on_run_report(self, report):
         """Every run that ended on its own -- including one where everything failed."""
+        episodes = set(report.get("episodes") or [])
+        self._run_failed_whole = bool(episodes) and episodes <= set(report.get("failed") or [])
         self.notifier.notify(*finished_message(report.get("profile", ""),
                                                report.get("episodes", []),
                                                report.get("failed", [])))
+        # What was just downloaded is no longer new in the Watchlist, wherever
+        # the download was started from.
+        if self.watchlist_interface is not None:
+            try:
+                self.watchlist_interface.refresh_cards()
+            except Exception:
+                pass
 
     def _dismiss_finished_tab_on_navigate(self, _index=None):
         """Drop the finished Active Tasks tab once the user moves somewhere else."""
@@ -1137,8 +1394,9 @@ class AppWindow(FluentWindow):
         # and launches this app when a command actually arrives.
         app_settings["window_maximized"] = self.isMaximized()
         
-        # Only save normal geometry if it's not minimized
-        rect = self.normalGeometry()
+        # Only save normal geometry if it's not minimized. Opened maximized and
+        # never restored: the size it was saved with, not the full display.
+        rect = self.restore_rect()
         app_settings["window_width"] = rect.width()
         app_settings["window_height"] = rect.height()
         app_settings["window_x"] = rect.x()
@@ -1168,13 +1426,21 @@ class AppWindow(FluentWindow):
         except Exception:
             pass
         for obj, attr in ((self.watchlist_interface, "_check_thread"),
-                          (self.downloader_interface, "_conn_thread")):
+                          (self, "_link_thread"),                       # AniList matching
+                          (self.downloader_interface, "_conn_thread"),
+                          (self.downloader_interface, "_cover_thread")):   # profile covers
             try:
                 t = getattr(obj, attr, None)
                 if t and t.isRunning():
                     threads.append(t)
             except Exception:
                 pass
+        try:
+            from ui.watchlist_tab import _awaiting_thread       # Arabic subtitles for set-aside episodes
+            if _awaiting_thread[0] is not None and _awaiting_thread[0].isRunning():
+                threads.append(_awaiting_thread[0])
+        except Exception:
+            pass
         for t in threads:
             try:
                 t.requestInterruption()   # cooperative: threads bail at loop boundaries

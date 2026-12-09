@@ -145,13 +145,17 @@ def _remove_subtitles(videos, permanent, recycle):
     return freed
 
 
-def clean(download_dir, keep, permanent=False, url=None, finished_only=True, recycle=None):
+def clean(download_dir, keep, permanent=False, url=None, finished_only=True, recycle=None,
+          only=None):
     """Delete what `wl.cleanup_candidates` picks, in every anime (or only `url`),
     with each episode's subtitles, and record it so "Download missing" leaves
-    those episodes alone.
+    those episodes alone. `only`: the files the user agreed to delete -- picked
+    again here, an episode mpv.net finished while the question was open went too.
 
     Returns [{"title", "label", "episodes", "freed", "failed"}], one per season
     that lost files or couldn't."""
+    if only is not None:
+        only = {os.path.normcase(p) for p in only}
     if url is not None:
         one = wl.find(url)
         targets = [one] if one else []
@@ -161,7 +165,10 @@ def clean(download_dir, keep, permanent=False, url=None, finished_only=True, rec
     for entry in targets:
         for part_index, items in wl.cleanup_candidates(entry, download_dir, keep,
                                                        finished_only=finished_only).items():
-            eps_of = {path: ep for ep, path in items}
+            eps_of = {path: ep for ep, path in items
+                      if only is None or os.path.normcase(path) in only}
+            if not eps_of:
+                continue
             removed, failed, freed = remove_files(list(eps_of), permanent, recycle)
             if not removed and not failed:
                 continue

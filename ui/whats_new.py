@@ -9,7 +9,6 @@ with the next page. Closing it any way counts as seen. It
 can be opened again from "Check for updates" when the app is up to date.
 """
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
 
 from qfluentwidgets import (FluentIcon as FIF, MessageBoxBase, PipsPager,
@@ -18,8 +17,8 @@ from qfluentwidgets import (FluentIcon as FIF, MessageBoxBase, PipsPager,
 
 from utils import changelog
 from utils.config import APP_VERSION, app_settings, config_lock, save_config
+from ui import theme as t
 
-ACCENT = "#4cc2ff"
 
 # Which tab a feature is about, by words in its title: (words, tab, button text).
 # First match wins, so the specific come before the general.
@@ -86,14 +85,14 @@ def _long_date(iso):
     return f"{d.day} {d.strftime('%B %Y')}"
 
 
-def _label(text, size, color="#ffffff", weight=400, rich=False):
+def _label(text, size, color=None, weight=400, rich=False):
     label = QLabel(text)
     label.setWordWrap(True)
     if rich:
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setOpenExternalLinks(True)
-    label.setStyleSheet(f"color: {color}; background: transparent; font-size: {size}px; "
-                        f"font-weight: {weight};")
+    label.setStyleSheet(f"color: {color or t.TEXT}; background: transparent; "
+                        f"font-family: {t.css_family()}; font-size: {size}px; font-weight: {weight};")
     return label
 
 
@@ -112,9 +111,9 @@ class FeaturePage(QWidget):
         head.setSpacing(18)
         tile = QLabel()
         tile.setFixedSize(64, 64)
-        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        tile.setPixmap(icon_for(feature.get("title")).icon(color=QColor(ACCENT)).pixmap(30, 30))
-        tile.setStyleSheet("background: rgba(76, 194, 255, 0.14); border-radius: 14px;")
+        tile.setStyleSheet(f"background: {t.RAISED}; border-radius: 14px;")
+        glyph = t.IconView(t.tinted(icon_for(feature.get("title")), t.ACCENT), 30, tile, box=64)
+        glyph.move(0, 0)
         head.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
 
         names = QVBoxLayout()
@@ -124,24 +123,21 @@ class FeaturePage(QWidget):
         top.setSpacing(10)
         if title.lower().startswith("new:"):
             title = title[4:].strip() or "New feature"
-            # The QLabel.BadgeSuccess look, inline: a dialog's own stylesheet keeps
-            # the app-wide class rule from reaching labels inside it.
-            badge = QLabel("New")
-            badge.setStyleSheet("background: rgba(81, 207, 102, 0.15); color: #51cf66; "
-                                "border: 1px solid rgba(81, 207, 102, 0.3); border-radius: 11px; "
-                                "padding: 3px 10px; font-size: 12px; font-weight: bold;")
+            # "New" in the design's mint, as words beside the title.
+            badge = _label("New", 15, t.MINT, 700)
+            badge.setWordWrap(False)
             top.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title = _label(title[:1].upper() + title[1:], 22, weight=600)
+        self.title = _label(title[:1].upper() + title[1:], 22, weight=800)
         top.addWidget(self.title, 1)
         names.addLayout(top)
         if several_versions:
             when = " · ".join(p for p in (f"Version {version}", _long_date(date)) if p)
-            names.addWidget(_label(when, 13, "#999999"))
+            names.addWidget(_label(when, 13, t.MUTED))
         head.addLayout(names, 1)
         root.addLayout(head)
 
         # The short version, for everyone; the full notes on request.
-        self.summary = _label(feature.get("summary") or "", 17, "#e8e8e8", rich=True)
+        self.summary = _label(feature.get("summary") or "", 17, t.TEXT, rich=True)
         root.addWidget(self.summary)
 
         # Under it: the tab it's about, and the full notes on request.
@@ -182,8 +178,8 @@ class FeaturePage(QWidget):
             for point in feature["points"]:
                 row = QHBoxLayout()
                 row.setSpacing(10)
-                row.addWidget(_label("•", 15, ACCENT), 0, Qt.AlignmentFlag.AlignTop)
-                text = _label(point, 15, "#c8c8c8", rich=True)
+                row.addWidget(_label("•", 15, t.ACCENT), 0, Qt.AlignmentFlag.AlignTop)
+                text = _label(point, 15, t.MUTED, rich=True)
                 row.addWidget(text, 1)
                 col.addLayout(row)
                 self.points.append(text)
@@ -218,12 +214,12 @@ class WhatsNewDialog(MessageBoxBase):
         else:
             heading = f"What's new in version {versions[0][0]}"
         head.addWidget(_label(heading, 26, weight=600), 1)
-        self.counter = _label("", 14, "#999999")
+        self.counter = _label("", 14, t.MUTED)
         self.counter.setWordWrap(False)
         head.addWidget(self.counter, 0, Qt.AlignmentFlag.AlignVCenter)
         self.viewLayout.addLayout(head)
         if not several and versions[0][1]:
-            self.viewLayout.addWidget(_label(f"Released {_long_date(versions[0][1])}", 14, "#999999"))
+            self.viewLayout.addWidget(_label(f"Released {_long_date(versions[0][1])}", 14, t.MUTED))
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("whatsNewPages")
@@ -245,7 +241,7 @@ class WhatsNewDialog(MessageBoxBase):
         self.pager.setNextButtonDisplayMode(PipsScrollButtonDisplayMode.ALWAYS)
         self.pager.setPreviousButtonDisplayMode(PipsScrollButtonDisplayMode.ALWAYS)
         self.pager.currentIndexChanged.connect(self.go)
-        self.pager.setVisible(len(pages) > 1)
+        t.set_shown(self.pager, len(pages) > 1)
         self.viewLayout.addWidget(self.pager, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.cancelButton.setText("Close")

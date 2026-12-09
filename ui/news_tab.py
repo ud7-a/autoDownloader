@@ -12,20 +12,21 @@ Windows notification when a season is announced, gets a date or starts airing
 import datetime
 import time
 
-from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QThread, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPen
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from qfluentwidgets import (Action, BodyLabel, CardWidget, FluentIcon as FIF,
                             IndeterminateProgressRing, InfoBar, InfoBarPosition, LineEdit,
                             MessageBoxBase, PrimaryPushButton, PushButton, RoundMenu,
-                            SegmentedWidget, SimpleCardWidget, SmoothScrollArea, SubtitleLabel,
-                            SwitchButton, ToolButton)
+                            SmoothScrollArea, SubtitleLabel, ToolButton)
 
 from utils import anime_news as news
 from utils import watch_later as wl
 from utils.config import app_settings, config_lock, save_config
-from ui.watch_later_tab import _fixed, _muted, _poster
+from ui import theme as t
+from ui.watch_later_tab import _muted, _poster
 
 # Filter strip: key, label, the states it shows ("new": any state, news from the
 # last 7 days -- the rows tagged "New").
@@ -35,23 +36,42 @@ FILTERS = (("all", "All", news.KINDS),
            ("coming", "Coming", (news.COMING,)),
            ("waiting", "Waiting", (news.WAITING, news.PAUSED)),
            ("finished", "Finished", (news.FINISHED,)))
-# The app's badge styles (ui/styles.py, QLabel.Badge*).
-BADGES = {news.AIRING: "BadgeInfo", news.COMING: "BadgeSuccess", news.WAITING: "BadgeWarning",
-          news.PAUSED: "BadgeWarning", news.FINISHED: "BadgeNeutral", news.UNKNOWN: "BadgeNeutral"}
+# Each state's colour (design A, ui/theme.py): (dot, word). Finished and unknown
+# keep a faint dot but a readable word.
+def kind_colors():
+    """{kind: (dot, word) colour}, read when drawn so a new accent shows."""
+    return {news.AIRING: (t.ACCENT, t.ACCENT), news.COMING: (t.MINT, t.MINT),
+            news.WAITING: (t.AMBER, t.AMBER), news.PAUSED: (t.AMBER, t.AMBER),
+            news.FINISHED: (t.FAINT, t.MUTED), news.UNKNOWN: (t.FAINT, t.MUTED)}
 ORDER = {k: i for i, k in enumerate((news.AIRING, news.COMING, news.WAITING, news.PAUSED,
                                      news.FINISHED, news.UNKNOWN))}
 # A card's date column: what its date is, and the column's width (px).
 WHEN_CAPTIONS = {news.AIRING: "Next episode", news.COMING: "Starts"}
-WHEN_WIDTH = 120
+WHEN_WIDTH = 170           # fits "February 2027" at the date's 20 px
+COVER_W, COVER_H = 60, 84  # a row's poster
+MORE_SIZE = 40             # the ⋯ button
 _FIND_WIDTH = []
 
 
+def _find_button(followed):
+    """A row's Find button, in the design's look: primary for a followed anime
+    (there is nothing of it downloaded yet), a plain one otherwise."""
+    if followed:
+        return t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Find to download"), "primary")
+    return t.fluent_button(PushButton(FIF.SEARCH, "Find in Search"), "normal", level=2)
+
+
 def _find_width():
-    """The Find buttons' one width (the wider label's), so every card's actions
+    """The Find buttons' one width (the wider label's), so every row's actions
     take the same room and the date column lines up."""
     if not _FIND_WIDTH:
-        _FIND_WIDTH.append(max(PushButton(FIF.SEARCH, "Find in Search").sizeHint().width(),
-                               PrimaryPushButton(FIF.DOWNLOAD, "Find to download").sizeHint().width()))
+        widths = []
+        for followed in (False, True):
+            btn = _find_button(followed)
+            btn.ensurePolished()
+            widths.append(btn.sizeHint().width())
+            btn.deleteLater()
+        _FIND_WIDTH.append(max(widths))
     return _FIND_WIDTH[0]
 
 
@@ -148,6 +168,38 @@ def newest_per_anime(entries, shows):
     return out
 
 
+def _download(url, timeout=10):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "AutoEpisodesDownloader"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def fill_covers(entries, stop=lambda: False, cover_url=None, download=_download):
+    """Fetch the covers the followed anime among `entries` are missing (from the
+    background, with each check). One that fails stays a placeholder until the
+    next check. Returns the urls given a cover."""
+    from PyQt6.QtGui import QImage
+    from ui.watchlist_tab import _persist_cover
+    cover_url = cover_url or news.cover_url
+    done = []
+    for e in entries:
+        if stop():
+            break
+        if not news.needs_cover(e):
+            continue
+        try:
+            address = cover_url(int(e["url"][len(news.FOLLOW_PREFIX):]))
+            data = download(address) if address else b""
+        except Exception:
+            continue
+        image = QImage.fromData(data) if data else QImage()
+        path = _persist_cover(e["url"], image) if not image.isNull() else ""
+        if path and news.set_cover(e["url"], path):
+            done.append(e["url"])
+    return done
+
+
 class CheckThread(QThread):
     done = pyqtSignal(list, list)          # [(title, notice)], [(title, error)]
 
@@ -161,6 +213,10 @@ class CheckThread(QThread):
                                                  stop=self.isInterruptionRequested)
         except Exception as e:                     # never let a thread take the app down
             changes, errors = [], [("AniList", f"{type(e).__name__}: {e}")]
+        try:
+            fill_covers(self.entries, self.isInterruptionRequested)
+        except Exception:
+            pass                                   # placeholders until the next check
         self.done.emit(changes, errors)
 
 
@@ -237,8 +293,10 @@ class CardTitle(ElidedLabel):
     Season 2 -Arise from the Shadow-") made every card wider than a small window,
     cutting off its buttons."""
 
-    def __init__(self, text, parent=None):
-        super().__init__(text, "color: #ffffff; background: transparent; font-weight: bold;", parent)
+    def __init__(self, text, parent=None, px=15):
+        super().__init__(text, f"color: {t.TEXT}; background: transparent; font-family: {t.css_family()};"
+                               f" font-size: {px}px; font-weight: 700;", parent)
+        self.setFont(t.font(px, 700))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
     def sizeHint(self):
@@ -282,29 +340,24 @@ class ResultCard(CardWidget):
         text.addStretch(1)                  # centred, with or without a second name
         top = QHBoxLayout()
         top.setSpacing(8)
-        self.title = ElidedLabel(news.display_title(m), "color: #ffffff; background: transparent; "
-                                                        "font-size: 14px; font-weight: 600;")
+        # Design A (ui/theme.py): a raised row on the dialog's sheet, the entry
+        # followed now named in the accent.
+        self.title = ElidedLabel(news.display_title(m), f"color: {t.TEXT}; background: transparent; "
+                                                        f"font-family: {t.css_family()}; "
+                                                        f"font-size: 15px; font-weight: 600;")
         top.addWidget(self.title, 1)
         if current:
-            # The QLabel.BadgeInfo look, inline: the dialog's own stylesheet keeps
-            # the app-wide class rule from reaching labels inside it.
-            tag = QLabel("Current match")
-            tag.setStyleSheet("background: rgba(76, 194, 255, 0.15); color: #4cc2ff; "
-                              "border: 1px solid rgba(76, 194, 255, 0.3); border-radius: 10px; "
-                              "padding: 2px 8px; font-size: 11px; font-weight: bold;")
-            top.addWidget(tag)
+            top.addWidget(t.label("Current match", 13, 600, t.ACCENT))
         text.addLayout(top)
-        muted = "color: #999999; background: transparent; font-size: 12px;"   # as _muted
+        muted = (f"color: {t.MUTED}; background: transparent; font-family: {t.css_family()}; "
+                 f"font-size: 13px;")
         other = news.other_title(m)
         if other:
             text.addWidget(ElidedLabel(other, muted))
         text.addWidget(ElidedLabel(news.candidate_line(m), muted))
         text.addStretch(1)
         row.addLayout(text, 1)
-        self.tick = QLabel()
-        self.tick.setPixmap(FIF.ACCEPT.icon(color=QColor("#4cc2ff")).pixmap(16, 16))
-        self.tick.setStyleSheet("background: transparent;")
-        self.tick.setFixedWidth(18)
+        self.tick = t.IconView(t.tinted(FIF.ACCEPT, t.ACCENT), 16, box=18)
         self.tick.setVisible(False)
         row.addWidget(self.tick)
 
@@ -325,17 +378,32 @@ class ResultCard(CardWidget):
         super().mouseDoubleClickEvent(event)
         self.chosen.emit()
 
+    RADIUS = 14
+
+    def _normalBackgroundColor(self):
+        return QColor(t.RAISED)
+
+    def _hoverBackgroundColor(self):
+        return QColor(t.RAISED2)
+
+    def _pressedBackgroundColor(self):
+        return QColor(t.RAISED)
+
     def paintEvent(self, event):
-        super().paintEvent(event)
+        # The row filled, no Fluent border; the picked one outlined in the accent.
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.backgroundColor)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
         if self.selected:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            pen = QPen(QColor("#4cc2ff"))
+            pen = QPen(QColor(t.ACCENT))
             pen.setWidthF(1.6)
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
-            p.end()
+            p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+        p.end()
 
 
 class MatchDialog(MessageBoxBase):
@@ -572,19 +640,23 @@ class MatchDialog(MessageBoxBase):
         super().accept()
 
     def done(self, result):
-        for t in self._threads:
-            t.requestInterruption()
-        for t in self._threads:
-            t.wait(3000)
+        for th in self._threads:
+            th.requestInterruption()
+        for th in self._threads:
+            th.wait(3000)
         super().done(result)
 
 
-class NewsRow(SimpleCardWidget):
+class NewsRow(t.HoverRow):
+    """One anime in the list (design A's .w-nr): its cover, its name with its
+    state under it and what's next; the date in a column of its own; Find and
+    the ⋯ menu."""
     pick = pyqtSignal(str)                 # url -- choose the AniList entry
     recheck = pyqtSignal(str)              # url -- check this show now
     find = pyqtSignal(str)                 # url -- look the airing season up in Search
     unfollow = pyqtSignal(str)             # url -- stop following (followed rows)
     anilist = pyqtSignal(str)              # url -- open the season on AniList
+    menu_opened = pyqtSignal(object)       # the ⋯ menu, open: the page waits to rebuild rows
 
     def __init__(self, entry, record, also=(), parent=None, followed=False):
         super().__init__(parent)
@@ -594,51 +666,53 @@ class NewsRow(SimpleCardWidget):
         state = (record or {}).get("state") or {}
         kind = state.get("kind")
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 10, 14, 10)
-        root.setSpacing(14)
-        root.addWidget(_poster(entry.get("cover", ""), 56, 84))
+        # The preview's 10 px padding around lines 1.5 high: Qt's lines are
+        # tighter, so the room goes around and between them instead.
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(20)
+        root.addWidget(_poster(entry.get("cover", ""), COVER_W, COVER_H, 12),
+                       0, Qt.AlignmentFlag.AlignVCenter)
 
         info = QVBoxLayout()
-        info.setSpacing(4)
+        info.setSpacing(5)
         root.addLayout(info, 1)
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        self.title = CardTitle(entry.get("title", "Anime"))
-        top.addWidget(self.title)
-        badge = QLabel(news.KIND_LABELS.get(kind, "Not checked yet"))
-        badge.setProperty("class", BADGES.get(kind, "BadgeNeutral"))
-        # Centred: a card with no detail line otherwise stretched it tall.
-        top.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        info.addStretch(1)
+        self.title = CardTitle(entry.get("title", "Anime"), px=17)
+        info.addWidget(self.title)
+        tags = QHBoxLayout()
+        tags.setSpacing(12)
+        dot, word = kind_colors().get(kind, (t.FAINT, t.MUTED))
+        tags.addWidget(t.DotLabel(news.KIND_LABELS.get(kind, "Not checked yet"), dot, word))
         if self.lead_followed:
             # Not in the Library: followed from the search bar.
-            top.addWidget(_muted("Following", 12))
+            tags.addWidget(t.label("Following", 13, 600, t.MUTED))
         if news.is_fresh(record):
             # The New filter's rows: news from the last 7 days (not "since the
             # last check", which it never meant).
-            new = QLabel("New")
+            new = t.label("New", 13, 700, t.ACCENT)
             new.setToolTip("Its news changed in the last 7 days")
-            new.setStyleSheet("color: #4cc2ff; background: transparent; font-size: 12px; "
-                              "font-weight: 600;")
-            top.addWidget(new)
-        top.addStretch(1)
-        info.addLayout(top)
-        headline = QLabel(state.get("headline") or "Waiting for the first check.")
-        headline.setTextFormat(Qt.TextFormat.PlainText)   # it names the season
-        headline.setWordWrap(True)
-        headline.setStyleSheet("color: #e6e6e6; background: transparent; font-size: 14px;")
-        info.addWidget(headline)
+            tags.addWidget(new)
+        tags.addStretch(1)
+        info.addLayout(tags)
+        # It names the season: plain text.
+        info.addWidget(t.label(state.get("headline") or "Waiting for the first check.", 14, 400,
+                               t.MUTED, wrap=True))
+        info.addStretch(1)
+        # The rest is there on hover, not as more lines on every row: the
+        # detail, which AniList entry it matched, and the other seasons in the
+        # Library that this row stands for.
         detail = state.get("detail") or ""
         match = (record or {}).get("match_title")
         if match:
             detail += (" · " if detail else "") + f"matched to {match}"
-        if detail:
-            info.addWidget(_muted(detail, 12, wrap=True))
-        if also:
-            # The other seasons in the Library, which this row stands for.
-            info.addWidget(_muted("Also in your Library: " + ", ".join(e.get("title", "") for e in also),
-                                  12, wrap=True))
+        self.extra = [line for line in (
+            detail,
+            ("Also in your Library: " + ", ".join(e.get("title", "") for e in also)) if also else "",
+        ) if line]
+        if self.extra:
+            self.setToolTip("\n".join(self.extra))
 
-        # The date, in a column of the same width on every card, so the dates line
+        # The date, in a column of the same width on every row, so the dates line
         # up down the list; named, since it is the next episode for one show and
         # the start of a season for another.
         when_col = QWidget()
@@ -647,45 +721,44 @@ class NewsRow(SimpleCardWidget):
         when_lay.setContentsMargins(0, 0, 0, 0)
         when_lay.setSpacing(2)
         self.when_caption = None
+        self.when = None
         if state.get("when"):
-            self.when_caption = _muted(WHEN_CAPTIONS.get(kind, ""), 12)
+            self.when_caption = t.label(WHEN_CAPTIONS.get(kind, ""), 13, 600, t.FAINT)
             when_lay.addWidget(self.when_caption)
-            when = QLabel(state["when"])
-            when.setStyleSheet("color: #e6e6e6; background: transparent; font-size: 13px;")
-            when_lay.addWidget(when)
-        # Centred, not stretched: stretches inside it made every card grow to fill
+            self.when = t.label(state["when"], 20, 700)
+            when_lay.addWidget(self.when)
+        # Centred, not stretched: stretches inside it made every row grow to fill
         # the list when a filter showed only a few.
         root.addWidget(when_col, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Actions, also one width everywhere: Find (airing only), then the menu.
         acts = QWidget()
-        acts.setFixedWidth(_find_width() + 8 + 36)
+        acts.setFixedWidth(_find_width() + 6 + MORE_SIZE)
         acts_lay = QHBoxLayout(acts)
         acts_lay.setContentsMargins(0, 0, 0, 0)
-        acts_lay.setSpacing(8)
+        acts_lay.setSpacing(6)
         acts_lay.addStretch(1)
         if kind == news.AIRING:
             # Airing means the sites have its episodes: one click to the season's
             # page in Search, to follow it in the Watchlist or download it. A
             # followed anime has no episodes here yet, so that's what it offers.
+            self.btn_find = _find_button(self.lead_followed)
             if self.lead_followed:
-                self.btn_find = PrimaryPushButton(FIF.DOWNLOAD, "Find to download")
                 self.btn_find.setToolTip("Search the anime sites for it. On its result, the "
                                          "heart button downloads each new episode for you.")
             else:
-                self.btn_find = PushButton(FIF.SEARCH, "Find in Search")
                 self.btn_find.setToolTip("Search the anime sites for this season")
             self.btn_find.setFixedWidth(_find_width())
             self.btn_find.clicked.connect(lambda: self.find.emit(self.url))
             acts_lay.addWidget(self.btn_find)
         else:
             self.btn_find = None
-        # AniList went into the menu: a third bordered button on every card was
-        # most of its noise, and greyed out on the ones not matched.
+        # AniList is in the menu: a third button on every row was most of its
+        # noise, and greyed out on the ones not matched.
         self.site = state.get("site_url") or ""
         self.anilist.connect(lambda _url: QDesktopServices.openUrl(QUrl(self.site)))
-        more = ToolButton(FIF.MORE)
-        more.setFixedSize(36, 36)
+        # Ghost, as the preview's .w-ico: bare until the pointer is on it.
+        more = t.fluent_tool(ToolButton(FIF.MORE), level=3, size=MORE_SIZE)
         more.setToolTip("Open on AniList, check this show now, or stop following it"
                         if self.lead_followed else
                         "Open on AniList, fix the match, or check this show now")
@@ -712,6 +785,7 @@ class NewsRow(SimpleCardWidget):
             action = Action(icon, text)
             action.triggered.connect(lambda _c=False, s=signal: s.emit(self.url))
             menu.addAction(action)
+        self.menu_opened.emit(menu)
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
 
@@ -728,103 +802,113 @@ class NewsWidget(QWidget):
         self._rows = []
         self._group = {}          # row's url -> the entries it stands for
         self._manual = False
-        self._pending = []        # just followed while a check was running
+        self._pending = []        # followed, re-picked or re-checked while a check was running
+        self._pending_manual = False   # one of them asked for by hand: say how it went
+        # A row's ⋯ menu belongs to the row: a refresh while it's open (a check
+        # ending) deleted the row, the menu with it, and the click on "Stop
+        # following" went nowhere (seen 2026-12-09). The refresh waits for it.
+        self._open_menu = None
+        self._refresh_due = False
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(12)
-
-        header = QHBoxLayout()
-        heading = QVBoxLayout()
-        heading.setSpacing(2)
-        title = QLabel("Anime news")
-        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
-        title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
-        title.setStyleSheet("color: #ffffff; background: transparent;")
-        heading.addWidget(title)
-        self.lead = _muted("", 13)
-        heading.addWidget(self.lead)
-        header.addLayout(heading)
-        header.addStretch(1)
-        self.spinner = IndeterminateProgressRing()
-        self.spinner.setFixedSize(24, 24)
-        self.spinner.hide()
-        header.addWidget(self.spinner)
-        self.btn_check = _fixed(PushButton(FIF.SYNC, "Check now"))
-        self.btn_check.setToolTip("Ask AniList about every show now (it is checked once "
-                                  "a day on its own)")
-        self.btn_check.clicked.connect(lambda: self.check(force=True, manual=True))
-        header.addWidget(self.btn_check)
-        root.addLayout(header)
-
-        # Follow an anime that isn't in the Library: the Search tab's search bar
-        # (ui/search_tab.py), at the same size; the results open in the AniList
-        # picker.
-        bar = QHBoxLayout()
-        bar.setSpacing(10)
-        self.search_box = LineEdit()
-        self.search_box.setPlaceholderText("Search AniList to follow an anime that isn't in "
-                                           "your Library...")
-        self.search_box.setFixedHeight(40)
-        self.search_box.setClearButtonEnabled(True)
-        self.search_box.returnPressed.connect(self.follow_search)
-        bar.addWidget(self.search_box, 1)
-        self.btn_search = PrimaryPushButton("Search")
-        self.btn_search.setFixedSize(120, 40)
-        self.btn_search.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_search.clicked.connect(self.follow_search)
-        bar.addWidget(self.btn_search)
-        root.addLayout(bar)
-
-        self.seg = SegmentedWidget()
-        for key, label, _kinds in FILTERS:
-            self.seg.addItem(key, label, onClick=lambda _checked=False, k=key: self._switch(k))
-        self.seg.setCurrentItem(self._filter)
-        seg_row = QHBoxLayout()
-        seg_row.addWidget(self.seg)
-        seg_row.addStretch(1)
-        root.addLayout(seg_row)
-
+        # Design A (ui/theme.py): the page on its own ground, all of it scrolling,
+        # as the Downloader: heading, the follow bar, the filter, then the list
+        # on one sheet and the notification setting under it.
+        t.page_ground(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         host = QWidget()
         host.setStyleSheet("background: transparent;")
-        self.list_col = QVBoxLayout(host)
-        self.list_col.setContentsMargins(0, 0, 6, 0)
-        self.list_col.setSpacing(10)
-        self.list_col.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.empty = QLabel("")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
-        self.empty.setStyleSheet("color: #888888; background: transparent; font-size: 14px; "
-                                 "padding: 40px 0;")
-        self.list_col.addWidget(self.empty)
+        page = QVBoxLayout(host)
+        page.setContentsMargins(28, 4, 28, 48)
+        page.setSpacing(0)
         self.scroll.setWidget(host)
-        root.addWidget(self.scroll, 1)
+        outer.addWidget(self.scroll)
 
-        card = SimpleCardWidget()
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 16, 0, 18)
+        header.setSpacing(10)
+        heading = QVBoxLayout()
+        heading.setSpacing(8)
+        heading.addWidget(t.label("Anime news", 36, 800))
+        self.lead = t.label("", 15, 400, t.MUTED)
+        heading.addWidget(self.lead)
+        header.addLayout(heading, 1)
+        self.spinner = IndeterminateProgressRing()
+        self.spinner.setFixedSize(24, 24)
+        self.spinner.hide()
+        header.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignBottom)
+        self.btn_check = t.fluent_button(PushButton(FIF.SYNC, "Check now"))
+        self.btn_check.setToolTip("Ask AniList about every show now (it is checked once "
+                                  "a day on its own)")
+        self.btn_check.clicked.connect(lambda: self.check(force=True, manual=True))
+        header.addWidget(self.btn_check, 0, Qt.AlignmentFlag.AlignBottom)
+        page.addLayout(header)
+
+        # Follow an anime that isn't in the Library; the results open in the
+        # AniList picker.
+        bar = QHBoxLayout()
+        bar.setSpacing(10)
+        self.search_box = t.fluent_field(LineEdit())
+        self.search_box.setPlaceholderText("Follow an anime that isn't in your Library")
+        self.search_box.setToolTip("Searches AniList")
+        self.search_box.setClearButtonEnabled(True)
+        t.search_glass(self.search_box)
+        self.search_box.returnPressed.connect(self.follow_search)
+        bar.addWidget(self.search_box, 1)
+        self.btn_search = t.fluent_button(PushButton(FIF.SEARCH, "Search"))
+        self.btn_search.clicked.connect(self.follow_search)
+        bar.addWidget(self.btn_search)
+        page.addLayout(bar)
+
+        # The filter. A filter with nothing in it is hidden (refresh), so the
+        # strip only offers what there is.
+        page.addSpacing(34)
+        self.seg = t.Segments()
+        for key, label, _kinds in FILTERS:
+            self.seg.addItem(key, label, onClick=lambda _checked=False, k=key: self._switch(k))
+        self.seg.setCurrentItem(self._filter)
+        page.addWidget(self.seg)
+        page.addSpacing(12)
+
+        sheet = QFrame()
+        sheet.setObjectName("NewsList")
+        t.rounded_panel(sheet, "SHEET", 24)
+        self.list_col = QVBoxLayout(sheet)
+        self.list_col.setContentsMargins(8, 8, 8, 10)
+        self.list_col.setSpacing(0)
+        self.list_col.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.empty = t.label("", 14, 400, t.MUTED, wrap=True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setStyleSheet(self.empty.styleSheet() + " padding: 40px 24px;")
+        self.list_col.addWidget(self.empty)
+        page.addWidget(sheet)
+
+        # Design A's settings row (.w-group / .w-row).
+        page.addSpacing(12)
+        card = QFrame()
+        card.setObjectName("NewsNotify")
+        t.rounded_panel(card, "SHEET", 20)
+        card.setMinimumHeight(64)
         row = QHBoxLayout(card)
-        row.setContentsMargins(16, 12, 16, 12)
-        row.setSpacing(14)
-        icon = QLabel()
-        icon.setPixmap(FIF.RINGER.icon().pixmap(18, 18))
-        icon.setStyleSheet("background: transparent;")
-        row.addWidget(icon)
+        row.setContentsMargins(20, 12, 20, 12)
+        row.setSpacing(24)
         text = QVBoxLayout()
-        text.setSpacing(2)
-        label = QLabel("Notify me when something changes")
-        label.setStyleSheet("color: #ffffff; background: transparent; font-size: 14px;")
-        text.addWidget(label)
-        text.addWidget(_muted("A Windows notification when a new season is announced, gets a "
-                              "date, or starts airing.", 12, wrap=True))
+        text.setSpacing(3)
+        text.addWidget(t.label("Notify me when something changes", 15, 600))
+        text.addWidget(t.label("A Windows notification when a new season is announced, gets a "
+                               "date, or starts airing.", 14, 400, t.MUTED, wrap=True))
         row.addLayout(text, 1)
-        self.switch = SwitchButton()
+        self.switch = t.SwitchRow("")
+        self.switch.setAccessibleName("Notify me when something changes")
         self.switch.setChecked(bool(app_settings.get("news_notify", True)))
-        self.switch.checkedChanged.connect(self._on_notify_toggled)
+        self.switch.toggled.connect(self._on_notify_toggled)
         row.addWidget(self.switch)
-        root.addWidget(card)
+        page.addWidget(card)
+        page.addStretch(1)
 
     # ---- lifecycle
     def showEvent(self, event):
@@ -832,9 +916,9 @@ class NewsWidget(QWidget):
         self.refresh()
 
     def stop_threads(self):
-        for t in self._threads:
-            t.requestInterruption()
-        return [t for t in self._threads if t.isRunning()]
+        for th in self._threads:
+            th.requestInterruption()
+        return [th for th in self._threads if th.isRunning()]
 
     # ---- list
     def _switch(self, key):
@@ -846,7 +930,25 @@ class NewsWidget(QWidget):
         self.seg.setCurrentItem(key)
         self._switch(key)
 
+    def _menu_opened(self, menu):
+        self._open_menu = menu
+        menu.closedSignal.connect(self._menu_closed)
+
+    def _menu_closed(self):
+        self._open_menu = None
+        if self._refresh_due:
+            self._refresh_due = False
+            QTimer.singleShot(0, self.refresh)
+
+    def _menu_is_open(self):
+        menu = self._open_menu
+        return menu is not None and not sip.isdeleted(menu) and menu.isVisible()
+
     def refresh(self):
+        if self._menu_is_open():
+            self._refresh_due = True
+            return
+        self._refresh_due = False
         entries = tracked_shows()
         data = news.load()
         shows = data.get("shows", {})
@@ -856,7 +958,10 @@ class NewsWidget(QWidget):
         self._group = {e["url"]: [e] + others for e, others, _r in anime}
         for key, label, _kinds in FILTERS:
             n = sum(1 for _e, _o, rec in anime if in_filter(key, rec))
-            self.seg.widget(key).setText(f"{label}  {n}")
+            item = self.seg.widget(key)
+            item.setText(f"{label}  {n}")
+            # Nothing in it: not offered (All and the one shown stay).
+            item.setVisible(bool(n) or key in ("all", self._filter))
         # When the whole list was last checked: its least recently checked row. The
         # newest check of any one show (Check this show, a show just followed) would
         # say every show was checked then.
@@ -880,6 +985,7 @@ class NewsWidget(QWidget):
             row.recheck.connect(self.recheck)
             row.find.connect(self.find_in_search)
             row.unfollow.connect(self.unfollow)
+            row.menu_opened.connect(self._menu_opened)
             self.list_col.addWidget(row)
             self._rows.append(row)
         if not entries:
@@ -930,7 +1036,23 @@ class NewsWidget(QWidget):
         """Check this show: the row's Library entry and the other seasons it
         stands for."""
         urls = {e["url"] for e in self._group.get(url, [])} or {url}
-        self.check(force=True, manual=True, entries=[e for e in tracked_shows() if e["url"] in urls])
+        self._check_or_queue([e for e in tracked_shows() if e["url"] in urls], manual=True)
+
+    def _check_or_queue(self, entries, manual=False):
+        """Check these shows now, or right after the check that is running. Asked
+        during one, "Check this show" and a new pick were dropped without a word:
+        a show re-matched kept "Not checked yet" until the next day's check
+        (2026-12-09)."""
+        if not entries:
+            return
+        if self.check(force=True, manual=manual, entries=entries):
+            return
+        have = {e["url"] for e in self._pending}
+        self._pending += [e for e in entries if e["url"] not in have]
+        self._pending_manual = getattr(self, "_pending_manual", False) or manual
+        if manual:
+            InfoBar.info("Checking next", "A check is running. This show is checked as soon as it ends.",
+                         position=InfoBarPosition.TOP, duration=4000, parent=self)
 
     def _on_checked(self, changes, errors):
         self.btn_check.setEnabled(True)
@@ -968,10 +1090,17 @@ class NewsWidget(QWidget):
         current = (news.load()["shows"].get(url) or {}).get("anilist_id")
         dlg = MatchDialog(entry.get("title", "Anime"), current, self.window())
         if dlg.exec() and dlg.picked:
-            news.set_match(url, dlg.picked["id"], news.display_title(dlg.picked))
-            self.refresh()
-            self.check(force=True, manual=True, entries=[entry])
+            try:
+                news.set_match(url, dlg.picked["id"], news.display_title(dlg.picked))
+            except news.NewsError as e:
+                self._not_saved(e)
+            else:
+                self.refresh()
+                self._check_or_queue([entry], manual=True)
         dlg.deleteLater()           # with any tooltip window of its own
+
+    def _not_saved(self, error):
+        InfoBar.warning("Not saved", str(error), position=InfoBarPosition.TOP, duration=6000, parent=self)
 
     # ---- following anime that aren't in the Library
     def tracked_ids(self):
@@ -1004,7 +1133,11 @@ class NewsWidget(QWidget):
         if image is not None:
             from ui.watchlist_tab import _persist_cover
             cover = _persist_cover(f"{news.FOLLOW_PREFIX}{m['id']}", image)
-        entry = news.follow(m, cover)
+        try:
+            entry = news.follow(m, cover)
+        except news.NewsError as e:
+            self._not_saved(e)
+            return None
         if entry is None:
             return None
         self.search_box.clear()
@@ -1013,14 +1146,15 @@ class NewsWidget(QWidget):
                         position=InfoBarPosition.TOP, duration=4000, parent=self)
         # Quietly: a first check has no news to report, only the state to show. A
         # check already running takes it up when it ends.
-        if not self.check(force=True, entries=[entry]):
-            self._pending.append(entry)
+        self._check_or_queue([entry])
         return entry
 
     def _check_pending(self):
         pending, self._pending = self._pending, []
-        if pending and not self.check(force=True, entries=pending):
+        manual, self._pending_manual = getattr(self, "_pending_manual", False), False
+        if pending and not self.check(force=True, manual=manual, entries=pending):
             self._pending = pending + self._pending
+            self._pending_manual = manual
 
     def unfollow(self, url):
         """Stop following the followed anime this row stands for."""

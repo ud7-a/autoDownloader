@@ -336,6 +336,34 @@ class WatchlistPolishTests(unittest.TestCase):
         self.assertEqual(cfg.get_watchlist()[1]["seen_max"], 7)          # state kept
         self.assertFalse(cfg.restore_watch(b, 1))                         # no duplicate
 
+    def test_download_all_and_the_rows_agree(self):
+        """"Download all new (N)" and each row's Download new ask one test. The
+        row went by new_count alone, the header also wanted an episode link: a
+        row could offer Download new (which then said "Nothing New") under a
+        greyed-out header button."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        self._app = QApplication.instance() or QApplication([])
+        from ui import watchlist_tab as wt
+        site = {"url": "https://witanime.site/anime/x/", "title": "X", "domain": "witanime.site",
+                "seen_max": 8, "latest_max": 10, "new_count": 2,
+                "latest_template": "https://witanime.site/episode/x-{ep}/"}
+        no_link = dict(site, latest_template="")
+        torrent = {"url": "https://anilist.co/anime/97940", "title": "BC", "domain": "anilist.co",
+                   "seen_max": 170, "latest_max": 171, "new_count": 1}
+        self.assertEqual(("X", site["latest_template"], "witanime.site", 10, "9-10"), wt.pending_download(site))
+        self.assertIsNone(wt.pending_download(no_link))
+        # A torrent-only show's link is its AniList page, stored or not.
+        self.assertEqual(("BC", torrent["url"], "anilist.co", 171, "171"), wt.pending_download(torrent))
+        self.assertIsNone(wt.pending_download(dict(site, new_count=0)))          # seen already
+        self.assertIsNone(wt.pending_download(dict(site, seen_max=10)))
+        for entry, can in ((site, True), (no_link, False), (torrent, True)):
+            card = wt.WatchCard(entry)
+            self.addCleanup(card.deleteLater)
+            self.assertEqual(can, not card.btn_download.isHidden(), entry)
+            self.assertEqual(not can, not card.btn_check.isHidden(), entry)
+            self.assertEqual(can and entry["new_count"] > 1, not card.btn_select.isHidden(), entry)
+
 
 class PosterFramingTests(unittest.TestCase):
     """rounded_from_image must fit the whole poster, not slice out its middle.

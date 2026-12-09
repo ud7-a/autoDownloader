@@ -5,8 +5,7 @@ import hashlib
 import shutil
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 from qfluentwidgets import (PushButton, PrimaryPushButton, SimpleCardWidget, SmoothScrollArea,
                             ToolButton, FluentIcon as FIF, InfoBar, InfoBarPosition,
@@ -15,7 +14,8 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, SimpleCardWidget, Smo
 
 from utils.config import (get_watchlist, remove_watch, update_watch, app_settings, APP_DIR,
                           cloud_register_and_sync, cloud_unsubscribe, save_config)
-from ui.styles import apply_danger_style, apply_tinted_style, rounded_pixmap, show_undo
+from ui import theme as t
+from ui.styles import apply_tinted_style, rounded_pixmap, show_undo
 from ui.search_tab import extract_domain, site_display_name, site_icon, is_movie_link
 
 
@@ -61,9 +61,14 @@ def entries_airing_today(entries, today):
     asynchronously by the schedule scrape, and on a first run no entry has one at all,
     so matching strictly on the day would quietly check nothing -- a failure that looks
     exactly like "no new episodes".
+
+    A show checked on AniList is checked every time: its day is when it airs in Japan,
+    and the torrent can come out after midnight here -- the next day, which the
+    day match would have skipped for a week. Its check is one AniList request,
+    and a torrent search only once an episode has aired.
     """
     return [w for w in (entries or [])
-            if not w.get("release_day") or w.get("release_day") == today]
+            if not w.get("release_day") or w.get("release_day") == today or on_anilist(w)]
 
 
 # Sites the cloud service checks and announces on Discord by itself. animerco
@@ -144,6 +149,238 @@ def _builtin_sound_path():
 _last_notify_sound_time = 0.0
 
 
+def latest_found_on(url, latest_max, today=None):
+    """{"latest_on": today} when a check finds a newer episode than the entry
+    had: the week board dates missed episodes from it (ui/week_board.air_date)."""
+    import datetime
+    prev = next((w for w in get_watchlist() if w.get("url") == url), {})
+    if latest_max and int(latest_max) > int(prev.get("latest_max") or 0):
+        return {"latest_on": (today or datetime.date.today()).isoformat()}
+    return {}
+
+
+def seen_after_downloads(entry, downloaded):
+    """seen_max moved past the episodes already on disk, however they got there
+    (the Downloader, a torrent, by hand). Only across an unbroken run from the
+    last one seen, as "Download new" and the episode picker count them, so an
+    episode skipped in between stays new."""
+    seen = entry.get("seen_max")
+    latest = int(entry.get("latest_max") or 0)
+    if seen is None or not latest:
+        return seen
+    seen = int(seen)
+    while seen < latest and seen + 1 in downloaded:
+        seen += 1
+    return seen
+
+
+def downloaded_episodes(entry, download_dir=None):
+    """The episodes of a followed anime in the download folder: its profile's
+    folder, and the one a Watchlist download names after the anime."""
+    from utils import watch_later as wl
+    from utils.config import sites_data, config_lock
+    from utils.naming import safe_folder_name
+    from ui.week_board import profile_for
+    folder = download_dir if download_dir is not None else app_settings.get("download_dir", "")
+    if not folder:
+        return set()
+    with config_lock:
+        profiles = dict(sites_data)
+    names = {safe_folder_name(entry.get("title") or "")}
+    profile = profile_for(entry, profiles)
+    if profile:
+        names.add(safe_folder_name(profile))
+    found = set()
+    for name in names - {""}:
+        found |= set(wl.episode_files(os.path.join(folder, name)))
+    return found
+
+
+def acknowledge_downloaded(entries=None, download_dir=None):
+    """Mark as taken the new episodes that are already downloaded, so a show
+    downloaded from the Downloader stops being "new" in the Watchlist (and
+    isn't offered or announced again). Returns the urls that changed."""
+    changed = []
+    for entry in entries if entries is not None else get_watchlist():
+        try:
+            new_seen = seen_after_downloads(entry, downloaded_episodes(entry, download_dir))
+        except Exception:
+            continue                     # an unreadable folder: leave it as it was
+        if new_seen is None or new_seen == entry.get("seen_max"):
+            continue
+        latest = int(entry.get("latest_max") or 0)
+        update_watch(entry["url"], seen_max=new_seen, new_count=max(0, latest - new_seen),
+                     notified_max=max(new_seen, int(entry.get("notified_max") or 0)))
+        changed.append(entry["url"])
+    return changed
+
+
+def torrent_names(entry):
+    """([names to search the torrent sites for], season) for a followed anime:
+    its profile's names (core/torrent.show_names) when it has one, its title."""
+    from core import torrent
+    from utils.config import sites_data, config_lock
+    from ui.week_board import profile_for
+    title = entry.get("title") or ""
+    with config_lock:
+        profiles = dict(sites_data)
+    profile = profile_for(entry, profiles)
+    names, season = torrent.show_names(profile) if profile else ([], torrent.season_of(title))
+    if title and title not in names:
+        names.append(title)
+    return names, season
+
+
+def torrent_latest(entry, site_max):
+    """The newest episode out, counting torrents released before the website
+    has the episode; `site_max` when there's none, or no way to ask."""
+    try:
+        from core import torrent
+        names, season = torrent_names(entry)
+        return torrent.newest_on_torrent(names, season, site_max) if names else site_max
+    except Exception:
+        return site_max                  # a torrent look-up never breaks the check
+
+
+def is_torrent_only(entry):
+    """A followed show no download site has (followed from Search by its AniList
+    page): checked on AniList and the torrent sites, downloaded from torrents."""
+    from core.anilist_search import anilist_id_of
+    return anilist_id_of((entry or {}).get("url")) is not None
+
+
+def on_anilist(entry):
+    """A followed show checked through AniList and the torrent sites: one kept by
+    its AniList page, or one on a site that was matched to its AniList entry
+    (core/anilist_link.py). Its site, if it has one, is the fallback."""
+    from core.anilist_search import anilist_of
+    return anilist_of(entry) is not None
+
+
+def has_site(entry):
+    """A followed show with a download site's page (not only its AniList page)."""
+    url = (entry or {}).get("url") or ""
+    return url.startswith("http") and not is_torrent_only(entry)
+
+
+# An aired episode no torrent seeds yet: after this long the show's site is read
+# for it. The groups are usually out within the hour; a show they skip, or one
+# whose torrent is named in a way the search can't find, still comes through.
+SITE_FALLBACK_HOURS = 4
+
+
+def site_check_due(entry, latest, aired, now=None):
+    """(read the site now, the entry's new site_wait_since) for a show checked on
+    AniList that has a site too. The site is read when the show has no episode
+    link from it yet (its first check, so downloads can fall back to it), when
+    AniList and the torrents told nothing, and when an aired episode has had no
+    torrent for SITE_FALLBACK_HOURS -- counted from the check that first saw it."""
+    now = time.time() if now is None else now
+    waiting = entry.get("site_wait_since")
+    if not has_site(entry):
+        return False, None
+    if not entry.get("latest_template") or latest is None:
+        return True, waiting
+    if aired is None or latest >= aired:
+        return False, None
+    if not waiting:
+        return False, now
+    return now - float(waiting) >= SITE_FALLBACK_HOURS * 3600, waiting
+
+
+def pending_download(w):
+    """(title, template, domain, latest, episodes_str) for an entry with new
+    episodes it can download, or None. The one test of "has something to
+    download": the row's Download new, its group and "Download all new (N)" all
+    ask it, so the header button never disagrees with the rows under it.
+
+    A torrent-only show's episode link is its own AniList page (what its check
+    stores), so one not yet re-checked still downloads."""
+    seen = w.get("seen_max") or 0
+    latest = w.get("latest_max") or 0
+    template = w.get("latest_template") or (w.get("url", "") if is_torrent_only(w) else "")
+    if not template or latest <= seen or int(w.get("new_count", 0) or 0) <= 0:
+        return None
+    episodes_str = f"{seen + 1}-{latest}" if latest > seen + 1 else str(latest)
+    return (w.get("title", "Anime"), template, w.get("domain", ""), latest, episodes_str)
+
+
+# A show AniList gives no episode count for, followed: how far up the first
+# check asks the torrent sites, one episode at a time.
+FIRST_PROBE = 30
+
+
+def check_torrent_only(entry, media_of=None, out=None):
+    """(newest episode out, what AniList said) for a show checked on AniList (one
+    no site has, or one matched to its AniList entry), or (None, ...) when
+    nothing could be learned. What AniList said: {"torrent_names",
+    "release_day", "cover_url", "aired"}; the first two are kept on the entry,
+    "aired" (the episodes AniList says are out, or None) is for site_check_due.
+
+    The first check takes the episodes aired so far as seen, as a site's first
+    check takes the episodes it lists. After that a new episode is one AniList
+    says has aired AND a torrent seeds: aired alone isn't downloadable yet. The
+    newest aired is asked first -- usually the only question, where counting up
+    from the last one found asked once per episode (16 after a season away).
+    `out(ep)`: tests; is episode `ep` on torrent (raises when nobody answers)."""
+    from core import anilist_search as al, torrent
+    before = int(entry.get("latest_max") or 0)
+    try:
+        m = (media_of or al.media)(al.anilist_of(entry))
+    except Exception:
+        m = None
+    info, names = {}, list(entry.get("torrent_names") or [])
+    if m is not None:
+        names = al.names_of(m) or names
+        cover = m.get("coverImage") or {}
+        info = {"torrent_names": names, "release_day": al.release_day(m),
+                "cover_url": cover.get("extraLarge") or cover.get("large") or ""}
+    names = names or [entry.get("title") or ""]
+    season = torrent.season_of(names[0])
+    search = list(names)
+    if has_site(entry) and out is None:
+        # A show on a site: its profile's names too (what its downloads search).
+        try:
+            search += [n for n in torrent_names(entry)[0] if n not in search]
+        except Exception:
+            pass
+    is_out = out or (lambda ep: torrent.episode_out(search, season, ep))
+    aired = al.aired_episodes(m) if m is not None else None
+    if m is not None:
+        info["aired"] = aired
+
+    def upward(start, most):
+        """Counting up from `start` while each next episode is out."""
+        ep = start
+        while ep - start < most:
+            try:
+                if not is_out(ep + 1):
+                    break
+            except Exception:
+                break
+            ep += 1
+        return ep
+
+    if entry.get("seen_max") is None:
+        if aired is not None:
+            return aired, info
+        # AniList doesn't say how many are out (no schedule, on hiatus): what
+        # the torrents have is the baseline.
+        return (upward(0, FIRST_PROBE) if m is not None else None), info
+    if aired is None:
+        latest = upward(before, 3)
+        # AniList unreachable and no torrent newer: nothing learned, as a site
+        # that couldn't be loaded.
+        return (None if m is None and latest <= before else latest), info
+    for ep in range(aired, before, -1):
+        try:
+            if is_out(ep):
+                return ep, info
+        except Exception:
+            break                                 # nobody answered: nothing new learned
+    return before, info
+
+
 def _play_notify_sound():
     """Play the app's finish sound to signal new episodes (best-effort, non-blocking)."""
     global _last_notify_sound_time
@@ -181,14 +418,83 @@ class WatchlistCheckThread(QThread):
     """Re-detect the current episode count for followed anime and report which have
     grown since they were last acknowledged. Reuses the search detection engine."""
     entry_status = pyqtSignal(str, str)                       # (url, live status text)
-    entry_done = pyqtSignal(str, int, int, str, bool)         # (url, latest_max, new_count, template, first_time)
+    # (url, latest_max, new_count, template, first_time, site_max): latest_max
+    # counts the episodes out on torrent; site_max what the website has.
+    entry_done = pyqtSignal(str, int, int, str, bool, int)
+    # (url, {"torrent_names", "release_day"}): what AniList says of a show no site has
+    entry_info = pyqtSignal(str, dict)
     all_done = pyqtSignal(int)                                # total new episodes found
 
-    def __init__(self, entries):
+    def __init__(self, entries, torrent_check=None):
         super().__init__()
         self.entries = entries
+        self.torrent_check = torrent_check or check_torrent_only   # tests: entry -> (latest, info)
 
     MAX_PARALLEL = 3
+
+    @staticmethod
+    def _poster(url, link):
+        """AniList's poster stored for the Watchlist (_persist_cover), or ""."""
+        from PyQt6.QtGui import QImage
+        from core.anilist_search import _request
+        try:
+            img = QImage()
+            if not img.loadFromData(_request(link, timeout=8)):
+                return ""
+        except Exception:
+            return ""
+        return _persist_cover(url, img)
+
+    def _check_torrent_only(self, w, add, now=None):
+        """A show checked on AniList: AniList and the torrent sites, no browser.
+        Returns the newest episode they found (None: nothing learned) when the
+        show's site is to be read as well (site_check_due); the site check then
+        finishes the entry. Else the entry is finished here and None returned."""
+        url = w.get("url", "")
+        self.entry_status.emit(url, "Checking torrents…")
+        latest, info = self.torrent_check(w)
+        if self.isInterruptionRequested():
+            return None
+        info = dict(info or {})
+        aired = info.pop("aired", None)
+        link = info.pop("cover_url", "")
+        if link and _cover_is_missing(w):
+            # Followed before Search's poster had loaded: AniList's, once.
+            path = self._poster(url, link)
+            if path:
+                info["cover"] = path
+        read_site, waiting = site_check_due(w, latest, aired, now)
+        if has_site(w) and waiting != w.get("site_wait_since"):
+            info["site_wait_since"] = waiting
+        if info:
+            self.entry_info.emit(url, info)
+        if read_site:
+            return {"latest": latest}
+        if latest is None:
+            self.entry_status.emit(url, "Check failed")
+            return None
+        if has_site(w):
+            # The site wasn't read: its episode link and count stay as they were.
+            self._finish_with(w, latest, add)
+            return None
+        seen = w.get("seen_max")
+        first_time = seen is None
+        new_count = 0 if first_time else max(0, latest - int(seen))
+        add(new_count)
+        # Its AniList page is its episode link: what "Download new" hands over.
+        self.entry_done.emit(url, latest, new_count, url, first_time, latest)
+        return None
+
+    def _finish_with(self, w, latest, add):
+        """Finish a show on a site from AniList's and the torrents' answer alone
+        (its site couldn't be read): its episode link and site count stay."""
+        url = w.get("url", "")
+        seen = w.get("seen_max")
+        first_time = seen is None
+        new_count = 0 if first_time else max(0, latest - int(seen))
+        add(new_count)
+        self.entry_done.emit(url, latest, new_count, w.get("latest_template") or "", first_time,
+                             int(w.get("site_max") or 0))
 
     def run(self):
         import queue as _queue
@@ -196,7 +502,35 @@ class WatchlistCheckThread(QThread):
         from concurrent.futures import ThreadPoolExecutor
         from ui.search_tab import AnimeDetailsThread, _make_headless_driver
 
-        entries = list(self.entries)
+        total = [0]
+        total_lock = threading.Lock()
+
+        def add(n):
+            with total_lock:
+                total[0] += n
+
+        # Shows on AniList first (one request, and a torrent search once an
+        # episode has aired); the site is read only for those that need it.
+        # floors: url -> newest episode AniList and the torrents found.
+        entries, floors = [], {}
+        for w in self.entries:
+            if self.isInterruptionRequested():
+                break
+            if not on_anilist(w):
+                entries.append(w)
+                continue
+            try:
+                site = self._check_torrent_only(w, add)
+            except Exception:
+                site = {"latest": None} if has_site(w) else None
+                if site is None:
+                    self.entry_status.emit(w.get("url", ""), "Check failed")
+            if site is not None:
+                entries.append(w)
+                floors[w.get("url", "")] = site["latest"]
+        if not entries:
+            self.all_done.emit(total[0])
+            return
         n = min(self.MAX_PARALLEL, len(entries)) or 1
 
         # A small pool of lean, short-lived headless browsers -- each worker borrows
@@ -211,11 +545,13 @@ class WatchlistCheckThread(QThread):
             except Exception:
                 break
         if not drivers:
-            self.all_done.emit(0)
+            # No browser: a show checked on AniList still has what that found.
+            for w in entries:
+                floor = floors.get(w.get("url", ""))
+                if floor is not None:
+                    self._finish_with(w, int(floor), add)
+            self.all_done.emit(total[0])
             return
-
-        total = [0]
-        total_lock = threading.Lock()
 
         def check(w):
             if self.isInterruptionRequested():
@@ -234,24 +570,53 @@ class WatchlistCheckThread(QThread):
                 pool.put(drv)
             if self.isInterruptionRequested():
                 return
-            if not reached:
-                # Couldn't load (network/blocked) -> leave the entry untouched.
+            prior = w.get("site_max") if w.get("site_max") is not None else w.get("latest_max")
+            if reached and not found and int(prior or 0) > 0:
+                # A page that had episodes and now lists none didn't load: witanime's
+                # fast path answers [] for any error (offline, Cloudflare). Taken as
+                # "0 episodes", it wiped the show's new episodes and episode link
+                # until the next check, and dated them anew on the week board.
+                reached = False
+            if reached:
+                # Page reached. Empty = the anime exists but has no episodes yet -> treat
+                # as 0 so we baseline it and notify once the first episode drops.
+                if found:
+                    current = max(found, key=lambda e: e.get("max_ep", 0))
+                    site_max = int(current.get("max_ep", 0))
+                    template = current.get("template", "")
+                else:
+                    site_max, template = 0, ""
+            else:
+                # The site couldn't be loaded: a torrent can still say the next
+                # episode is out, counted from the newest the site had last time.
+                site_max = int(w.get("site_max") or w.get("latest_max") or 0)
+                template = w.get("latest_template") or ""
+            # The groups often release before the site has the episode: ask
+            # Nyaa and Torrentio for the next ones too -- or, for a show checked
+            # on AniList, take what that check found (floors).
+            latest_max = site_max
+            if url in floors:
+                if floors[url] is not None:
+                    latest_max = max(latest_max, int(floors[url]))
+            elif site_max and w.get("seen_max") is not None and not self.isInterruptionRequested():
+                self.entry_status.emit(url, "Checking torrents…")
+                latest_max = torrent_latest(w, site_max)
+            # An episode found on torrent last time is still out, even if its
+            # seeders have gone and the site hasn't caught up.
+            before, before_site = int(w.get("latest_max") or 0), w.get("site_max")
+            if before_site is not None and before > int(before_site) and before > site_max:
+                latest_max = max(latest_max, before)
+            if self.isInterruptionRequested():
+                return
+            if not reached and latest_max <= int(w.get("latest_max") or 0):
+                # Nothing learned -> leave the entry untouched.
                 self.entry_status.emit(url, "Check failed")
                 return
-            # Page reached. Empty = the anime exists but has no episodes yet -> treat
-            # as 0 so we baseline it and notify once the first episode drops.
-            if found:
-                current = max(found, key=lambda e: e.get("max_ep", 0))
-                latest_max = int(current.get("max_ep", 0))
-                template = current.get("template", "")
-            else:
-                latest_max, template = 0, ""
             seen = w.get("seen_max")
             first_time = seen is None
             new_count = 0 if first_time else max(0, latest_max - int(seen))
-            with total_lock:
-                total[0] += new_count
-            self.entry_done.emit(url, latest_max, new_count, template, first_time)
+            add(new_count)
+            self.entry_done.emit(url, latest_max, new_count, template, first_time, site_max)
 
         try:
             with ThreadPoolExecutor(max_workers=len(drivers)) as ex:
@@ -262,6 +627,73 @@ class WatchlistCheckThread(QThread):
                 except Exception: pass
 
         self.all_done.emit(total[0])
+
+
+class AniListLinkThread(QThread):
+    """Ties the followed and saved shows still kept by their site alone to their
+    AniList entries (core/anilist_link.link_all), so they're checked there."""
+    done = pyqtSignal(list, list)          # Watchlist urls tied, Library urls tied
+
+    def __init__(self, link_all=None):
+        super().__init__()
+        self.link_all = link_all
+
+    def run(self):
+        from core import anilist_link
+        try:
+            watch, library = (self.link_all or anilist_link.link_all)(stop=self.isInterruptionRequested)
+        except Exception:
+            watch, library = [], []
+        self.done.emit(watch, library)
+
+
+class AwaitingSubsThread(QThread):
+    """Torrent episodes set aside for want of Arabic subtitles (utils/
+    awaiting_subs.py): checked again, and swapped in for the website's episode
+    once they have some."""
+    done = pyqtSignal(object)              # awaiting_subs.swap_all's result
+
+    def __init__(self, download_dir, swap=None):
+        super().__init__()
+        self.download_dir, self.swap = download_dir, swap
+
+    def run(self):
+        from utils import awaiting_subs
+        try:
+            out = (self.swap or awaiting_subs.swap_all)(self.download_dir, stop=self.isInterruptionRequested)
+        except Exception:
+            out = {"swapped": [], "given_up": []}
+        self.done.emit(out)
+
+
+_awaiting_thread = [None]
+
+
+def check_awaiting_subs(parent, download_dir=None):
+    """Start AwaitingSubsThread when episodes are waiting (and it isn't running).
+    A swap is told with an InfoBar on `parent`'s window. True when started."""
+    from utils import awaiting_subs
+    folder = download_dir if download_dir is not None else app_settings.get("download_dir", "")
+    th = _awaiting_thread[0]
+    if not folder or not awaiting_subs.load(folder) or (th is not None and th.isRunning()):
+        return False
+    th = AwaitingSubsThread(folder)
+
+    def done(out):
+        if out["swapped"] and parent is not None:
+            from utils.storage import episode_spec
+            shows = {}
+            for profile, ep in out["swapped"]:
+                shows.setdefault(profile, []).append(ep)
+            what = "; ".join(f"{p} Ep {episode_spec(eps)}" for p, eps in shows.items())
+            InfoBar.success("Arabic subtitles found",
+                            f"{what}: the torrent episode with subtitles replaced the website's "
+                            "(that one is in the Recycle Bin).",
+                            position=InfoBarPosition.TOP, duration=7000, parent=parent.window())
+    th.done.connect(done)
+    _awaiting_thread[0] = th
+    th.start()
+    return True
 
 
 class ScheduleThread(QThread):
@@ -412,11 +844,38 @@ class CloudSettingsDialog(MessageBoxBase):
         self.viewLayout.addWidget(self.hintLabel)
 
         self.widget.setMinimumWidth(480)
-        self.yesButton.setText("Save & Connect")
+        self.yesButton.setText("Save and connect")   # a lone "&" is a shortcut mark: "Save _Connect"
         self.cancelButton.setText("Cancel")
 
 
-class WatchCard(SimpleCardWidget):
+COVER_W, COVER_H = 60, 84       # a row's poster, as Anime news
+
+
+def status_words(entry):
+    """(words, colour) under a followed anime's name (design A's Watchlist):
+    "2 new episodes, up to episode 12" in mint, "Up to date, episode 10"."""
+    seen = entry.get("seen_max")
+    latest = entry.get("latest_max")
+    new_count = int(entry.get("new_count", 0) or 0)
+    # Out on torrent before the website has it (a show no site has always is).
+    site = entry.get("site_max")
+    where = ", on torrent" if (site is not None and int(latest or 0) > int(site)
+                               and not is_torrent_only(entry)) else ""
+    if new_count > 1:
+        return f"{new_count} new episodes, up to episode {latest}{where}", t.MINT
+    if new_count == 1:
+        return f"New: episode {latest}{where}", t.MINT
+    if seen is None:
+        return "Not checked yet", t.MUTED
+    if not seen:
+        return "No episodes yet, watching for the first one", t.MUTED
+    return f"Up to date, episode {seen}", t.MUTED
+
+
+class WatchCard(t.HoverRow):
+    """One followed anime (design A's .w-wr): its poster, name, what's new and
+    where it comes from; Download new when there is something, Check when not,
+    and ⋯ for the rest."""
     check_one = pyqtSignal(str)                  # url
     remove_one = pyqtSignal(str)                 # url
     download_new = pyqtSignal(str)               # url
@@ -425,189 +884,232 @@ class WatchCard(SimpleCardWidget):
     def __init__(self, entry, parent=None):
         super().__init__(parent)
         self.url = entry.get("url", "")
-        self.setFixedHeight(104)
-
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 10, 16, 10)
-        root.setSpacing(14)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(20)
 
         # Poster (rounded corners), or the placeholder tile if none stored.
         poster = QLabel()
-        poster.setFixedSize(56, 84)
+        poster.setFixedSize(COVER_W, COVER_H)
         poster.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        poster.setStyleSheet("background: transparent;")
         cover = entry.get("cover", "")
         held = _saved_covers.get(cover) if cover else None
         if held is not None:
             from ui.styles import rounded_from_image
-            pix = rounded_from_image(held, 56, 84, 6)
+            pix = rounded_from_image(held, COVER_W, COVER_H, 12)
         else:
-            pix = rounded_pixmap(cover, 56, 84, 6) if cover else None
+            pix = rounded_pixmap(cover, COVER_W, COVER_H, 12) if cover else None
         if pix is None:
             from ui.styles import placeholder_poster
-            pix = placeholder_poster(56, 84, 6)
+            pix = placeholder_poster(COVER_W, COVER_H, 12)
         poster.setPixmap(pix)
-        # Same flag as the Search cards, scaled down to this 56px poster.
+        # Same flag as the Search cards, scaled down to this poster.
         self.lbl_movie = None
         if is_movie_link(entry.get("url", "")):
             from ui.styles import add_movie_badge
-            self.lbl_movie = add_movie_badge(poster, font_px=7, padding="1px 3px", offset=3)
-        root.addWidget(poster)
+            self.lbl_movie = add_movie_badge(poster, font_px=9, padding="1px 5px", offset=4)
+        root.addWidget(poster, 0, Qt.AlignmentFlag.AlignVCenter)
 
         info = QVBoxLayout()
-        info.setSpacing(2)
-        title = QLabel(display_title(entry.get("title", "Anime")))
-        title.setFont(QFont("Segoe UI Variable", 11, QFont.Weight.Bold))
-        title.setStyleSheet("color: #ffffff; background: transparent;")
-        info.addWidget(title)
-
-        self.lbl_status = QLabel("")
-        self.lbl_status.setStyleSheet("background: transparent; font-size: 12px;")
+        info.setSpacing(5)
+        root.addLayout(info, 1)
+        info.addStretch(1)
+        info.addWidget(t.Elided(display_title(entry.get("title", "Anime")), 17, 700))
+        self.lbl_status = t.label("", 14, 600, t.MUTED)
+        self.lbl_status.setMinimumWidth(1)
         info.addWidget(self.lbl_status)
 
-        # Website: favicon + name without the TLD, same as the Search tab's dropdown.
-        # Entries followed before the domain was stored (and any written with it
-        # blank) fall back to the host of the anime URL rather than showing nothing.
+        # Website: favicon + name without the TLD, same as the Search tab's
+        # dropdown, and the day it comes out. Entries followed before the domain
+        # was stored fall back to the host of the anime URL.
         domain = entry.get("domain") or extract_domain(entry.get("url", ""))
         site = QHBoxLayout()
         site.setContentsMargins(0, 0, 0, 0)
         site.setSpacing(6)
-        favicon = QLabel()
-        favicon.setFixedSize(SITE_BADGE_PX, SITE_BADGE_PX)
-        favicon.setStyleSheet("background: transparent;")
-        favicon.setPixmap(site_icon(domain).pixmap(SITE_BADGE_PX, SITE_BADGE_PX))
+        # A show no site has comes from torrents: it says so instead of a site.
+        torrent_only = is_torrent_only(entry)
+        icon = FIF.CLOUD_DOWNLOAD.icon() if torrent_only else site_icon(domain)
+        favicon = t.IconView(icon, SITE_BADGE_PX)
         site.addWidget(favicon)
-        sub = QLabel(site_display_name(domain))
-        sub.setStyleSheet("color: #777777; background: transparent; font-size: 11px;")
-        site.addWidget(sub)
+        from core.schedule import DAY_LABELS
+        day = entry.get("release_day") or ""
+        where = "Torrent" if torrent_only else site_display_name(domain)
+        if day:
+            where += "  ·  " + ("Airs today" if day == _today_key() else f"{DAY_LABELS.get(day, day)}s")
+        self.lbl_site = t.label(where, 13, 400, t.FAINT)
+        self.lbl_site.setMinimumWidth(1)
+        site.addWidget(self.lbl_site)
         site.addStretch(1)
         info.addLayout(site)
+        info.addStretch(1)
 
-        root.addLayout(info, 1)
-
-        self.btn_download = PrimaryPushButton(FIF.DOWNLOAD, "Download new")
-        self.btn_download.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_download.clicked.connect(lambda: self.download_new.emit(self.url))
-        root.addWidget(self.btn_download)
-
+        acts = QHBoxLayout()
+        acts.setSpacing(6)
+        root.addLayout(acts)
         # Only worth showing when there is an actual choice to make (2+ new episodes).
-        self.btn_select = PushButton(FIF.CHECKBOX, "Select episodes")
-        self.btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select = t.fluent_button(PushButton("Select episodes"), level=3)
         self.btn_select.setToolTip("Pick which of the new episodes to download")
         self.btn_select.clicked.connect(lambda: self.select_episodes.emit(self.url))
-        root.addWidget(self.btn_select)
-
-        self.btn_check = PushButton(FIF.SYNC, "Check")
-        self.btn_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        acts.addWidget(self.btn_select)
+        self.btn_download = t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Download new"), "primary")
+        self.btn_download.clicked.connect(lambda: self.download_new.emit(self.url))
+        acts.addWidget(self.btn_download)
+        self.btn_check = t.fluent_button(PushButton(FIF.SYNC, "Check"), level=3)
+        self.btn_check.setToolTip("Look for new episodes of this anime now")
         self.btn_check.clicked.connect(lambda: self.check_one.emit(self.url))
-        root.addWidget(self.btn_check)
-
-        btn_remove = ToolButton(FIF.DELETE, self)
-        btn_remove.setObjectName("Danger")
-        apply_danger_style(btn_remove)
-        btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_remove.setFixedSize(40, 40)
-        btn_remove.setToolTip("Stop following")
-        btn_remove.clicked.connect(lambda: self.remove_one.emit(self.url))
-        root.addWidget(btn_remove)
+        acts.addWidget(self.btn_check)
+        more = t.fluent_tool(ToolButton(FIF.MORE), level=3)
+        more.setToolTip("Check now, or stop following")
+        more.setAccessibleName("More")
+        more.clicked.connect(lambda: self._menu(more))
+        acts.addWidget(more)
 
         self.apply_entry(entry)
 
+    def _menu(self, anchor):
+        from qfluentwidgets import Action, RoundMenu
+        menu = RoundMenu(parent=self)
+        check = Action(FIF.SYNC, "Check now")
+        check.triggered.connect(lambda: self.check_one.emit(self.url))
+        menu.addAction(check)
+        menu.addSeparator()
+        stop = Action(FIF.DELETE, "Stop following")
+        stop.triggered.connect(lambda: self.remove_one.emit(self.url))
+        menu.addAction(stop)
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    @property
+    def has_new(self):
+        return int(self._entry.get("new_count", 0) or 0) > 0
+
     def apply_entry(self, entry):
-        seen = entry.get("seen_max")
-        latest = entry.get("latest_max")
+        self._entry = entry
+        words, color = status_words(entry)
+        self._paint_status(words, color)
         new_count = int(entry.get("new_count", 0) or 0)
-        if new_count > 0:
-            self.lbl_status.setText(f"🔔 {new_count} new episode{'s' if new_count != 1 else ''}!  "
-                                    f"(up to ep {latest})")
-            self.lbl_status.setStyleSheet("color: #51cf66; background: transparent; "
-                                          "font-size: 12px; font-weight: bold;")
-            self.btn_download.setEnabled(True)
-            self.btn_download.setVisible(True)
-        else:
-            self.lbl_status.setStyleSheet("color: #999999; background: transparent; font-size: 12px;")
-            if seen is None:
-                self.lbl_status.setText("Not checked yet")
-            elif not seen:
-                self.lbl_status.setText("✓ No episodes yet — watching for the first one")
-            else:
-                self.lbl_status.setText(f"✓ Up to date  (ep {seen})")
-            # Hidden rather than greyed out: a disabled button on every up-to-date
-            # card was noise, and made the one card that DID have something new
-            # harder to spot.
-            self.btn_download.setEnabled(False)
-            self.btn_download.setVisible(False)
+        can = pending_download(entry) is not None
+        # Download new when there is something; Check when there isn't. Hidden
+        # rather than greyed out: a disabled button on every up-to-date row was
+        # noise, and made the one row that DID have something new harder to spot.
+        # New episodes with no link to fetch them from (a site page with none
+        # yet) get Check: Download new there only said "Nothing New".
+        self.btn_download.setEnabled(can)
+        self.btn_download.setVisible(can)
+        self.btn_check.setVisible(not can)
         # With a single new episode there is nothing to choose between.
-        self.btn_select.setVisible(new_count > 1)
+        self.btn_select.setVisible(can and new_count > 1)
+
+    def _paint_status(self, words, color):
+        self.lbl_status.setText(words)
+        self.lbl_status.setStyleSheet(
+            f"background: transparent; color: {color}; font-family: {t.css_family()};"
+            " font-size: 14px; font-weight: 600;")
 
     def set_status_text(self, text):
-        self.lbl_status.setText(text)
-        self.lbl_status.setStyleSheet("color: #f39c12; background: transparent; font-size: 12px;")
+        self._paint_status(text, t.AMBER)
 
 
 class WatchlistWidget(QWidget):
     # (title, template, domain, max_ep, episodes_str) -> create/refresh profile + download
-    download_new_signal = pyqtSignal(str, str, str, int, str)
+    # + the release picked (core.torrent.preference), "website", or None (_choose_release)
+    download_new_signal = pyqtSignal(str, str, str, int, str, object)
     download_all_signal = pyqtSignal(list)  # [(title, template, domain, max_ep, episodes_str), ...]
     new_episodes_found = pyqtSignal(int)   # total new episodes -> main window opens this tab
     webhook_changed = pyqtSignal(str)     # notifies when Discord webhook is edited
+    # The cloud registration's answer, from its thread: (ok, message). A
+    # QTimer.singleShot there never ran (that thread has no event loop), so the
+    # switch said "Registering…" for ever and a failure left it on.
+    cloud_answered = pyqtSignal(bool, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.cloud_answered.connect(self._on_cloud_answer)
         self._cards = {}          # url -> WatchCard
-        self._day_headers = []    # release-day group headings, rebuilt with the cards
         self._check_thread = None
         self._schedule_thread = None
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(12)
+        # Design A (ui/theme.py), as the Library and Anime news: the page on its
+        # own ground, all of it scrolling; the heading with its two actions, then
+        # New episodes and Up to date, each on a sheet.
+        t.page_ground(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = SmoothScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        self.host = QWidget()
+        self.host.setStyleSheet("background: transparent;")
+        page = QVBoxLayout(self.host)
+        page.setContentsMargins(28, 4, 28, 48)
+        page.setSpacing(0)
+        self.scroll.setWidget(self.host)
+        outer.addWidget(self.scroll)
 
         header = QHBoxLayout()
-        title = QLabel("Watchlist")
-        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
-        title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
-        title.setStyleSheet("color: #ffffff; background: transparent;")
-        header.addWidget(title)
-        header.addStretch()
-
+        header.setContentsMargins(0, 16, 0, 18)
+        header.setSpacing(10)
+        heading = QVBoxLayout()
+        heading.setSpacing(8)
+        heading.addWidget(t.label("Watchlist", 36, 800))
+        heading.addWidget(t.label("New episodes of the shows you follow. Checked when the app starts.",
+                                  15, 400, t.MUTED))
+        header.addLayout(heading, 1)
         self.spinner = IndeterminateProgressRing()
         self.spinner.setFixedSize(24, 24)
         self.spinner.hide()
-        header.addWidget(self.spinner)
-
-        self.btn_download_all = PrimaryPushButton(FIF.DOWNLOAD, "Download all new")
-        self.btn_download_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_download_all.setToolTip("Download the new episodes of every followed anime, one after another")
-        self.btn_download_all.clicked.connect(self.download_all_new)
-        header.addWidget(self.btn_download_all)
-
-        self.btn_check_all = PushButton(FIF.SYNC, "Check all now")
-        self.btn_check_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        header.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignBottom)
+        self.btn_check_all = t.fluent_button(PushButton(FIF.SYNC, "Check all now"), level=0)
         self.btn_check_all.setToolTip("Check every followed anime, not just the ones airing today")
         self.btn_check_all.clicked.connect(self.check_all)
-        header.addWidget(self.btn_check_all)
-        root.addLayout(header)
+        header.addWidget(self.btn_check_all, 0, Qt.AlignmentFlag.AlignBottom)
+        self.btn_download_all = t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Download all new"),
+                                                "primary")
+        self.btn_download_all.setToolTip("Download the new episodes of every followed anime, one after another")
+        self.btn_download_all.clicked.connect(self.download_all_new)
+        header.addWidget(self.btn_download_all, 0, Qt.AlignmentFlag.AlignBottom)
+        page.addLayout(header)
 
-        sub = QLabel("Follow anime from the Search tab. On launch the app checks the ones "
-                     "airing today; use Check all now for the rest.")
-        sub.setStyleSheet("color: #999999; background: transparent;")
-        root.addWidget(sub)
+        # Two groups: what has something to download, and the rest.
+        self._groups = {}
+        for key, title in (("new", "New episodes"), ("rest", "Up to date")):
+            heading = t.label(title, 18, 700)
+            sheet = QFrame()
+            sheet.setObjectName("WatchlistSheet")
+            t.rounded_panel(sheet, "SHEET", 24)
+            rows = QVBoxLayout(sheet)
+            rows.setContentsMargins(8, 8, 8, 10)
+            rows.setSpacing(0)
+            page.addWidget(heading)
+            page.addSpacing(12)
+            page.addWidget(sheet)
+            page.addSpacing(28)
+            self._groups[key] = (heading, sheet, rows)
 
-        # Cloud Notification Settings Card (syncs with cloud service for alerts when PC is off)
+        self.empty = t.label("You're not following any anime yet.\n\n"
+                             "Open Search, load an anime, and press the heart to follow it.",
+                             14, 400, t.MUTED, wrap=True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setStyleSheet(self.empty.styleSheet() + " padding: 40px 24px;")
+        self.empty_sheet = QFrame()
+        self.empty_sheet.setObjectName("WatchlistEmpty")
+        t.rounded_panel(self.empty_sheet, "SHEET", 24)
+        QVBoxLayout(self.empty_sheet).addWidget(self.empty)
+        page.addWidget(self.empty_sheet)
+
+        # Cloud Notification Settings Card (syncs with cloud service for alerts
+        # when PC is off). Settings shows it (settings_tab.flatten_cloud_card).
         self.cloud_card = SimpleCardWidget()
         self.cloud_card.setFixedHeight(54)
         c_layout = QHBoxLayout(self.cloud_card)
         c_layout.setContentsMargins(14, 6, 14, 6)
         c_layout.setSpacing(12)
 
-        lbl_cloud_ico = QLabel("☁️")
-        lbl_cloud_ico.setStyleSheet("font-size: 18px; background: transparent;")
-        c_layout.addWidget(lbl_cloud_ico)
-
         c_info = QVBoxLayout()
         c_info.setSpacing(1)
         lbl_cloud_t = QLabel("Discord notifications while your PC is off")
-        lbl_cloud_t.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.Bold))
+        lbl_cloud_t.setFont(t.font(13, 700))
         lbl_cloud_t.setStyleSheet("color: #ffffff; background: transparent;")
         c_info.addWidget(lbl_cloud_t)
 
@@ -627,25 +1129,13 @@ class WatchlistWidget(QWidget):
         self.switch_cloud.setChecked(bool(app_settings.get("cloud_notify_enabled", False)))
         self.switch_cloud.checkedChanged.connect(self._on_cloud_toggle)
         c_layout.addWidget(self.switch_cloud)
+        # Settings sets this to show its own webhook field when the switch is
+        # turned on with no webhook yet (instead of the dialog).
+        self.ask_webhook = None
+        self._cloud_webhook = app_settings.get("discord_webhook", "")   # the one registered
 
-        root.addWidget(self.cloud_card)
-
-        self.scroll = SmoothScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
-        self.host = QWidget()
-        self.host.setStyleSheet("background: transparent;")
-        self.col = QVBoxLayout(self.host)
-        self.col.setSpacing(10)
-        self.col.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.scroll.setWidget(self.host)
-        root.addWidget(self.scroll, 1)
-
-        self.empty = QLabel("You're not following any anime yet.\n\n"
-                            "Open Search, load an anime, and press the heart to follow it.")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet("color: #888888; background: transparent; font-size: 14px;")
-        self.col.addWidget(self.empty)
+        page.addWidget(self.cloud_card)
+        page.addStretch(1)
 
         self.refresh_cards()
         self._update_cloud_ui()
@@ -653,66 +1143,72 @@ class WatchlistWidget(QWidget):
     # ---- data <-> cards ----
     def refresh_cards(self):
         self._update_cloud_ui()
-        # Drop old cards.
+        # Hidden and deleted in place: setParent(None) made each old row a
+        # parentless top-level widget until deleteLater ran.
         for c in self._cards.values():
-            c.setParent(None)
+            c.hide()
             c.deleteLater()
         self._cards.clear()
 
+        acknowledge_downloaded()         # downloaded from the Downloader: not new anymore
         entries = get_watchlist()
-        self.empty.setVisible(not entries)
+        self.empty_sheet.setVisible(not entries)
         pending = sum(1 for e in entries if self._pending_download(e) is not None)
         self.btn_download_all.setEnabled(pending > 0)
         self.btn_download_all.setText(
             f"Download all new ({pending})" if pending else "Download all new")
-        # Drop old day headers too -- they are rebuilt with the cards below.
-        for h in self._day_headers:
-            h.setParent(None)
-            h.deleteLater()
-        self._day_headers.clear()
 
-        # Group by release day: today first, then the days coming up, with
-        # unscheduled titles last.
-        from core.schedule import DAY_LABELS
-        buckets = {}
-        for e in entries:
-            buckets.setdefault(e.get("release_day") or "", []).append(e)
+        # Within each group: today first, then the days coming up, unscheduled last.
         today = _today_key()
-        ordered = [(d, buckets[d]) for d in days_from_today(today) if d in buckets]
-        if "" in buckets:
-            ordered.append(("", buckets[""]))
+        order = {d: i for i, d in enumerate(days_from_today(today))}
+        entries = sorted(entries, key=lambda e: order.get(e.get("release_day") or "", len(order)))
+        counts = {"new": 0, "rest": 0}
+        for e in entries:
+            key = "new" if int(e.get("new_count", 0) or 0) > 0 else "rest"
+            card = WatchCard(e)
+            card.check_one.connect(self.check_one)
+            card.remove_one.connect(self.remove_one)
+            card.download_new.connect(self.on_download_new)
+            card.select_episodes.connect(self.on_select_episodes)
+            self._groups[key][2].addWidget(card)
+            self._cards[e.get("url", "")] = card
+            counts[key] += 1
+        for key, (heading, sheet, _rows) in self._groups.items():
+            heading.setVisible(bool(counts[key]))
+            sheet.setVisible(bool(counts[key]))
+        # Everything up to date: the group says "Following" rather than nothing new.
+        self._groups["rest"][0].setText("Up to date" if counts["new"] else "Following")
 
-        for day, group in ordered:
-            label = DAY_LABELS.get(day, "Day not known yet")
-            if day and day == today:
-                label += "  ·  today"
-            header = QLabel(f"{label}   ({len(group)})")
-            header.setStyleSheet(
-                "color: #FFFFFF; background: transparent; font-size: 17px; "
-                "font-weight: bold; padding: 10px 2px 2px 2px;")
-            self.col.insertWidget(self.col.count() - 1, header)
-            self._day_headers.append(header)
-            for e in group:
-                card = WatchCard(e)
-                card.check_one.connect(self.check_one)
-                card.remove_one.connect(self.remove_one)
-                card.download_new.connect(self.on_download_new)
-                card.select_episodes.connect(self.on_select_episodes)
-                self.col.insertWidget(self.col.count() - 1, card)   # keep empty label last
-                self._cards[e.get("url", "")] = card
 
-    def follow(self, title, url, domain, cover=""):
-        """Add an anime to the watchlist (called from Search) and check it once."""
-        from utils.config import add_watch, update_watch
+    def follow(self, title, url, domain, cover="", replaces=""):
+        """Add an anime to the watchlist (called from Search) and check it once.
+        `replaces`: the show's AniList page. Followed under it (no site had the
+        show), that entry moves to this site page instead of a second one."""
+        from core.anilist_search import anilist_id_of, anilist_of
+        from utils.config import add_watch, update_watch, move_watch
+        if replaces and move_watch(replaces, url, domain):
+            self.refresh_cards()
+            InfoBar.success("Found on the site",
+                            f"'{title}' is on {site_display_name(domain)} too: its episodes still come "
+                            f"from torrents first, with {site_display_name(domain)} as the backup.",
+                            position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+            self._start_check([w for w in get_watchlist()
+                               if (w.get("url") or "").rstrip("/") == url.rstrip("/")])
+            return
         # Match ignoring a trailing slash: restored entries end in "/" while search
-        # links may not, and an exact match would add the same anime twice.
+        # links may not, and an exact match would add the same anime twice. A show
+        # tied to the same AniList entry (followed on its site) is the same show.
+        aid = anilist_id_of(url) or anilist_id_of(replaces)
         existing = next((w for w in get_watchlist()
-                         if (w.get("url") or "").rstrip("/") == url.rstrip("/")), None)
-        added = existing is None and add_watch(
-            {"title": title, "url": url, "domain": domain,
-             "cover": _persist_cover(url, cover),
-             "seen_max": None, "latest_max": None,
-             "latest_template": "", "new_count": 0, "checked": 0})
+                         if (w.get("url") or "").rstrip("/") == url.rstrip("/")
+                         or (aid and anilist_of(w) == aid)), None)
+        entry = {"title": title, "url": url, "domain": domain,
+                 "cover": _persist_cover(url, cover),
+                 "seen_max": None, "latest_max": None,
+                 "latest_template": "", "new_count": 0, "checked": 0}
+        if aid and not anilist_id_of(url):
+            entry["anilist_id"] = aid             # picked on AniList: checked there first
+        added = existing is None and add_watch(entry)
         self.refresh_cards()
         if added:
             InfoBar.success("Now Watching", f"'{title}' added to your Watchlist.",
@@ -770,7 +1266,18 @@ class WatchlistWidget(QWidget):
         self._start_check([w for w in get_watchlist() if w.get("url") == url])
 
     def _start_check(self, entries):
-        if not entries or (self._check_thread and self._check_thread.isRunning()):
+        if not entries:
+            return
+        if self._check_thread and self._check_thread.isRunning():
+            # A follow, or Check on a row, while a check runs: next, once it's
+            # done. Dropped, a new follow said "Not checked yet" for half an hour.
+            queued = getattr(self, "_queued", [])
+            queued += [w.get("url") for w in entries if w.get("url") not in queued]
+            self._queued = queued
+            for w in entries:
+                card = self._cards.get(w.get("url"))
+                if card:
+                    card.set_status_text("Waiting to check…")
             return
         self.spinner.show()
         self.btn_check_all.setEnabled(False)
@@ -780,6 +1287,7 @@ class WatchlistWidget(QWidget):
                 card.set_status_text("Checking…")
         th = WatchlistCheckThread(entries)
         th.entry_status.connect(self._on_entry_status)
+        th.entry_info.connect(self._on_entry_info)
         th.entry_done.connect(self._on_entry_done)
         th.all_done.connect(self._on_all_done)
         self._check_thread = th
@@ -790,12 +1298,31 @@ class WatchlistWidget(QWidget):
         if card:
             card.set_status_text(text)
 
-    def _on_entry_done(self, url, latest_max, new_count, template, first_time):
+    def _on_entry_info(self, url, info):
+        """AniList's names and airing day for a show no site has (its day can't
+        come from the sites' schedules)."""
+        fields = {k: v for k, v in (info or {}).items()
+                  if k in ("torrent_names", "release_day", "cover", "site_wait_since")}
+        entry = next((w for w in get_watchlist() if w.get("url") == url), None)
+        if entry is None or all(entry.get(k) == v for k, v in fields.items()):
+            return
+        # Before the update: get_watchlist() hands out the stored dicts themselves.
+        moved = (entry.get("release_day") != fields.get("release_day", entry.get("release_day"))
+                 or ("cover" in fields and entry.get("cover") != fields["cover"]))
+        update_watch(url, **fields)
+        if moved:
+            self.refresh_cards()      # the row moves to its day
+
+    def _on_entry_done(self, url, latest_max, new_count, template, first_time, site_max=None):
         fields = {"latest_max": latest_max, "latest_template": template,
-                  "new_count": new_count, "checked": time.time()}
+                  "new_count": new_count, "checked": time.time(),
+                  "site_max": latest_max if site_max is None else site_max}
         if first_time:
             fields["seen_max"] = latest_max
+        fields.update(latest_found_on(url, latest_max))
         update_watch(url, **fields)
+        # Already on disk (downloaded from the Downloader): not new.
+        acknowledge_downloaded([w for w in get_watchlist() if w.get("url") == url])
         # A profile for this anime may cap its episode boxes at the count it was
         # made with; let it reach the episodes this check just found.
         if template and latest_max:
@@ -839,7 +1366,8 @@ class WatchlistWidget(QWidget):
 
     def refresh_schedule(self):
         """Look up each followed anime's release day from the sites' schedule pages."""
-        entries = get_watchlist()
+        # A show checked on AniList gets its day from there (_on_entry_info).
+        entries = [w for w in get_watchlist() if not on_anilist(w)]
         if not entries or (self._schedule_thread and self._schedule_thread.isRunning()):
             return
         th = ScheduleThread(entries)
@@ -861,7 +1389,16 @@ class WatchlistWidget(QWidget):
     def _on_all_done(self, total_new):
         self.spinner.hide()
         self.btn_check_all.setEnabled(True)
+        self.refresh_cards()      # rows with something new move up to New episodes
         self.refresh_schedule()   # days can change between seasons, so re-read them
+        check_awaiting_subs(self)  # torrent episodes waiting for Arabic subtitles
+        queued, self._queued = getattr(self, "_queued", []), []
+        if queued:
+            # Read again: an entry may have gone (Stop following) meanwhile. The
+            # finished thread may still be unwinding run(): kept referenced, so
+            # it is never collected while Qt thinks it runs.
+            self._retired_check, self._check_thread = self._check_thread, None
+            self._start_check([w for w in get_watchlist() if w.get("url") in queued])
         if total_new > 0:
             # Only play local new-episode chime if cloud notification is off and no download is active
             if not app_settings.get("cloud_notify_enabled") and not getattr(self.window(), "progress_added", False):
@@ -874,17 +1411,7 @@ class WatchlistWidget(QWidget):
                 position=InfoBarPosition.TOP, duration=6000, parent=self.window())
 
     # ---- download new ----
-    @staticmethod
-    def _pending_download(w):
-        """Return (title, template, domain, latest, episodes_str) for an entry with
-        unwatched episodes, or None if it has nothing new / no usable template."""
-        seen = w.get("seen_max") or 0
-        latest = w.get("latest_max") or 0
-        template = w.get("latest_template", "")
-        if not template or latest <= seen:
-            return None
-        episodes_str = f"{seen + 1}-{latest}" if latest > seen + 1 else str(latest)
-        return (w.get("title", "Anime"), template, w.get("domain", ""), latest, episodes_str)
+    _pending_download = staticmethod(pending_download)
 
     def on_download_new(self, url):
         w = next((x for x in get_watchlist() if x.get("url") == url), None)
@@ -895,10 +1422,48 @@ class WatchlistWidget(QWidget):
             InfoBar.info("Nothing New", "No new episodes to download right now.",
                          position=InfoBarPosition.TOP, duration=3000, parent=self.window())
             return
-        # Acknowledge: from now on these count as seen.
-        update_watch(url, seen_max=item[3], new_count=0)
-        self.refresh_cards()
-        self.download_new_signal.emit(*item)
+        title, template, _domain, latest, _spec = item
+        go, prefer = self._choose_release(w, title, template, [int(w.get("seen_max") or 0) + 1, latest])
+        if not go:
+            return
+        # Not marked seen here: acknowledge_downloaded() does it once the files
+        # are on disk. Marked up front, a download that couldn't start, failed,
+        # or was still queued when the app closed lost its episodes' "new"
+        # (2026-12-09).
+        self.download_new_signal.emit(*item, prefer)
+
+    def _choose_release(self, w, title, template, episodes):
+        """(go on, release) for downloading `episodes` of followed anime `w`: the
+        release picker for the first of them, as the Downloader's Start does,
+        when they come from a torrent -- a show no site has, Settings' Watchlist
+        source "Torrent first", or an episode only out on torrent. The release:
+        core.torrent.preference of the pick (saved as the one to follow next
+        time, as the Downloader's), "website" (nothing seeded, the site picked
+        instead), or None when no torrent is involved. (False, None): cancelled.
+        Before, a Watchlist download took the release picked last in the
+        Downloader, with no say in it."""
+        from core import torrent
+        from utils.config import config_lock
+        from ui.downloader_tab import site_newest, watch_search_names
+        from ui.release_picker import ReleasePickerDialog
+        with config_lock:
+            torrent_first = app_settings.get("watchlist_source", "torrent") == "torrent"
+            last = (app_settings.get("torrent_pick") or {}).get("res") or "1080p"
+        site = has_site(w)
+        if site and not torrent_first and max(episodes) <= site_newest(template):
+            return True, None                  # from the site: its own FHD / HD question
+        names, season = watch_search_names(title, template)
+        dlg = ReleasePickerDialog(title, names, season, min(episodes), self.window(),
+                                  preferred_res=last, website_backup=site)
+        if not dlg.exec():
+            return False, None
+        if dlg.use_website:
+            return True, "website"
+        prefer = torrent.preference(dlg.chosen)
+        with config_lock:
+            app_settings["torrent_pick"] = prefer
+        save_config()
+        return True, prefer
 
     def on_select_episodes(self, url):
         """Let the user pick a subset of one anime's new episodes, then download those."""
@@ -919,20 +1484,13 @@ class WatchlistWidget(QWidget):
         if not dlg.exec() or not dlg.selected:
             return
         chosen = sorted(dlg.selected)
-
-        # Only advance "seen" across the unbroken run the user actually took. Anything
-        # after a skipped episode stays flagged as new, so nothing is silently lost.
-        new_seen = seen
-        for ep in new_eps:
-            if ep in chosen:
-                new_seen = ep
-            else:
-                break
-        remaining = max(0, latest - new_seen)
-        update_watch(url, seen_max=new_seen, new_count=remaining)
-        self.refresh_cards()
+        go, prefer = self._choose_release(w, title, template, chosen)
+        if not go:
+            return
+        # "Seen" moves once they're on disk, across the unbroken run from the last
+        # one seen (acknowledge_downloaded): an episode skipped here stays new.
         self.download_new_signal.emit(title, template, domain, latest,
-                                      compact_episode_spec(chosen))
+                                      compact_episode_spec(chosen), prefer)
 
     def download_all_new(self):
         """Queue every followed anime that has new episodes. They download one after
@@ -946,10 +1504,7 @@ class WatchlistWidget(QWidget):
             InfoBar.info("Nothing New", "No new episodes across your Watchlist.",
                          position=InfoBarPosition.TOP, duration=3000, parent=self.window())
             return
-        # Acknowledge everything up front so a later check doesn't re-flag them.
-        for url, item in items:
-            update_watch(url, seen_max=item[3], new_count=0)
-        self.refresh_cards()
+        # Marked seen as each one lands (acknowledge_downloaded), not up front.
         InfoBar.success("Queued", f"Downloading new episodes for {len(items)} anime.",
                         position=InfoBarPosition.TOP, duration=4000, parent=self.window())
         self.download_all_signal.emit([i for _, i in items])
@@ -963,7 +1518,8 @@ class WatchlistWidget(QWidget):
         self.switch_cloud.blockSignals(False)
 
         if enabled and sub_id:
-            n = len(get_watchlist())
+            # Shows no site has aren't sent (utils/config.cloud_sync_watchlist).
+            n = sum(1 for w in get_watchlist() if not is_torrent_only(w))
             self.lbl_cloud_status.setText(f"✓ Active — {n} anime synced to cloud (checks even when PC is off)")
             self.lbl_cloud_status.setStyleSheet("color: #51cf66; font-size: 11px; background: transparent;")
         elif enabled:
@@ -1008,17 +1564,53 @@ class WatchlistWidget(QWidget):
     def on_webhook_updated(self, webhook_url: str):
         self._update_cloud_ui()
 
+    def webhook_edited(self, webhook_url):
+        """The webhook was edited and left (Settings' field): a cloud registration
+        moves to the new one, as the dialog's Save and connect did; emptied, the
+        cloud notifications turn off (the server would still send to the old one)."""
+        from utils.config import DEFAULT_CLOUD_SERVICE_URL
+        webhook_url = (webhook_url or "").strip()
+        if not webhook_url:
+            if app_settings.get("cloud_notify_enabled") or self.switch_cloud.isChecked():
+                self.switch_cloud.blockSignals(True)
+                self.switch_cloud.setChecked(False)
+                self.switch_cloud.blockSignals(False)
+                self._on_cloud_toggle(False)
+            return
+        if (webhook_url != self._cloud_webhook
+                and app_settings.get("cloud_notify_enabled") and self.switch_cloud.isChecked()):
+            self._connect_cloud(app_settings.get("cloud_service_url") or DEFAULT_CLOUD_SERVICE_URL,
+                                webhook_url)
+
     def _on_cloud_toggle(self, checked):
         from utils.config import DEFAULT_CLOUD_SERVICE_URL
         if checked:
             s_url = app_settings.get("cloud_service_url") or DEFAULT_CLOUD_SERVICE_URL
             wh_url = app_settings.get("discord_webhook", "")
+            if not wh_url and self.ask_webhook is not None:
+                self.switch_cloud.blockSignals(True)
+                self.switch_cloud.setChecked(False)
+                self.switch_cloud.blockSignals(False)
+                self._update_cloud_ui()
+                self.ask_webhook()
+                InfoBar.warning("Webhook required", "Paste your Discord webhook URL in the Discord webhook "
+                                "row, then turn this on.",
+                                position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+                return
             if not wh_url:
                 self._open_cloud_config()
                 return
             self._connect_cloud(s_url, wh_url)
         else:
             import threading
+            from utils.config import config_lock
+            # Off now: cloud_unsubscribe() clears the flag only after its request
+            # (up to 10 s), and _update_cloud_ui() below read the old True and
+            # turned the switch back on under the mouse -- a pink track with the
+            # knob on the left.
+            with config_lock:
+                app_settings["cloud_notify_enabled"] = False
+
             def _bg_unsub():
                 from utils.config import set_windows_autostart
                 cloud_unsubscribe()
@@ -1030,18 +1622,24 @@ class WatchlistWidget(QWidget):
 
     def _connect_cloud(self, service_url, webhook_url):
         import threading
+        self._cloud_webhook = webhook_url
         self.lbl_cloud_status.setText("Registering with cloud service...")
         self.lbl_cloud_status.setStyleSheet("color: #f39c12; font-size: 11px; background: transparent;")
 
         def _bg_reg():
-            ok, msg = cloud_register_and_sync(service_url, webhook_url)
-            from PyQt6.QtCore import QTimer
-            if ok:
-                QTimer.singleShot(0, lambda: self._on_reg_success(msg))
-            else:
-                QTimer.singleShot(0, lambda: self._on_reg_failed(msg))
+            try:
+                ok, msg = cloud_register_and_sync(service_url, webhook_url)
+            except Exception as e:
+                ok, msg = False, f"{type(e).__name__}: {e}"
+            try:
+                self.cloud_answered.emit(bool(ok), str(msg))
+            except RuntimeError:            # the window closed meanwhile
+                pass
 
         threading.Thread(target=_bg_reg, daemon=True).start()
+
+    def _on_cloud_answer(self, ok, msg):
+        (self._on_reg_success if ok else self._on_reg_failed)(msg)
 
     def _on_reg_success(self, msg):
         self._update_cloud_ui()

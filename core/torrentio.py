@@ -34,6 +34,8 @@ _HASH = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 _NAME_RES = {"4k": "2160p", "8k": "4320p"}
 
 _IDS = {}       # (names, season) -> Kitsu id or None, for this run of the app
+_TITLES = {}    # Kitsu id -> its Latin-script titles (romaji, English, short names)
+_LATIN = re.compile(r"^[\x20-\x7eÀ-ɏ‘-”]+$")
 
 
 def _json(raw, what):
@@ -49,7 +51,7 @@ def kitsu_id(names, season, get=torrent._get):
     key = (tuple(names), season)
     if key in _IDS:
         return _IDS[key]
-    found = None
+    found, near = None, []
     for name in names:
         if found or not (name or "").strip():
             continue
@@ -60,12 +62,43 @@ def kitsu_id(names, season, get=torrent._get):
                 continue
             titles = [a.get("canonicalTitle"), *(a.get("titles") or {}).values(),
                       *(a.get("abbreviatedTitles") or [])]
-            if any(t and torrent.same_show(t, names) and torrent.season_of(t) == season
-                   for t in titles):
+            titles = [t for t in titles if isinstance(t, str) and t.strip()]
+            if any(torrent.same_show(t, names) and torrent.season_of(t) == season for t in titles):
                 found = str(item.get("id"))
+                _TITLES[found] = _latin(titles)
                 break
+            if any(_starts_with(t, names) and torrent.season_of(t) == season for t in titles):
+                near.append((str(a.get("startDate") or "9999"), str(item.get("id")), titles))
+    if not found and near:
+        # Only a longer title starts with the name ("Kaguya-sama wa Kokurasetai:
+        # Tensai-tachi no Renai Zunousen" for "Kaguya-sama wa Kokurasetai"): the
+        # earliest such season, as later ones add their own subtitle instead of
+        # a number ("...: Ultra Romantic" is season 3).
+        _date, found, titles = min(near)
+        _TITLES[found] = _latin(titles)
     _IDS[key] = found
     return found
+
+
+def _latin(titles):
+    return [t for t in dict.fromkeys(titles) if _LATIN.match(t)]
+
+
+def _starts_with(title, names):
+    """Does `title` begin with one of the names, as whole words (10+ letters)?"""
+    have = torrent.core_name(title)
+    for name in names:
+        want = torrent.core_name(name)
+        if len(want) >= 10 and have != want and have.startswith(want + " "):
+            return True
+    return False
+
+
+def kitsu_names(names, season, get=torrent._get):
+    """Every Latin-script name Kitsu knows this season by (romaji, English, short
+    names: "Kaguya-sama: Love Is War" for "Kaguya-sama wa Kokurasetai"), or []."""
+    kid = kitsu_id(names, season, get)
+    return list(_TITLES.get(kid, [])) if kid else []
 
 
 def magnet(info_hash, name, sources=()):

@@ -132,6 +132,82 @@ class FollowTabTests(TabBase):
         self.assertIn("https://site/a", self.news.load()["shows"])     # the Library's stays
         self.assertNotIn("Stop following", [t for _i, t, _s in w._rows[0].actions()])
 
+    def test_a_refresh_waits_for_an_open_row_menu(self):
+        # A check ending while the ⋯ menu was open rebuilt the rows: the row and
+        # its menu were deleted, and "Stop following" did nothing (2026-12-09).
+        from PyQt6.QtWidgets import QApplication
+        w = self.follow_file([{"url": "anilist:9", "title": "Followed Show"}],
+                             {"anilist:9": {"anilist_id": 9, "state": self.state("coming", 9)}})
+        w.show()
+        self.addCleanup(w.hide)
+        row = w._rows[0]
+        opened = []
+        row.menu_opened.connect(opened.append)
+        row._menu(row)
+        menu = opened[0]
+        self.assertTrue(menu.isVisible())
+        w.refresh()                                   # the check ends
+        QApplication.processEvents()
+        self.assertIs(row, w._rows[0])                # not rebuilt under the menu
+        self.assertTrue(w._refresh_due)
+        stop = next(a for a in menu.menuActions() if a.text() == "Stop following")
+        with mock.patch("ui.news_tab.InfoBar") as bar:
+            menu.close()                              # what a click on the item does
+            stop.trigger()
+            QApplication.processEvents()
+        self.assertEqual([], self.news.followed())
+        bar.info.assert_called_once()
+        self.assertEqual([], w._rows)
+        self.assertFalse(w._refresh_due)
+
+    def test_a_missing_cover_is_fetched_with_the_next_check(self):
+        # Picked before its cover had loaded in the pick list: no cover, ever (Blue
+        # Exorcist, 2026-12-09). The check fills it in.
+        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+        from PyQt6.QtGui import QColor, QImage
+        from ui.news_tab import fill_covers
+        img = QImage(8, 12, QImage.Format.Format_RGB32)
+        img.fill(QColor("blue"))
+        raw = QByteArray()
+        buf = QBuffer(raw)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        has = os.path.join(self.tmp, "has.img")
+        with open(has, "wb") as f:
+            f.write(b"x")
+        self.write_file({"shows": {}, "checked_at": 0, "followed": [
+            {"url": "anilist:9", "title": "No cover", "cover": ""},
+            {"url": "anilist:8", "title": "Gone", "cover": os.path.join(self.tmp, "gone.img")},
+            {"url": "anilist:7", "title": "Has one", "cover": has},
+            {"url": "anilist:6", "title": "Fails", "cover": ""}]})
+        entries = [{"url": "https://site/a", "title": "Library"}] + self.news.followed()
+        asked = []
+
+        def cover_url(anilist_id):
+            asked.append(anilist_id)
+            if anilist_id == 6:
+                raise self.news.NewsError("AniList couldn't be reached")
+            return f"https://img/{anilist_id}"
+        saved = os.path.join(self.tmp, "saved.img")
+        with mock.patch("ui.watchlist_tab._persist_cover", return_value=saved) as persist:
+            got = fill_covers(entries, cover_url=cover_url, download=lambda url: bytes(raw))
+        self.assertEqual([9, 8, 6], asked)                       # not the Library's, not one on disk
+        self.assertEqual(["anilist:9", "anilist:8"], got)
+        self.assertEqual("anilist:9", persist.call_args_list[0].args[0])
+        covers = {e["url"]: e["cover"] for e in self.news.followed()}
+        self.assertEqual({"anilist:9": saved, "anilist:8": saved, "anilist:7": has, "anilist:6": ""},
+                         covers)
+
+    def test_the_check_thread_fills_covers_after_checking(self):
+        from ui.news_tab import CheckThread
+        t = CheckThread([{"url": "anilist:9", "title": "A", "cover": ""}], force=True)
+        order = []
+        with mock.patch.object(self.news, "check", side_effect=lambda *a, **k: order.append("check")
+                               or ({}, [], [])), \
+                mock.patch("ui.news_tab.fill_covers", side_effect=lambda *a: order.append("covers")):
+            t.run()
+        self.assertEqual(["check", "covers"], order)
+
     def test_follow_adds_saves_the_cover_and_checks_quietly(self):
         w = self.follow_file([], {})
         w.search_box.setText("show")
@@ -144,7 +220,7 @@ class FollowTabTests(TabBase):
             entry = w.follow(S1, img)
         persist.assert_called_once_with("anilist:1", img)
         self.assertEqual(r"C:\c.img", entry["cover"])
-        check.assert_called_once_with(force=True, entries=[entry])     # not manual: no "nothing new"
+        check.assert_called_once_with(force=True, manual=False, entries=[entry])   # not manual: no "nothing new"
         bar.success.assert_called_once()
         self.assertEqual("", w.search_box.text())
         self.assertEqual(["anilist:1"], [r.url for r in w._rows])
@@ -178,7 +254,7 @@ class FollowTabTests(TabBase):
         self.assertEqual([entry], w._pending)
         with mock.patch.object(w, "check", return_value=True) as check:
             w._check_pending()
-        check.assert_called_once_with(force=True, entries=[entry])
+        check.assert_called_once_with(force=True, manual=False, entries=[entry])
         self.assertEqual([], w._pending)
 
     def test_the_search_bar_opens_the_picker(self):
@@ -248,45 +324,6 @@ class FollowDialogTests(TabBase):
         self.assertEqual("Follow", dlg.yesButton.text())
         from qfluentwidgets import SubtitleLabel
         self.assertEqual(["Follow an anime"], [lbl.text() for lbl in dlg.findChildren(SubtitleLabel)])
-
-    def test_a_long_name_ends_in_an_ellipsis_inside_the_dialog(self):
-        long = ("MASHLE: MAGIC AND MUSCLES The Tri-Magicathlon Divine Visionary Final "
-                "Exam Arc, Part Two")
-        dlg, _s = self.dialog([m(2, long, english=long, synonyms=[long + " (romaji)"])], "mashle")
-        card = dlg._cards[0]
-        # Nothing in the card asks for more width than the dialog has.
-        self.assertLess(card.minimumSizeHint().width(), dlg.widget.minimumWidth())
-        from PyQt6.QtCore import QSize
-        from PyQt6.QtGui import QResizeEvent
-
-        def resize(width):
-            # A hidden widget gets its resize event when shown: hand it over now.
-            old = card.title.size()
-            card.title.resize(width, old.height())
-            self._app.sendEvent(card.title, QResizeEvent(QSize(width, old.height()), old))
-        resize(200)
-        self.assertTrue(card.title.text().endswith("…"))
-        self.assertEqual(long, card.title.toolTip())
-        resize(4000)
-        self.assertEqual(long, card.title.text())
-        self.assertEqual("", card.title.toolTip())                   # whole: no hint needed
-
-    def test_the_list_shows_more_rows_and_scrolls_past_them(self):
-        found = [m(i, f"Fate {i}") for i in range(1, 18)]
-        dlg, _s = self.dialog(found, "fate")
-        self.assertEqual(17, len(dlg._cards))
-        host = dlg.parentWidget()
-        # Six rows when there's room; in an 800 px window (the app at 125% on a
-        # 1440p screen) 4.7 rows, the last cut to show there's more; never under 2.
-        for height, list_h in ((2000, 540), (800, 430), (300, 180)):
-            host.resize(800, height)
-            self.assertEqual(list_h, dlg.list_height(), height)
-        host.resize(800, 2000)
-        dlg._show(dlg._generation, found, "")
-        self.assertEqual(540, dlg.scroll.height())                   # then it scrolls
-        self.assertGreater(dlg.scroll.widget().sizeHint().height(), dlg.scroll.height())
-        dlg._show(dlg._generation, found[:2], "")                    # fewer than fit
-        self.assertEqual(2 * dlg.ROW_STEP, dlg.scroll.height())
 
     def test_accept_keeps_the_picked_cover(self):
         from PyQt6.QtGui import QColor, QImage

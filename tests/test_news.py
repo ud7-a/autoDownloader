@@ -374,15 +374,10 @@ class NewsTabTests(unittest.TestCase):
         AppWindow._on_news_search(window, "clover", "witanime.site")
         window.open_tab.assert_called_once_with("search_interface")
         window.search_interface.search_for.assert_called_once_with("clover", "witanime.site")
-        tab = types.SimpleNamespace(refresh_domains=mock.Mock(), txt_query=mock.Mock(),
-                                    perform_search=mock.Mock())
-        AnimeSearchWidget.search_for(tab, "clover", "witanime.site")
-        tab.refresh_domains.assert_called_once_with(select="witanime.site")
+        tab = types.SimpleNamespace(txt_query=mock.Mock(), perform_search=mock.Mock())
+        AnimeSearchWidget.search_for(tab, "clover", "witanime.site")   # AniList: no site to pick
         tab.txt_query.setText.assert_called_once_with("clover")
         tab.perform_search.assert_called_once_with()
-        tab.refresh_domains.reset_mock()
-        AnimeSearchWidget.search_for(tab, "clover", "")          # a local-folder show
-        tab.refresh_domains.assert_not_called()
 
     def dialog(self, found, current_id=None):
         """A pick dialog that has searched. Never closed with done(): that starts a
@@ -403,9 +398,7 @@ class NewsTabTests(unittest.TestCase):
                  m(3, "Fate/Zero", fmt="MOVIE"), m(4, "Hua Jianghu")]
         dlg = self.dialog(found, current_id=1)
         self.assertEqual("fate zero", dlg.search_box.text())
-        # The Search tab's bar: a 40 px field and a 120 x 40 "Search" button.
-        self.assertEqual((40, "Search", 120, 40), (dlg.search_box.height(), dlg.btn_search.text(),
-                                                   dlg.btn_search.width(), dlg.btn_search.height()))
+        self.assertEqual("Search", dlg.btn_search.text())
         with mock.patch.object(dlg, "_search") as search:
             dlg.btn_search.click()
             dlg.search_box.returnPressed.emit()

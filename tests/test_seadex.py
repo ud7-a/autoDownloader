@@ -80,9 +80,9 @@ class SeaDexTests(unittest.TestCase):
         rows = seadex.releases(["Show"], 1, 2, fake_get(calls))
         self.assertEqual(["PMR", "Alt"], [r["group"] for r in rows])     # best first; the AB one skipped
         best = rows[0]
-        self.assertEqual(("seadex", "best", True, 12, "1080p", "3.00 GiB"),
-                         (best["source"], best["seadex"], best["dual_audio"], best["seeders"], best["res"],
-                          best["size"]))
+        self.assertEqual(("seadex", "best", 12, "1080p", "3.00 GiB"),
+                         (best["source"], best["seadex"], best["seeders"], best["res"], best["size"]))
+        self.assertNotIn("dual_audio", best)          # never mentioned: the player starts on Japanese anyway
         self.assertEqual("https://nyaa.si/download/222.torrent", best["torrent"])
         self.assertEqual(FILES[2]["name"], best["filename"])
         self.assertEqual("b" * 40, rows[1]["hash"])                      # lower-case, like Nyaa's
@@ -146,18 +146,28 @@ class RankingTests(unittest.TestCase):
         sd = [self.rel("PMR", source="seadex", seadex="best", hash="c" * 40)]
         nyaa = [self.rel("SubsPlease")]
         tio = [self.rel("PMR", source="torrentio", hash="c" * 40), self.rel("Other", source="torrentio")]
+        pack = [self.rel("MTBB", source="pack", hash="d" * 40),
+                self.rel("Other", source="pack", hash="e" * 40)]
+        tio = [self.rel("PMR", source="torrentio", hash="c" * 40), self.rel("Other", source="torrentio",
+                                                                             hash="e" * 40)]
         with mock.patch.object(torrent, "_seadex_releases", return_value=sd), \
                 mock.patch.object(torrent, "_episode_releases", return_value=nyaa), \
+                mock.patch.object(torrent, "_pack_releases", return_value=pack), \
                 mock.patch.object(torrent, "_torrentio_releases", return_value=tio):
             got = torrent._all_releases(["Show"], 1, 2, None, 0)
-        self.assertEqual([("PMR", "seadex"), ("SubsPlease", None), ("Other", "torrentio")],
+        self.assertEqual([("PMR", "seadex"), ("SubsPlease", None), ("MTBB", "pack"), ("Other", "pack")],
                          [(r["group"], r.get("source")) for r in got])           # same hash once
         down = mock.Mock(side_effect=torrent.TorrentError("Nyaa couldn't be reached"))
-        with mock.patch.object(torrent, "_seadex_releases", return_value=sd), \
-                mock.patch.object(torrent, "_episode_releases", down), \
-                mock.patch.object(torrent, "_torrentio_releases", down):
-            self.assertEqual(sd, torrent._all_releases(["Show"], 1, 2, None, 0))  # SeaDex still helps
+        for helps in ({"_seadex_releases": sd, "_pack_releases": []},           # SeaDex still helps
+                      {"_seadex_releases": [], "_pack_releases": pack}):        # so does a pack
+            with mock.patch.object(torrent, "_seadex_releases", return_value=helps["_seadex_releases"]), \
+                    mock.patch.object(torrent, "_pack_releases", return_value=helps["_pack_releases"]), \
+                    mock.patch.object(torrent, "_episode_releases", down), \
+                    mock.patch.object(torrent, "_torrentio_releases", down):
+                self.assertEqual(helps["_seadex_releases"] or helps["_pack_releases"],
+                                 torrent._all_releases(["Show"], 1, 2, None, 0))
         with mock.patch.object(torrent, "_seadex_releases", return_value=[]), \
+                mock.patch.object(torrent, "_pack_releases", return_value=[]), \
                 mock.patch.object(torrent, "_episode_releases", down), \
                 mock.patch.object(torrent, "_torrentio_releases", down):
             with self.assertRaises(torrent.TorrentError):
@@ -167,10 +177,41 @@ class RankingTests(unittest.TestCase):
 class PickerTests(unittest.TestCase):
     def test_seadex_rows_say_so(self):
         from ui.release_picker import seadex_line
-        self.assertEqual("Best release on SeaDex · dual audio · from the season's torrent",
-                         seadex_line({"seadex": "best", "dual_audio": True}))
-        self.assertEqual("Alternative on SeaDex · from the season's torrent", seadex_line({"seadex": "alt"}))
+        self.assertEqual("The anime community's top pick (SeaDex). Only this episode is downloaded from the "
+                         "season pack.", seadex_line({"seadex": "best", "dual_audio": True}))   # no audio talk
+        self.assertEqual("From a pack of seasons 1 to 3. Only this episode is downloaded.",
+                         seadex_line({"pack": "[Anime Time] Kaguya Sama - Love Is War (S01+S02+S03) [BD][Dual Audio]"}))
+        self.assertEqual("From a pack of seasons 1 and 3. Only this episode is downloaded.",
+                         seadex_line({"pack": "[X] Show (S01+S03) [BD]"}))
+        self.assertEqual("From a season pack. Only this episode is downloaded.",
+                         seadex_line({"pack": "[DB] Tsurezure Children [Dual Audio 10bit BD1080p][HEVC-x265]"}))
+        from ui.release_picker import without_audio
+        self.assertEqual("[Flugel] Show - S01E05v2 (BD 1080p HEVC) [28A996D7].mkv",
+                         without_audio("[Flugel] Show - S01E05v2 (BD 1080p HEVC) [Multi Audio] [28A996D7].mkv"))
+        self.assertEqual("Show.S01.1080p.BluRay.10-Bit.FLAC5.1.x265-YURASUKA",
+                         without_audio("Show.S01.1080p.BluRay.10-Bit.Dual-Audio.FLAC5.1.x265-YURASUKA"))
+        self.assertTrue(seadex_line({"seadex": "alt"}).startswith("A community-approved alternative (SeaDex)."))
         self.assertEqual("", seadex_line({"group": "SubsPlease"}))
+
+    def test_release_names_in_plain_words(self):
+        from ui.release_picker import readable_title, speed_words
+        for title, group, pack, want in (
+                ("[Flugel] Kaguya-sama - S01E05v2 (BD 1080p HEVC) [28A996D7].mkv", "Flugel", "",
+                 "Blu-ray by Flugel, fixed version"),
+                ("[Moxie] Kotoura-san - 05 (BD Remux 1080p FLAC) [21CD42B6].mkv", "Moxie", "",
+                 "Untouched Blu-ray by Moxie"),
+                ("[DB]Tsuredure Children_-_05_(10bit_BD1080p_x265).mkv", "DB", "", "Blu-ray by DB"),
+                ("Kaguya-sama.Love.Is.War.S01E05.1080p.CR.WEB-DL.H.264-snk.mkv", "snk", "",
+                 "Crunchyroll stream by snk"),
+                ("Show.S01E05.1080p.AMZN.WEB-DL-VARYG", "VARYG", "", "Amazon stream by VARYG"),
+                ("[SubsPlease] Show - 05 (1080p) [7D35515E].mkv", "SubsPlease", "", "Streaming copy by SubsPlease"),
+                ("[Anime Time] Kaguya Sama - Love Is War - 05.mkv", "Anime Time",
+                 "[Anime Time] Kaguya Sama - Love Is War (S01+S02+S03) [BD][1080p]", "Blu-ray by Anime Time"),
+                ("[Judas] Show - 05 [1080p][Uncensored].mkv", "Judas", "", "Release by Judas, uncensored"),
+                ("Show - 05.mkv", "", "", "Unnamed release")):
+            self.assertEqual(want, readable_title({"title": title, "group": group, "pack": pack}), title)
+        self.assertEqual(["Fast download", "Good speed", "Slow download", "Very slow download"],
+                         [speed_words(n) for n in (143, 12, 6, 1)])
 
 
 class EngineTests(unittest.TestCase):
@@ -188,7 +229,7 @@ class EngineTests(unittest.TestCase):
                    "file_index": None, "seeders": 5}
         seen = {}
 
-        def download(ep, source, temp_dir, task_id, file_index=None):
+        def download(ep, source, temp_dir, task_id, file_index=None, give_up=None):
             seen["file_index"], seen["source"] = file_index, source
             with open(os.path.join(temp_dir, "Show - S01E02.mkv"), "wb") as f:
                 f.write(b"video")

@@ -4,24 +4,24 @@ import re
 import threading
 from urllib.parse import unquote
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QDoubleValidator, QCursor, QIcon
+from PyQt6.QtGui import QColor, QDoubleValidator, QCursor, QIcon
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
                              QFrame, QTabWidget, QFileDialog, QTabBar)
 
 # THE UPGRADE: We removed FluentIcon and will use standard Emojis for the menu!
 from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, ComboBox,
                             SmoothScrollArea, MessageBoxBase, SubtitleLabel, MessageBox,
-                            RoundMenu, MenuAnimationType, FluentIcon as FIF, ToolButton,
+                            RoundMenu, MenuAnimationType, FluentIcon as FIF, ToolButton, Action,
                             InfoBar, InfoBarPosition)
 
 from utils.config import sites_data, config_lock, save_config
 from core.signals import signals
 from core.smart_picker import launch_path_picker
-from ui.styles import apply_danger_style
 
 
 # Per-anime facts stored on a profile; dropped when its URL is pointed elsewhere.
-ANIME_SPECIFIC_FIELDS = ("episode_bounds", "skip_filler", "filler_episodes", "filler_source")
+ANIME_SPECIFIC_FIELDS = ("episode_bounds", "skip_filler", "filler_episodes", "filler_source",
+                         "filler_list_checked")
 
 
 # --- NATIVE FLUENT DIALOGS ---
@@ -118,10 +118,11 @@ class PathTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 5, 0, 0)
         
-        self.btn_start_picker = PushButton(FIF.GLOBE, "Start Smart Browser Picker")
-        self.btn_start_picker.setFixedHeight(40)
-        self.btn_start_picker.setCursor(Qt.CursorShape.PointingHandCursor)
-        layout.addWidget(self.btn_start_picker)
+        from ui import theme as t
+        self.btn_start_picker = t.fluent_button(PushButton(FIF.GLOBE, "Pick the steps in a browser"))
+        self.btn_start_picker.setToolTip("Opens the site: click your way to the download and each "
+                                         "click becomes a step")
+        layout.addWidget(self.btn_start_picker, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -145,92 +146,85 @@ class SiteManagerWidget(QWidget):
         self.original_profile_name = None
         self._loading = False   # suppress dirty-marking while a profile loads
 
+        from ui import theme as t
+        t.page_ground(self)
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
-        
+
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        
+
         self.content = QWidget()
         self.content.setStyleSheet("QWidget { background: transparent; }")
-        
+
         layout = QVBoxLayout(self.content)
-        layout.setSpacing(12)
-        layout.setContentsMargins(30, 20, 30, 30)
-        # Sections as on the Settings page (ui/section_panel.py): a heading, then
-        # a panel; Delete / Discard / Save on their own at the bottom.
-        from ui.section_panel import heading, section, setting_label
-        title = QLabel("Website profiles")
-        title.setStyleSheet("font-size: 26px; font-weight: 600; background: transparent;")
-        layout.addWidget(title)
+        layout.setSpacing(0)
+        layout.setContentsMargins(28, 4, 28, 48)
+        # Design B of .taste-skill/settings_compare: each section is one panel
+        # (t.NamedSheet) that starts with its name and what it is for, its rows
+        # inside; Delete / Discard / Save under the last one.
+        layout.addWidget(t.page_heading("Website profiles", "How the app finds the episodes on each website."))
 
-        profile_sel_layout = QHBoxLayout()
-        profile_sel_layout.setSpacing(8)
+        def section(sheet, gap=18):
+            layout.addLayout(t.sheet_row(sheet))
+            layout.addSpacing(gap)
 
-        # 1. REVERTED FIRST DROPDOWN DESIGN
         self.profile_combo = ComboBox()
-        # (Removed custom glass styling so it defaults back)
-        
+        t.fluent_combo(self.profile_combo)
+        self.profile_combo.setMinimumWidth(260)
         with config_lock:
             self.profile_combo.addItems(list(sites_data.keys()))
         self.profile_combo.currentTextChanged.connect(self.load_profile)
-        profile_sel_layout.addWidget(self.profile_combo, 1)
-        
-        btn_new_profile = PushButton(FIF.ADD, "New Profile")
-        btn_new_profile.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        btn_new_profile = t.fluent_button(PushButton(FIF.ADD, "New profile"))
         btn_new_profile.clicked.connect(lambda: self.load_profile("New Profile"))
-        profile_sel_layout.addWidget(btn_new_profile)
-        
-        self.btn_dup = PushButton(FIF.COPY, "Duplicate")
-        self.btn_dup.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dup = t.fluent_button(PushButton(FIF.COPY, "Duplicate"))
         self.btn_dup.clicked.connect(self.duplicate_profile)
-        profile_sel_layout.addWidget(self.btn_dup)
-        
-        btn_import = PushButton(FIF.DOWNLOAD, "Import")
-        btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_import.clicked.connect(self.import_profile)
-        profile_sel_layout.addWidget(btn_import)
-        
-        btn_export = PushButton(FIF.SHARE, "Export")
-        btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_export.clicked.connect(self.export_profile)
-        profile_sel_layout.addWidget(btn_export)
+        # Import and Export, used rarely, behind ⋯.
+        self.btn_more = t.fluent_tool(ToolButton(FIF.MORE), level=1)
+        self.btn_more.setToolTip("Import or export a profile")
+        self.more_menu = RoundMenu(parent=self)
+        self.act_import = Action(FIF.DOWNLOAD, "Import a profile…", self.more_menu)
+        self.act_import.triggered.connect(self.import_profile)
+        self.act_export = Action(FIF.SHARE, "Export this profile…", self.more_menu)
+        self.act_export.triggered.connect(self.export_profile)
+        self.more_menu.addAction(self.act_import)
+        self.more_menu.addAction(self.act_export)
+        self.btn_more.clicked.connect(lambda: self.more_menu.exec(
+            self.btn_more.mapToGlobal(self.btn_more.rect().bottomLeft()), aniType=MenuAnimationType.NONE))
+        section(t.NamedSheet(
+            "Profile", "Each show the app downloads has one: its site, and where on it the episodes are.",
+            t.SettingsGroup(t.SettingRow("Profile to edit", "", self.profile_combo, btn_new_profile,
+                                         self.btn_dup, self.btn_more))))
 
-        layout.addWidget(heading("Profile", first=True))
-        layout.addWidget(section(profile_sel_layout))
-
-        self.name_entry = LineEdit()
+        self.name_entry = t.fluent_field(LineEdit())
         self.name_entry.textChanged.connect(self.mark_dirty)
-        self.url_entry = LineEdit()
+        self.url_entry = t.fluent_field(LineEdit())
         self.url_entry.textChanged.connect(self.mark_dirty)
         self.url_entry.textChanged.connect(self.auto_decode_url)
         # editingFinished covers manual typing; paste is auto-formatted inside
         # auto_decode_url (detected by the bulk text jump).
         self.url_entry.editingFinished.connect(self.format_url)
-        self.next_entry = LineEdit()
+        self.next_entry = t.fluent_field(LineEdit())
         self.next_entry.textChanged.connect(self.mark_dirty)
-        layout.addWidget(heading("Details"))
-        layout.addWidget(section(
-            setting_label("Name", first=True), self.name_entry,
-            setting_label("Base URL", hint="An episode's address with {x} where the episode number "
-                                           "goes, e.g. https://site/episode/show-{x}."), self.url_entry,
-            setting_label("Next episode button", hint="The text on the site's \"next episode\" button, "
-                                                      "or its XPath."), self.next_entry))
+        for field in (self.name_entry, self.url_entry, self.next_entry):
+            field.setMinimumWidth(400)
+        section(t.NamedSheet(
+            "Details", "Where the episodes are on the site.",
+            t.SettingsGroup(
+                t.SettingRow("Name", "", self.name_entry),
+                t.SettingRow("Base URL", "An episode's address with {x} where the episode number goes, "
+                                         "e.g. https://site/episode/show-{x}.", self.url_entry),
+                t.SettingRow("Next episode button", "The text on the site's \"next episode\" button, "
+                                                    "or its XPath.", self.next_entry))))
 
-        step_header = QHBoxLayout()
-        step_header.setSpacing(8)
-        btn_add_path = PushButton(FIF.ADD, "New Path")
-        btn_add_path.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_add_path = t.fluent_button(PushButton(FIF.ADD, "New path"))
         btn_add_path.clicked.connect(lambda: self.add_new_path())
-        
-        btn_add_step = PushButton(FIF.ADD, "Add Step")
-        btn_add_step.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_add_step = t.fluent_button(PushButton(FIF.ADD, "Add step"))
+        btn_add_step.setToolTip("A step at the end of the path shown")
         btn_add_step.clicked.connect(self.add_step_to_current)
-        
-        step_header.addStretch()
-        step_header.addWidget(btn_add_path)
-        step_header.addWidget(btn_add_step)
 
         self.path_tabs = QTabWidget()
         self.path_tabs.setTabsClosable(True)
@@ -244,72 +238,51 @@ class SiteManagerWidget(QWidget):
         # The full name is the tab's tooltip.
         self.path_tabs.setUsesScrollButtons(False)
         self.path_tabs.setElideMode(Qt.TextElideMode.ElideLeft)
-
-        self.path_tabs.setStyleSheet("""
-            QTabWidget::pane { 
-                border: none; 
-                background: transparent; 
-            }
-            QTabBar::tab { 
-                background: rgba(255, 255, 255, 0.05); 
-                color: #aaaaaa; 
-                padding: 8px 26px 8px 12px;
-                margin-top: 5px;
-                margin-bottom: 5px;
-                margin-right: 4px;
-                border-radius: 16px; 
-                font-weight: bold; 
-                font-family: "Segoe UI Variable", "Segoe UI", sans-serif; 
-                font-size: 13px; 
-            }
-            QTabBar::tab:selected { 
-                background: #4cc2ff; 
-                color: #000000; 
-            }
-            QTabBar::tab:hover:!selected { 
-                background: rgba(255, 255, 255, 0.1); 
-                color: #ffffff; 
-            }
-        """)
-        paths_heading = QHBoxLayout()
-        paths_heading.addWidget(heading("Automation paths"))
-        # The heading carries its section gap as top margin: the buttons get the
-        # same, so they sit on its line instead of above it.
-        step_header.setContentsMargins(0, 22, 0, 0)
-        paths_heading.addLayout(step_header, 1)
-        layout.addLayout(paths_heading)
-        # Room for several steps: the headings above took the height the list had.
+        # The paths as the preview's segmented strip: the chosen one raised.
+        t.styled(self.path_tabs, lambda: (
+            f"QTabWidget::pane {{ border: none; background: transparent; }}"
+            f"QTabBar::tab {{ background: {t.RAISED}; color: {t.MUTED}; padding: 8px 2px 8px 4px;"
+            f" margin: 4px 4px 8px 0; border-radius: 12px; font-family: {t.css_family()};"
+            f" font-size: 14px; font-weight: 600; }}"
+            f"QTabBar::tab:selected {{ background: {t.RAISED3}; color: {t.TEXT}; }}"
+            f"QTabBar::tab:hover:!selected {{ background: {t.RAISED2}; color: {t.TEXT}; }}"))
+        # Room for several steps.
         self.path_tabs.setMinimumHeight(340)
-        paths = section(self.path_tabs)
-        paths.layout().setStretch(0, 1)
-        layout.addWidget(paths, 1)
+        # The section's own buttons sit in its head, beside its name.
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
+        tools.addWidget(btn_add_path, 0, Qt.AlignmentFlag.AlignTop)
+        tools.addWidget(btn_add_step, 0, Qt.AlignmentFlag.AlignTop)
+        paths = t.SettingBlock(self.path_tabs, margins=(14, 10, 14, 14))
+        section(t.NamedSheet(
+            "Automation paths", "The clicks that reach the download link. The app tries each path in order.",
+            t.SettingsGroup(paths), extra=tools), gap=14)
 
-        btn_layout = QHBoxLayout()
-        
-        # 2. UPGRADED DELETE BUTTON COLORING & DESIGN
-        self.btn_del = PushButton(FIF.DELETE, "Delete Profile")
-        self.btn_del.setObjectName("Danger")
-        apply_danger_style(self.btn_del)
-        self.btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_del.setMinimumHeight(40)
+        self.btn_del = PushButton(FIF.DELETE, "Delete profile")
+        t.fluent_danger(self.btn_del)
         self.btn_del.clicked.connect(self.delete_profile)
-        
-        self.btn_discard = PushButton("Discard Changes")
-        self.btn_discard.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.btn_discard = t.fluent_button(PushButton("Discard changes"))
         self.btn_discard.clicked.connect(self.discard_changes)
         self.btn_discard.setEnabled(False)   # only usable when there are changes
 
-        self.btn_save = PrimaryPushButton("Save Profile")
-        self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save = t.fluent_button(PrimaryPushButton("Save profile"), "primary")
         self.btn_save.clicked.connect(self.save_profile)
         self.btn_save.setEnabled(False)   # nothing changed yet
 
+        btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(8)
         btn_layout.addWidget(self.btn_del)
         btn_layout.addStretch()
         btn_layout.addWidget(self.btn_discard)
         btn_layout.addWidget(self.btn_save)
-        layout.addSpacing(8)
-        layout.addLayout(btn_layout)
+        foot = QWidget()
+        foot.setStyleSheet("background: transparent;")
+        foot.setMaximumWidth(t.GROUP_MAX_W + 2 * t.SHEET_INSET)     # as wide as the panels
+        btn_layout.setContentsMargins(0, 0, 0, 10)
+        foot.setLayout(btn_layout)
+        layout.addLayout(t.sheet_row(foot))
+        layout.addStretch(1)
 
         self.scroll.setWidget(self.content)
         outer_layout.addWidget(self.scroll)
@@ -480,16 +453,16 @@ class SiteManagerWidget(QWidget):
         """One step row. A script step (page JavaScript instead of an xpath) gets a
         hidden row and is saved back unchanged: the editor has no way to edit
         scripts, and saving used to drop them because their xpath field was empty."""
+        from ui import theme as t
         card = QFrame()
-        card.setFixedHeight(60)
+        card.setFixedHeight(48)
         card.setMinimumWidth(440)
-        card.setStyleSheet("QFrame { background-color: rgba(255, 255, 255, 0.04);font-size: 14px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; } QLabel { background: transparent; }")
+        card.setStyleSheet("QFrame { background: transparent; border: none; }")
         c_layout = QHBoxLayout(card)
-        c_layout.setContentsMargins(12, 8, 12, 8)
-        c_layout.setSpacing(12)
-        
-        xp_in = LineEdit()
-        xp_in.setFixedHeight(40)
+        c_layout.setContentsMargins(0, 4, 0, 4)
+        c_layout.setSpacing(10)
+
+        xp_in = t.fluent_field(LineEdit())
         if script:
             xp_in.setText("⚙ Script step (kept as is)")
             xp_in.setReadOnly(True)
@@ -497,24 +470,21 @@ class SiteManagerWidget(QWidget):
             xp_in.setToolTip(preview)
         else:
             xp_in.setText(xp)
-            xp_in.setPlaceholderText("Button Text (or XPath)")
+            xp_in.setPlaceholderText("Button text (or XPath)")
 
-        dl_in = LineEdit()
+        dl_in = t.fluent_field(LineEdit())
         dl_in.setText(str(dl))
         dl_in.setValidator(QDoubleValidator())
-        dl_in.setFixedHeight(40)
-        dl_in.setFixedWidth(60) 
-        
-        btn_del = ToolButton(FIF.DELETE, self)
-        btn_del.setObjectName("Danger")
-        apply_danger_style(btn_del)
-        btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_del.setFixedSize(40, 40)
+        dl_in.setFixedWidth(64)
+        dl_in.setToolTip("Seconds to wait after this click")
+
+        btn_del = t.fluent_tool(ToolButton(FIF.DELETE.icon(color=QColor(t.CORAL)), self), level=0)
+        btn_del.setToolTip("Delete this step")
         c_layout.addWidget(xp_in, 1)
-        c_layout.addWidget(QLabel("Cooldown (sec):", styleSheet="font-size: 15px; background: transparent; border: none;"))
+        c_layout.addWidget(t.label("Wait (s)", 13, 400, t.MUTED))
         c_layout.addWidget(dl_in)
         c_layout.addWidget(btn_del)
-        
+
         tab.s_layout.insertWidget(tab.s_layout.count() - 1, card)
         if script:
             # Hidden, not dropped: it keeps its place among the steps and is saved
@@ -573,57 +543,34 @@ class SiteManagerWidget(QWidget):
         menu.exec(pos, aniType=MenuAnimationType.NONE)
 
     def update_tab_button_styles(self, *args):
+        """Each path's ⋯ on its tab: light on every tab (design A raises the
+        chosen tab a shade rather than filling it with the accent)."""
         import os
         base_dir = os.path.dirname(os.path.dirname(__file__))
         light_icon = os.path.join(base_dir, "assets", "more_light.svg")
-        dark_icon = os.path.join(base_dir, "assets", "more_dark.svg")
-        
-        current_index = self.path_tabs.currentIndex()
         for i in range(self.path_tabs.count()):
             btn = self.path_tabs.tabBar().tabButton(i, QTabBar.ButtonPosition.RightSide)
             if btn:
                 # Sync fixed size to 30x24 so background is 24x24 with 6px right margin
                 btn.setFixedSize(30, 24)
-                if i == current_index:
-                    # Selected tab style: Black SVG icon on bright cyan background, aligned perfectly with margins
-                    btn.setIcon(QIcon(dark_icon))
-                    btn.setIconSize(QSize(14, 14))
-                    btn.setStyleSheet("""
-                        QToolButton {
-                            background: transparent;
-                            border: 1px solid transparent !important;
-                            border-radius: 12px !important;
-                            padding: 0px;
-                            margin: 0px;
-                            margin-right: 6px;
-                        }
-                        QToolButton:hover {
-                            background-color: rgba(0, 0, 0, 0.06) !important;
-                        }
-                        QToolButton:pressed {
-                            background-color: rgba(0, 0, 0, 0.12) !important;
-                        }
-                    """)
-                else:
-                    # Unselected tab style: Pure white SVG icon on dark background, aligned perfectly with margins
-                    btn.setIcon(QIcon(light_icon))
-                    btn.setIconSize(QSize(14, 14))
-                    btn.setStyleSheet("""
-                        QToolButton {
-                            background: transparent;
-                            border: 1px solid transparent !important;
-                            border-radius: 12px !important;
-                            padding: 0px;
-                            margin: 0px;
-                            margin-right: 6px;
-                        }
-                        QToolButton:hover {
-                            background-color: rgba(255, 255, 255, 0.08) !important;
-                        }
-                        QToolButton:pressed {
-                            background-color: rgba(255, 255, 255, 0.12) !important;
-                        }
-                    """)
+                btn.setIcon(QIcon(light_icon))
+                btn.setIconSize(QSize(14, 14))
+                btn.setStyleSheet("""
+                    QToolButton {
+                        background: transparent;
+                        border: 1px solid transparent !important;
+                        border-radius: 12px !important;
+                        padding: 0px;
+                        margin: 0px;
+                        margin-right: 6px;
+                    }
+                    QToolButton:hover {
+                        background-color: rgba(255, 255, 255, 0.08) !important;
+                    }
+                    QToolButton:pressed {
+                        background-color: rgba(255, 255, 255, 0.12) !important;
+                    }
+                """)
 
     def load_profile(self, choice):
         if not choice: return

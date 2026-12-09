@@ -44,9 +44,28 @@ class WidthCap(QObject):
                 self._apply()
             elif (event.type() == QEvent.Type.Wheel and self._scroll is not None
                     and self._scroll.isVisible()):
-                self._scroll.wheelEvent(event)
+                self.forward_wheel(event)
                 return True
         return False
+
+    def forward_wheel(self, event):
+        """The turn as if over the page itself: to the scroll area's viewport,
+        where qfluentwidgets' smooth scrolling picks it up. Calling the area's
+        wheelEvent() skipped that and jumped the page 3 lines at once."""
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QWheelEvent
+        from PyQt6.QtWidgets import QApplication
+        if getattr(self, "_forwarding", False):     # came back up from the viewport
+            return
+        viewport = self._scroll.viewport()
+        at = viewport.mapFrom(self._host, event.position().toPoint())
+        self._forwarding = True
+        try:
+            QApplication.sendEvent(viewport, QWheelEvent(
+                QPointF(at), event.globalPosition(), event.pixelDelta(), event.angleDelta(),
+                event.buttons(), event.modifiers(), event.phase(), event.inverted()))
+        finally:
+            self._forwarding = False
 
 
 def cap_width(interface, max_width):

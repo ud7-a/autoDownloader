@@ -28,6 +28,7 @@ one network call, and tests hand in a fake.
 """
 import datetime
 import difflib
+import http.client
 import json
 import os
 import threading
@@ -98,15 +99,26 @@ def post(query, variables, timeout=TIMEOUT):
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt == 0:
-                time.sleep(min(60, int(e.headers.get("Retry-After") or 30)))
+                time.sleep(_retry_after(e.headers))
                 continue
             raise NewsError(f"AniList answered HTTP {e.code}") from e
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        # http.client's errors aren't OSError (a reply cut off mid-way: IncompleteRead):
+        # one escaped and ended the whole check, every show after it unchecked.
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             raise NewsError(f"AniList couldn't be reached ({type(e).__name__})") from e
         if data.get("errors") and not data.get("data"):
             raise NewsError(str(data["errors"][0].get("message", "AniList error")))
         return data.get("data") or {}
     raise NewsError("AniList is busy; try again in a minute")
+
+
+def _retry_after(headers):
+    """Seconds AniList asks to wait (at most 60). Retry-After may be a date, not a
+    number: int() of it raised out of post() and stopped the check."""
+    try:
+        return max(1, min(60, int((headers or {}).get("Retry-After") or 30)))
+    except (TypeError, ValueError):
+        return 30
 
 
 MATCH_RESULTS = 10           # entries a title is matched against
@@ -128,6 +140,15 @@ def search_page(query, page, fetch=post, per_page=PICK_RESULTS):
 
 def media(anilist_id, fetch=post):
     return fetch(_MEDIA_QUERY, {"id": int(anilist_id)}).get("Media")
+
+
+_COVER_QUERY = "query ($id: Int) { Media(id: $id, type: ANIME) { coverImage { large medium } } }"
+
+
+def cover_url(anilist_id, fetch=post):
+    """The address of an AniList entry's cover ("" when it has none)."""
+    cover = (fetch(_COVER_QUERY, {"id": int(anilist_id)}).get("Media") or {}).get("coverImage") or {}
+    return cover.get("large") or cover.get("medium") or ""
 
 
 # ------------------------------------------------------------------ matching
@@ -369,17 +390,50 @@ def change_message(title, old, new):
             return f"{title}: {new['season_title']} now has a date, {when}."
         return f"{title}: {new['season_title']} has been announced" + (
             f" for {new['when']}." if new.get("when") and new["when"] != "No date yet" else ".")
-    if kind == AIRING and old.get("kind") != AIRING:
+    # A later season airing after the one last seen airing (the app not opened
+    # while it was announced) is news too: it only counted coming from another kind.
+    if kind == AIRING and (old.get("kind") != AIRING or old.get("anilist_id") != new.get("anilist_id")):
         return f"{title}: {new['season_title']} has started airing."
     return None
 
 
 # ------------------------------------------------------------------ store
 
-def _load():
+def _read():
+    with open(FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _keep_damaged():
+    """A copy of a file that couldn't be read, before the next save writes over
+    it: it read as empty, and the next follow or check saved over every followed
+    show and every match picked by hand (2026-12-09)."""
+    import shutil
     try:
-        with open(FILE, encoding="utf-8") as f:
-            data = json.load(f)
+        shutil.copy2(FILE, f"{FILE}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+    except OSError:
+        pass
+
+
+def _load():
+    data = None
+    for attempt in range(5):
+        try:
+            data = _read()
+            break
+        except FileNotFoundError:
+            break
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))      # held for a moment: an antivirus scan
+        except (OSError, ValueError):
+            _keep_damaged()
+            break
+    else:
+        # Still locked: read as empty, and never saved over (see _save).
+        return {"shows": {}, "checked_at": 0, "followed": [], "_unreadable": True}
+    try:
+        if data is not None and not (isinstance(data, dict) and isinstance(data.get("shows"), dict)):
+            _keep_damaged()
         if isinstance(data, dict) and isinstance(data.get("shows"), dict):
             # A damaged record is dropped (checked again), never trusted.
             shows = {}
@@ -398,17 +452,24 @@ def _load():
                                 if isinstance(e, dict) and str(e.get("url") or "").startswith(FOLLOW_PREFIX)
                                 and e.get("title")]
             return data
-    except (OSError, ValueError):
-        pass
+    except (AttributeError, TypeError, ValueError):
+        _keep_damaged()
     return {"shows": {}, "checked_at": 0, "followed": []}
 
 
 def _save(data):
+    if data.get("_unreadable"):
+        return          # the file couldn't be read: saving would replace it with nothing
     os.makedirs(os.path.dirname(FILE), exist_ok=True)
-    tmp = FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, FILE)
+    from utils.config import write_whole
+    write_whole(FILE, json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def _writable(data):
+    """A change the user asked for can't be kept while the file is locked: say
+    so. Following or picking said "Following" and then nothing was saved."""
+    if data.get("_unreadable"):
+        raise NewsError("The news file is in use by another program. Try again in a moment.")
 
 
 def load():
@@ -435,6 +496,7 @@ def follow(m, cover=""):
     url = f"{FOLLOW_PREFIX}{int(m['id'])}"
     with _lock:
         data = _load()
+        _writable(data)
         if any(e["url"] == url for e in data["followed"]):
             return None
         entry = {"url": url, "title": display_title(m), "site_name": site_name(m),
@@ -444,6 +506,25 @@ def follow(m, cover=""):
                               "match_title": display_title(m), "state": None, "checked_at": 0}
         _save(data)
         return entry
+
+
+def needs_cover(entry):
+    """A followed anime with no cover on disk: picked before its cover had loaded
+    in the pick list (Blue Exorcist, 2026-12-09), or its file gone."""
+    cover = (entry or {}).get("cover") or ""
+    return is_followed((entry or {}).get("url")) and not (cover and os.path.isfile(cover))
+
+
+def set_cover(url, path):
+    """Give a followed anime its cover. False when it isn't followed (any more)."""
+    with _lock:
+        data = _load()
+        entry = next((e for e in data["followed"] if e["url"] == url), None)
+        if entry is None:
+            return False
+        entry["cover"] = path
+        _save(data)
+        return True
 
 
 def unfollow(url):
@@ -464,9 +545,23 @@ def set_match(url, anilist_id, match_title):
     Its state is cleared, so the next check works it out for the new entry."""
     with _lock:
         data = _load()
+        _writable(data)
         data["shows"][url] = {"anilist_id": int(anilist_id), "manual": True,
                               "match_title": match_title, "state": None, "checked_at": 0}
         _save(data)
+
+
+def move_show(old_url, new_url):
+    """A Library show moved to a new address (its AniList page, then the site's
+    page it turned up on): its news, and the AniList entry it was matched to, go
+    with it. Left alone when the new address has news already."""
+    with _lock:
+        data = _load()
+        if old_url not in data["shows"] or new_url in data["shows"]:
+            return False
+        data["shows"][new_url] = data["shows"].pop(old_url)
+        _save(data)
+        return True
 
 
 def check_show(title, record, fetch=post, gap=REQUEST_GAP):
@@ -506,7 +601,9 @@ def check(entries, force=False, fetch=post, gap=REQUEST_GAP, now=None, progress=
     told = set()          # one notice per season, however many Library seasons lead to it
     def is_due(url):
         last = float((shows.get(url) or {}).get("checked_at") or 0)
-        return force or not last or now - last >= MAX_AGE
+        # Checked "in the future" (the clock was set ahead once): due now. It
+        # wasn't checked again until that date came.
+        return force or not last or last > now or now - last >= MAX_AGE
     due = [e for e in entries if e.get("url") and is_due(e["url"])]
     for i, entry in enumerate(due):
         if stop():
@@ -517,6 +614,11 @@ def check(entries, force=False, fetch=post, gap=REQUEST_GAP, now=None, progress=
             new = check_show(title, old, fetch, gap)
         except NewsError as e:
             errors.append((title, str(e)))
+            continue
+        except Exception as e:
+            # Odd data in AniList's answer for one show (a date out of range, a
+            # field missing): that show fails, the rest are still checked.
+            errors.append((title, f"{type(e).__name__}: {e}"))
             continue
         new["checked_at"] = now
         msg = change_message(title, old.get("state"), new.get("state"))
@@ -533,7 +635,11 @@ def check(entries, force=False, fetch=post, gap=REQUEST_GAP, now=None, progress=
             new["changed_at"] = old["changed_at"]
         with _lock:
             data = _load()                       # a pick made meanwhile wins
-            if (data["shows"].get(url) or {}).get("manual") and not old.get("manual"):
+            now_rec = data["shows"].get(url) or {}
+            # Picked meanwhile: a pick made by hand for another entry than the one
+            # this check started from. Only a first pick counted: a second one,
+            # made during the check, was overwritten by the old pick's news.
+            if now_rec.get("manual") and now_rec.get("anilist_id") != old.get("anilist_id"):
                 continue
             if is_followed(url) and not any(e["url"] == url for e in data["followed"]):
                 continue                         # unfollowed meanwhile

@@ -38,6 +38,9 @@ ARABIC_CHECKS = 3                          # Nyaa pages read per episode for sub
 # A SeaDex pick goes first only with this many seeders: below it a big Blu-ray
 # file (1-3 GB) can crawl, so it's ranked like any other release.
 SEADEX_MIN_SEEDERS = 10
+# Thin seeding (weak()): a release this low goes after the well-seeded ones.
+THIN_SEEDERS = 5
+FEW_SEEDERS = 15
 
 
 class TorrentError(Exception):
@@ -52,7 +55,8 @@ def _get(url, timeout=TIMEOUT):
     except (urllib.error.URLError, OSError, ValueError) as e:
         host = urllib.parse.urlsplit(url).hostname or ""
         site = next((name for key, name in (("torrentio", "Torrentio"), ("kitsu", "Kitsu"),
-                                            ("releases.moe", "SeaDex")) if key in host), "Nyaa")
+                                            ("releases.moe", "SeaDex"), ("animetosho", "AnimeTosho"))
+                     if key in host), "Nyaa")
         raise TorrentError(f"{site} couldn't be reached ({type(e).__name__})") from e
 
 
@@ -168,23 +172,40 @@ def seadex_tier(r):
     return 2
 
 
+def weak(r, most):
+    """Is this release thinly seeded next to the best-seeded one (`most`)? Under
+    THIN_SEEDERS always; under FEW_SEEDERS when another has 4x as many; never a
+    SeaDex pick at its own floor (SEADEX_MIN_SEEDERS). Weekly releases never
+    are (hundreds of seeders); a finished show's old single episodes are, next
+    to its season packs."""
+    if seadex_tier(r) < 2:                         # a SeaDex pick with enough seeders already
+        return False
+    s = r.get("seeders", 0)
+    return s < THIN_SEEDERS or (s < FEW_SEEDERS and most >= 4 * s)
+
+
 def candidates(releases, names, season, ep, quality="1080p", prefer=None):
     """The releases of this very episode, best first: the wanted resolution, then
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
-    trusted group, then the most seeders. Nothing nobody seeds."""
+    trusted group, then the most seeders. Nothing nobody seeds, and a thinly
+    seeded release (weak()) only after the well-seeded ones of its resolution."""
     prefer = prefer or {}
-    # Torrentio's and SeaDex's releases are already this show's (asked by its
-    # Kitsu / AniList id).
+    # Torrentio's, SeaDex's and the season packs' releases are already this
+    # show's (asked by its Kitsu / AniList id, or matched by core/packs.py).
     hits = [r for r in releases if r["ep"] == ep and r["season"] == season and r["seeders"] > 0
-            and (r.get("source") in ("torrentio", "seadex") or same_show(r["name"], names))]
+            and (r.get("source") in ("torrentio", "seadex", "pack") or same_show(r["name"], names))]
+    most = max((r["seeders"] for r in hits), default=0)
 
     def rank(r):
         trusted = TRUSTED.index(r["group"]) if r["group"] in TRUSTED else len(TRUSTED)
+        thin = weak(r, most)
         return (r["res"] != quality,
+                thin and not prefer,                      # a release picked by hand still comes first
                 bool(prefer.get("group")) and r["group"] != prefer["group"],
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
                 r.get("cat", "1_2") != "1_2",             # English subs before other languages
                 bool(prefer.get("source")) and r.get("source", "nyaa") != prefer["source"],
+                thin,
                 seadex_tier(r),                           # the community's pick, if well seeded
                 trusted, -r["seeders"])
     return sorted(hits, key=rank)
@@ -240,21 +261,29 @@ def _seadex_releases(names, season, ep, get):
     return seadex.releases(names, season, ep, get)
 
 
+def _pack_releases(names, season, ep, get, gap):
+    from core import packs
+    return packs.releases(names, season, ep, get, gap)
+
+
 def _all_releases(names, season, ep, get, gap):
-    """SeaDex's picks (finished shows), Nyaa's releases, then Torrentio's -- each
+    """SeaDex's picks (finished shows), Nyaa's releases, the episode's file in
+    the show's season packs on Nyaa (core/packs.py), then Torrentio's -- each
     info hash once, the first source's copy kept. One source failing is fine;
-    Nyaa and Torrentio both failing raises, unless SeaDex found the episode
-    (it has nothing for most airing shows, so its silence proves nothing)."""
+    Nyaa and Torrentio both failing raises, unless SeaDex or a pack found the
+    episode (they have nothing for most airing shows, so their silence proves
+    nothing)."""
     errors, found = {}, []
     for key, search_ in (("seadex", lambda: _seadex_releases(names, season, ep, get)),
                          ("nyaa", lambda: _episode_releases(names, season, ep, get, gap)),
+                         ("pack", lambda: _pack_releases(names, season, ep, get, gap)),
                          ("torrentio", lambda: _torrentio_releases(names, season, ep, get))):
         try:
             found.append(search_())
         except TorrentError as e:
             errors[key] = e
             found.append([])
-    if "nyaa" in errors and "torrentio" in errors and not found[0]:
+    if "nyaa" in errors and "torrentio" in errors and not (found[0] or found[2]):
         raise errors["nyaa"]
     out, seen = [], set()
     for r in (r for group in found for r in group):
@@ -264,6 +293,31 @@ def _all_releases(names, season, ep, get, gap):
         seen.add(h)
         out.append(r)
     return out
+
+
+def has_releases(names, season, ep=1, get=_get, gap=1.0):
+    """Does any torrent seed episode `ep` of this show? (Search asks, for a show
+    no download site has.) The sources of _all_releases one at a time, stopping
+    at the first that has it -- all of them took 9-16 s for Gankutsuou or Kaiba.
+    Raises TorrentError when neither Nyaa nor Torrentio answers and nothing else
+    had it."""
+    errors = {}
+    for key, search_ in (("seadex", lambda: _seadex_releases(names, season, ep, get)),
+                         ("nyaa", lambda: _episode_releases(names, season, ep, get, gap)),
+                         ("pack", lambda: _pack_releases(names, season, ep, get, gap)),
+                         ("torrentio", lambda: _torrentio_releases(names, season, ep, get))):
+        try:
+            if candidates(search_(), names, season, ep):
+                return True
+        except TorrentError as e:
+            errors[key] = e
+        except Exception as e:
+            # One source's odd answer (a page or JSON laid out differently) is that
+            # source failing: it ended the look-up before Nyaa was asked (2026-12-09).
+            errors[key] = TorrentError(f"{key}: {type(e).__name__}")
+    if "nyaa" in errors and "torrentio" in errors:
+        raise errors["nyaa"]
+    return False
 
 
 def list_releases(names, season, ep, get=_get, gap=1.0):
@@ -313,7 +367,10 @@ def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=N
         return dict(best[0], arabic=best[0]["arabic_title"])
     # At the best resolution, a release with an Arabic track wins: named in its
     # title, or else listed on its Nyaa page (the best few MultiSub ones are read).
-    top = [r for r in best if r["res"] == best[0]["res"]]
+    # Not a thinly seeded one over a well-seeded one: that one's Arabic comes
+    # after the download (borrowed from another release, SubDL, a translation).
+    most = max(r["seeders"] for r in best)
+    top = [r for r in best if r["res"] == best[0]["res"] and weak(r, most) == weak(best[0], most)]
     for r in top:
         if r["arabic_title"]:
             return dict(r, arabic=True)
@@ -323,13 +380,54 @@ def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=N
     return dict(best[0], arabic=False)
 
 
+def episode_out(names, season, ep, get=_get, gap=1.0):
+    """Is this episode out as a torrent someone seeds? The best release found
+    (Nyaa first, then Torrentio), or None. Raises TorrentError only when
+    neither site answers: silence from one of them proves nothing."""
+    failed = 0
+    for releases in (lambda: _episode_releases(names, season, ep, get, gap),
+                     lambda: _torrentio_releases(names, season, ep, get)):
+        try:
+            hits = candidates(releases(), names, season, ep)
+        except TorrentError:
+            failed += 1
+            continue
+        if hits:
+            return hits[0]
+    if failed == 2:
+        raise TorrentError("Nyaa and Torrentio couldn't be reached")
+    return None
+
+
+def newest_on_torrent(names, season, after, get=_get, gap=1.0, most=3):
+    """The newest episode out on torrent past `after` (the newest the website
+    has): after + 1, + 2... while each is out, `most` at most. `after` when the
+    next one isn't out, or the sites can't be reached."""
+    ep = after
+    while ep - after < most:
+        try:
+            if not episode_out(names, season, ep + 1, get, gap):
+                break
+        except TorrentError:
+            break
+        ep += 1
+    return ep
+
+
 def show_names(profile):
     """([names to search Nyaa for], season) for a Downloader profile: the
     profile's own name (the site's, usually the romaji the groups use too), then
     its Library anime's title; the season from the Library part when there is one."""
     from utils import watch_later as wl
     from utils.aniskip import season_of as part_season
+    from utils.config import sites_data
     names, season = [profile], season_of(profile)
+    # A profile made from Search for a show no site has (torrent only) keeps
+    # AniList's titles: the romaji as written ("?" and all) and the English one.
+    data = sites_data.get(profile)
+    for name in (data.get("torrent_names") or []) if isinstance(data, dict) else []:
+        if name and name not in names:
+            names.append(name)
     for e in wl.entries():
         part = next((p for p in e.get("parts") or [] if p.get("profile") == profile), None)
         if part is not None:

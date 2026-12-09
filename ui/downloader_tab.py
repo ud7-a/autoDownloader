@@ -5,16 +5,17 @@ from urllib.parse import unquote
 
 from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
 from PyQt6.QtGui import QIntValidator
-from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDialog)
+from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDialog, QSizePolicy)
 
 # THE UPGRADE: We are using Fluent Widgets for everything!
-from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, CheckBox,
+from qfluentwidgets import (PushButton, LineEdit, CheckBox,
                             ComboBox, Slider, SmoothScrollArea, SpinBox, FluentIcon as FIF, ToolButton,
-                            InfoBar, InfoBarPosition, TransparentPushButton)
+                            InfoBar, InfoBarPosition)
 
 from utils.config import app_settings, sites_data, save_config, config_lock
 from core.signals import signals
 from core.selenium_engine import run_selenium_task, launch_visible_browser
+from ui import theme as t
 from ui.styles import apply_danger_style
 from ui.secret_field import SecretLineEdit
 from utils.naming import safe_folder_name
@@ -26,7 +27,9 @@ SOUND_NONE = "__none__"
 
 
 class FillerLookupThread(QThread):
-    """Read a profile's filler episode numbers off its site, once.
+    """A profile's filler episode numbers, once: from animefillerlist.com by the
+    anime's names (the profile's, and its AniList names), whatever it downloads
+    from; from its download site only when that list hasn't got the anime.
 
     Both sites list every episode of the show on any single episode page -- witanime
     badges them "فيلر", animerco writes "- فلر" into the list item -- so one page is
@@ -34,16 +37,35 @@ class FillerLookupThread(QThread):
     is ~900 KB.
     """
     done = pyqtSignal(list, str, str)   # (episode numbers, error message, source site)
+    LIST_NAME = "animefillerlist.com"
 
-    def __init__(self, url_template, title="", parent=None):
+    def __init__(self, url_template, title="", parent=None, names=()):
         super().__init__(parent)
         self.url_template = url_template or ""
         self.title = title or ""
+        self.names = [self.title] + [n for n in names or () if n]
 
     def run(self):
+        from core.anilist_search import anilist_id_of
+        from core.filler import fillerlist_filler
+        problem = ""
+        try:
+            found = fillerlist_filler(self.names)
+        except Exception as err:
+            found, problem = None, f"{self.LIST_NAME} couldn't be reached ({type(err).__name__})"
+        if found is not None:
+            self.done.emit(list(found[0]), "", self.LIST_NAME)
+            return
+        url = self.url_template.replace("{x}", "1")
+        if not url.startswith("http") or anilist_id_of(url) or self.isInterruptionRequested():
+            # No download site to ask (a show from torrents): the list was the answer.
+            self.done.emit([], problem, self.LIST_NAME)
+            return
+        self._from_sites(url)
+
+    def _from_sites(self, url):
         from core.filler import parse_filler_episodes
         from ui.search_tab import site_display_name, extract_domain
-        url = self.url_template.replace("{x}", "1")
         here = site_display_name(extract_domain(url))
         try:
             episodes = parse_filler_episodes(self._page(url))
@@ -141,7 +163,7 @@ class FillerLookupThread(QThread):
         return found.group(1) if found else ""
 
 
-from ui.section_panel import HintIcon, setting_label  # noqa: E402,F401  (shared with Settings)
+from ui.section_panel import setting_label  # noqa: E402  (shared with Settings)
 
 
 def builtin_sound_path():
@@ -151,6 +173,71 @@ def builtin_sound_path():
         return os.path.join(base, "assets", "finishingDownloadSound.wav")
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "assets", "finishingDownloadSound.wav")
+
+
+def site_newest(template):
+    """The newest episode the website has for a followed anime's episode link,
+    as its last Watchlist check found (site_max); a huge number when unknown,
+    so nothing is taken for torrent-only."""
+    from utils.config import get_watchlist
+    key = (template or "").rstrip("/")
+    for w in get_watchlist():
+        if key and (w.get("latest_template") or "").rstrip("/") == key and w.get("site_max") is not None:
+            return int(w["site_max"])
+    return 10 ** 9
+
+
+def watch_search_names(title, template):
+    """([names], season) a Watchlist download of `title` searches the torrent
+    sites by: those of the profile start_watch_download runs it under (the
+    release picker lists what that run will find)."""
+    from core import torrent
+    from core.anilist_search import anilist_id_of
+    from ui.search_tab import torrent_profile_for
+    from utils.config import get_watchlist
+    aid = anilist_id_of(template)
+    with config_lock:
+        key = (torrent_profile_for(sites_data, aid) if aid else None) or safe_folder_name(title) or "Anime"
+        known = key in sites_data
+    names, season = torrent.show_names(key)
+    if aid and not known:
+        # Held for the run only (_start_torrent_watch): AniList's names from the Watchlist.
+        entry = next((w for w in get_watchlist() if w.get("url") == template), {})
+        names += [n for n in (entry.get("torrent_names") or [title]) if n and n not in names]
+    return names, season
+
+
+_transient_runs = iter(range(1, 10 ** 9))
+
+
+def hold_transient(site_key, profile):
+    """Put an in-memory profile under `site_key` for one run, removed when that
+    run ends. Returns the clean-up (connected to the run's end).
+
+    Each run owns its copy: two queued downloads of the same show (Discord's Ep 5,
+    then Ep 6) share the key, and the first run's clean-up removed the profile
+    the second had just started on -- "Invalid Profile" (2026-12-09)."""
+    token = next(_transient_runs)
+    with config_lock:
+        sites_data[site_key] = dict(profile, _transient=token)
+
+    def cleanup(*_a):
+        with config_lock:
+            if (sites_data.get(site_key) or {}).get("_transient") == token:
+                sites_data.pop(site_key, None)
+        for sig in (signals.task_finished, signals.task_cancelled):
+            try:
+                sig.disconnect(cleanup)
+            except Exception:
+                pass
+    signals.task_finished.connect(cleanup)
+    signals.task_cancelled.connect(cleanup)
+    return cleanup
+
+
+def _is_transient(site_key):
+    with config_lock:
+        return site_key not in sites_data or bool((sites_data.get(site_key) or {}).get("_transient"))
 
 
 def compact_episode_spec(nums):
@@ -164,6 +251,28 @@ def compact_episode_spec(nums):
         out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
         i = j + 1
     return ", ".join(out)
+
+
+def episodes_phrase(nums):
+    """What a download would fetch, as the Downloader says it: "Episode 7",
+    "4 episodes: 9, 10, 11 and 12", "24 episodes: 1 to 24". Runs of five or more
+    are given as "from to", shorter ones listed."""
+    nums = sorted(set(nums))
+    if not nums:
+        return "No episodes chosen"
+    if len(nums) == 1:
+        return f"Episode {nums[0]}"
+    parts = []
+    for token in compact_episode_spec(nums).split(", "):
+        a, _, b = token.partition("-")
+        if not b:
+            parts.append(a)
+        elif int(b) - int(a) >= 4:
+            parts.append(f"{a} to {b}")
+        else:
+            parts.extend(str(n) for n in range(int(a), int(b) + 1))
+    listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    return f"{len(nums)} episodes: {listed}"
 
 
 def spec_to_ranges(text):
@@ -186,12 +295,14 @@ def spec_to_ranges(text):
 class EpisodeRangePicker(QWidget):
     """Pick episodes as one or more inclusive From/To ranges.
 
-    One range is always shown; 'Add another range' reveals more so gaps are
-    possible (e.g. 1-5 and 8-12). No syntax for the user to get wrong -- the
-    number boxes can't hold letters or negatives. Emits `changed` on any edit,
-    and serializes to/from the compact spec string used elsewhere.
+    One range is always shown; 'Add range' (at the end of the last range) adds
+    more so gaps are possible (e.g. 1-5 and 8-12). No syntax for the user to get
+    wrong -- the number boxes can't hold letters or negatives. Emits `changed`
+    on any edit, and serializes to/from the compact spec string used elsewhere.
     """
     changed = pyqtSignal()
+    LABEL_W = 80                   # the Download form's label column: "Episodes" / "and" / "Save to"
+    ROW_SPACING = 12
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -200,17 +311,17 @@ class EpisodeRangePicker(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(0)
 
         self._rows_box = QVBoxLayout()
-        self._rows_box.setSpacing(6)
+        self._rows_box.setSpacing(8)
         root.addLayout(self._rows_box)
 
-        self.btn_add = PushButton(FIF.ADD, "Add another range")
-        self.btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_add.setMinimumHeight(36)
+        # Rides at the end of the last range (moved there as ranges come and go),
+        # not on a row of its own under them.
+        self.btn_add = t.make_button("Add range", "normal", FIF.ADD)
+        self.btn_add.setParent(self)
         self.btn_add.clicked.connect(self._on_add_clicked)
-        root.addWidget(self.btn_add)   # full-width button
 
         self._add_row()   # always start with one range
 
@@ -222,38 +333,34 @@ class EpisodeRangePicker(QWidget):
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
+        h.setSpacing(self.ROW_SPACING)
 
-        lbl_from = QLabel("From")
-        lbl_from.setStyleSheet("background: transparent;")
-        sp_from = SpinBox()
-        sp_to = SpinBox()
+        # "Episodes [− 9 +] to [− 12 +]", and "and [..] to [..]" for each extra range.
+        lbl_from = t.label("Episodes", 14, 700)
+        lbl_from.setFixedWidth(self.LABEL_W)
+        sp_from = t.Stepper()
+        sp_to = t.Stepper()
         for sp, val in ((sp_from, a), (sp_to, b)):
             self._apply_limits(sp)
             sp.setValue(val)          # clamped into the anime's episodes when known
-            sp.setMinimumWidth(80)   # keep the up/down arrows off the digits
-            sp.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            sp.wheelEvent = lambda e: e.ignore()   # don't change value on scroll
-        lbl_to = QLabel("to")
-        lbl_to.setStyleSheet("background: transparent;")
+            sp.setFixedWidth(136)
+        lbl_to = t.label("to", 14, 400, t.MUTED)
         sp_from.valueChanged.connect(self.changed.emit)
         sp_to.valueChanged.connect(self.changed.emit)
 
-        btn_rm = ToolButton(FIF.DELETE, self)
-        btn_rm.setObjectName("Danger")
-        apply_danger_style(btn_rm)
-        btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_rm = t.make_button("", "normal", FIF.CLOSE,
+                               extra="QPushButton { padding: 0; }")    # the icon centred in 40 x 40
         btn_rm.setFixedSize(40, 40)
         btn_rm.setToolTip("Remove this range")
 
-        # From/To each take an equal (~50%) share of the row width.
         h.addWidget(lbl_from)
-        h.addWidget(sp_from, 1)
+        h.addWidget(sp_from)
         h.addWidget(lbl_to)
-        h.addWidget(sp_to, 1)
+        h.addWidget(sp_to)
         h.addWidget(btn_rm)
+        h.addStretch(1)
 
-        entry = {"widget": row, "from": sp_from, "to": sp_to, "rm": btn_rm}
+        entry = {"widget": row, "from": sp_from, "to": sp_to, "rm": btn_rm, "label": lbl_from}
         btn_rm.clicked.connect(lambda: self._remove_row(entry))
         self._rows.append(entry)
         self._rows_box.addWidget(row)
@@ -264,16 +371,42 @@ class EpisodeRangePicker(QWidget):
         if len(self._rows) <= 1:
             return
         self._rows.remove(entry)
-        entry["widget"].setParent(None)
-        entry["widget"].deleteLater()
+        self._drop_row(entry["widget"])
         self._update_remove_buttons()
         self.changed.emit()
+
+    def _drop_row(self, widget):
+        # Hidden and deleted in place. setParent(None) made the row a window of
+        # its own, and the show Qt queued when it joined the layout then opened it
+        # as an empty "python" window (set_spec runs twice in a row on a load).
+        if self.btn_add.parent() is widget:      # 'Add range' lives on; the row doesn't
+            widget.layout().removeWidget(self.btn_add)
+            self.btn_add.setParent(self)
+        self._rows_box.removeWidget(widget)
+        widget.hide()
+        widget.deleteLater()
 
     def _update_remove_buttons(self):
         # No point removing the only range -- hide its ✕.
         only = len(self._rows) <= 1
-        for e in self._rows:
+        for i, e in enumerate(self._rows):
             e["rm"].setVisible(not only)
+            e["label"].setText("Episodes" if i == 0 else "and")
+        self._dock_add_button()
+
+    def _dock_add_button(self):
+        """Put 'Add range' after the last range's boxes (and its ✕)."""
+        if not self._rows:
+            return
+        row = self._rows[-1]["widget"]
+        if self.btn_add.parent() is row:
+            return
+        old = self.btn_add.parentWidget()
+        if old is not None and old is not self and old.layout() is not None:
+            old.layout().removeWidget(self.btn_add)
+        h = row.layout()
+        h.insertWidget(h.count() - 1, self.btn_add)      # before the row's stretch
+        self.btn_add.show()
 
     def _apply_limits(self, sp):
         if self._limits:
@@ -303,7 +436,7 @@ class EpisodeRangePicker(QWidget):
         eps = set()
         for a, b in self.ranges():
             if a > b:
-                return [], f"Range {a}–{b} is backwards — 'From' must be ≤ 'To'."
+                return [], f"{a} to {b} runs backwards. Put the smaller number first."
             eps.update(range(a, b + 1))
         if not eps:
             return [], "Pick at least one episode."
@@ -332,8 +465,7 @@ class EpisodeRangePicker(QWidget):
             if (lo, hi) != (first, last):
                 self.set_limits((lo, hi))
         for e in list(self._rows):
-            e["widget"].setParent(None)
-            e["widget"].deleteLater()
+            self._drop_row(e["widget"])
         self._rows.clear()
         for a, b in ranges:
             self._add_row(a, b)
@@ -436,6 +568,29 @@ class ConnectionCheckThread(QThread):
         self.result.emit(ok, err)
 
 
+class ProfileCoverThread(QThread):
+    """AniList covers for profiles with none (utils/profile_covers.py), one at a
+    time; found() after each one saved."""
+    found = pyqtSignal()
+
+    def __init__(self, profiles):
+        super().__init__()
+        self.profiles = profiles
+
+    def run(self):
+        from core.torrent import show_names
+        from utils import profile_covers
+        for name in self.profiles:
+            if self.isInterruptionRequested():
+                return
+            try:
+                names, _season = show_names(name)
+                if profile_covers.fetch(name, names):
+                    self.found.emit()
+            except Exception:
+                continue
+
+
 class DownloaderWidget(QWidget):
     goto_profiles_signal = pyqtSignal()   # asks the main window to open Profile Manager
     webhook_changed = pyqtSignal(str)     # notifies when Discord webhook is edited
@@ -459,21 +614,28 @@ class DownloaderWidget(QWidget):
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(save_config)
 
+        # Design A (ui/theme.py): the page on its own ground colour.
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        t.styled(self, lambda: f"DownloaderWidget {{ background: {t.GROUND}; }}")
+        # What is downloading right now, for the season bar: {episode: percent}.
+        self._live, self._live_profile = {}, ""
+        self._failed = {}            # {profile: episodes that failed in this session}
+
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
-        
+
         # Fluent Scroll Area
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        
+
         self.content = QWidget()
         self.content.setStyleSheet("QWidget { background: transparent; }")
-        
+
         main_layout = QVBoxLayout(self.content)
-        main_layout.setSpacing(15)
-        main_layout.setContentsMargins(30, 20, 30, 20)
+        main_layout.setSpacing(0)
+        main_layout.setContentsMargins(28, 4, 28, 48)
 
         # The Downloader asks only what to download. Every preference is built
         # here too (same widgets, same code) but into panels the Settings page
@@ -491,9 +653,30 @@ class DownloaderWidget(QWidget):
             panel.setStyleSheet("QWidget { background: transparent; }")
             panel.hide()
 
-        title = QLabel("Downloader")
-        title.setStyleSheet("font-size: 26px; font-weight: 600; background: transparent;")
-        main_layout.addWidget(title)
+        # "This week": the heading, then the week board (ui/week_board.py). With
+        # nothing followed there is no week to show, and the page says what it does.
+        head = QVBoxLayout()
+        head.setContentsMargins(0, 16, 0, 18)
+        head.setSpacing(8)
+        self.lbl_title = t.label("This week", 36, 800)
+        self.lbl_subtitle = t.label("Pick a show to download its episodes.", 14, 400, t.MUTED)
+        head.addWidget(self.lbl_title)
+        head.addWidget(self.lbl_subtitle)
+        main_layout.addLayout(head)
+        from ui.week_board import WeekBoard
+        self.week = WeekBoard()
+        self.week.show_chosen.connect(self._choose_profile)
+        self.week.needs_profile.connect(self._no_profile_for)
+        self.week.download_requested.connect(self.download_from_board)
+        self.week.watch_requested.connect(self.watch_from_board)
+        main_layout.addWidget(self.week)
+        main_layout.addSpacing(12)
+        # Today is the board's first box: just after midnight it moves on a day,
+        # even with the window left open on this tab.
+        self._day_timer = QTimer(self)
+        self._day_timer.setSingleShot(True)
+        self._day_timer.timeout.connect(self._new_day)
+        self._arm_day_timer()
 
         self.btn_profile = PushButton(FIF.GLOBE, "Open the app's browser", self)
         self.btn_profile.setToolTip("For site logins and browser extensions: the website downloads "
@@ -523,11 +706,26 @@ class DownloaderWidget(QWidget):
         site_row = QHBoxLayout()
         site_row.setSpacing(8)
         self.combo_site = ComboBox()
+        self.combo_site.setToolTip("Any anime you have a profile for, followed or not")
+        self.combo_site.setMinimumWidth(240)
+        self.combo_site.setMaximumWidth(320)
+        from qfluentwidgets import setCustomStyleSheet
+
+        def style_combo():
+            qss = (f"ComboBox {{ background: {t.RAISED}; border: none; border-radius: 11px;"
+                   f" padding: 0 34px 0 14px; min-height: 40px; color: {t.TEXT};"
+                   f" font-family: {t.css_family()}; font-size: 14px; font-weight: 600;"
+                   f" text-align: left; }}"
+                   f"ComboBox:hover {{ background: {t.RAISED2}; }}"
+                   f"ComboBox:pressed {{ background: {t.RAISED2}; }}"
+                   f"ComboBox:disabled {{ color: {t.FAINT}; }}")
+            setCustomStyleSheet(self.combo_site, qss, qss)
+        style_combo()
+        t.on_change(style_combo)                 # follows the background colour
         self.combo_site.currentTextChanged.connect(self.on_site_select)
         site_row.addWidget(self.combo_site, 1)
 
-        self.btn_goto_profiles = PushButton(FIF.ADD, "Create Profile")
-        self.btn_goto_profiles.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_goto_profiles = t.make_button("Create Profile", "normal", FIF.ADD)
         self.btn_goto_profiles.setToolTip("Open Profile Manager to add a website profile")
         self.btn_goto_profiles.clicked.connect(self.goto_profiles_signal.emit)
         self.btn_goto_profiles.hide()
@@ -538,15 +736,44 @@ class DownloaderWidget(QWidget):
         self.lbl_url = QLabel("No profile selected", self)
         self.lbl_url.hide()
 
-        # The chosen anime as the Library knows it (ui/downloader_overview.py).
-        from ui.downloader_overview import AnimeOverview, RecentDownloads
+        # The chosen anime as the Library knows it (ui/downloader_overview.py), as
+        # the head of design A's sheet: cover, title, one line; the picker beside it.
+        from ui.downloader_overview import AnimeOverview
         self.overview = AnimeOverview()
         self.overview.missing_requested.connect(self._select_episodes)
-        # Sections as on the Settings page (ui/section_panel.py): a heading, then
-        # a panel. The anime card is flattened into its panel (no card in a card).
-        from ui.section_panel import flatten_card, heading, section
-        main_layout.addWidget(heading("Anime", first=True))
-        main_layout.addWidget(section(site_row, flatten_card(self.overview, (0, 4, 0, 0))))
+        # The anime is picked on the overview's carousel of covers; the dropdown
+        # stays, hidden, as the list behind it (everything reads combo_site). A
+        # pick is loaded once the carousel stops moving: loading it (the Library,
+        # the folder, the settings file) in the middle of the move made it stutter,
+        # and scrolling past five anime loads the fifth only.
+        self.combo_site.hide()
+        self._carousel_pending = False
+        self._carousel_apply = QTimer(self)
+        self._carousel_apply.setSingleShot(True)
+        self._carousel_apply.setInterval(15)      # the move's last frame is drawn first
+        self._carousel_apply.timeout.connect(self._apply_carousel_pick)
+        self.overview.carousel.picked.connect(self._on_carousel_pick)
+        self.overview.carousel.settled.connect(self._on_carousel_settled)
+        from PyQt6.QtWidgets import QFrame
+        self.sheet = QFrame()
+        self.sheet.setObjectName("ASheet")
+        t.rounded_panel(self.sheet, "SHEET", 24)
+        sheet = QVBoxLayout(self.sheet)
+        sheet.setContentsMargins(26, 24, 26, 26)
+        sheet.setSpacing(0)
+        top = QHBoxLayout()
+        top.setSpacing(22)
+        top.addWidget(self.overview, 1)
+        top.addLayout(site_row)
+        top.setAlignment(site_row, Qt.AlignmentFlag.AlignTop)
+        sheet.addLayout(top)
+
+        # The season as one bar (ui/episode_bar.py); clicking picks the range.
+        from ui.episode_bar import EpisodeBar
+        self.ep_bar = EpisodeBar()
+        self.ep_bar.range_picked.connect(self._on_bar_picked)
+        sheet.addSpacing(26)
+        sheet.addWidget(self.ep_bar)
 
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
@@ -677,50 +904,98 @@ class DownloaderWidget(QWidget):
         self.ep_picker.changed.connect(self.save_settings)
         self.ep_picker.changed.connect(self._update_episode_feedback)
 
-        # Leave out the episodes the site itself marks as filler.
+        # Leave out the anime's filler episodes (core/filler.py: animefillerlist.com,
+        # the download site only for an anime that list hasn't got).
         self._filler_thread = None
-        self.chk_skip_filler = CheckBox("Skip filler episodes")
+        self._filler_pending = False
+        self.chk_skip_filler = t.SwitchRow("Skip filler episodes")
         self.chk_skip_filler.setToolTip(
-            "Leave out episodes this site marks as filler. The list comes from the "
-            "site, so it is only as complete as the site's own tagging.")
+            "Leave out the anime's filler episodes, wherever it downloads from. The list "
+            "comes from animefillerlist.com, or the anime's website when that hasn't got it.")
         self.chk_skip_filler.toggled.connect(self.on_skip_filler_toggled)
 
-        # Live total: friendly count + normalized form, red hint if a range is invalid.
+        # The Download form: a label column ("Episodes", "Save to") with its
+        # controls in one column beside it, then the action under both.
+        indent = EpisodeRangePicker.LABEL_W + EpisodeRangePicker.ROW_SPACING
+        self.ep_picker.changed.connect(self._refresh_bar_selection)
+        sheet.addSpacing(22)
+        sheet.addWidget(self.ep_picker)
+        # The filler switch narrows the episodes, so it sits under the ranges.
+        filler_row = QHBoxLayout()
+        filler_row.setContentsMargins(indent, 0, 0, 0)
+        filler_row.addWidget(self.chk_skip_filler)
+        filler_row.addStretch(1)
+        sheet.addSpacing(6)
+        sheet.addLayout(filler_row)
+
+        # Where they go: the folder as a field, its Change button beside it (the
+        # folder itself is a setting: Settings > Downloads). Shortened in the
+        # middle when it must, the whole path on hover, so a long folder name
+        # can't widen the page or wrap.
+        lbl_where = t.label("Save to", 14, 700)
+        lbl_where.setFixedWidth(EpisodeRangePicker.LABEL_W)
+        self.folder_field = QFrame()
+        self.folder_field.setObjectName("AFolderField")
+        self.folder_field.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.folder_field.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.folder_field.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.folder_field.setFixedHeight(44)                 # the number boxes' height
+        self.folder_field.setMaximumWidth(620)
+        self.folder_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        t.styled(self.folder_field, lambda: (
+            f"#AFolderField {{ background: {t.RAISED}; border-radius: 14px; }}"
+            f"#AFolderField:hover {{ background: {t.RAISED2}; }}"))
+        self.folder_field.mousePressEvent = lambda _e: self.browse_folder()
+        field = QHBoxLayout(self.folder_field)
+        field.setContentsMargins(16, 0, 16, 0)
+        self.lbl_saving_to = t.Elided("", 14, 500, t.TEXT, mode=Qt.TextElideMode.ElideMiddle)
+        field.addWidget(self.lbl_saving_to)
+        btn_change_dir = t.make_button("Change", "normal", FIF.FOLDER)
+        btn_change_dir.setToolTip("Choose another download folder")
+        btn_change_dir.clicked.connect(self.browse_folder)
+        where_row = QHBoxLayout()
+        where_row.setSpacing(EpisodeRangePicker.ROW_SPACING)
+        where_row.addWidget(lbl_where)
+        where_row.addWidget(self.folder_field, 1)
+        where_row.addWidget(btn_change_dir)
+        where_row.addStretch(0)
+        sheet.addSpacing(16)
+        sheet.addLayout(where_row)
+
+        # The page's one action, with what it will do beside it: which episodes
+        # (or what's wrong with the choice) and where from.
+        self.btn_start = t.make_button("Start Download", "primary", FIF.DOWNLOAD)
+        self.btn_start.clicked.connect(lambda: self.start_task())   # not clicked's `checked`
         self.lbl_ep_feedback = QLabel("")
         self.lbl_ep_feedback.setWordWrap(True)
-        self.lbl_ep_feedback.setStyleSheet("font-size: 12px; background: transparent;")
-        main_layout.addWidget(heading("Episodes"))
-        main_layout.addWidget(section(self.ep_picker, self.chk_skip_filler, self.lbl_ep_feedback))
-
-        # The page's one action, on its own between the sections.
-        self.btn_start = PrimaryPushButton(FIF.DOWNLOAD, "Start Download")
-        self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_start.setMinimumHeight(40)
-        self.btn_start.clicked.connect(lambda: self.start_task())   # not clicked's `checked`
-        main_layout.addSpacing(10)
-        main_layout.addWidget(self.btn_start)
-
-        # Where the episodes go, with a shortcut to change it (the folder itself
-        # is a setting: Settings > Downloads).
-        where = QHBoxLayout()
-        where.setSpacing(6)
-        self.lbl_saving_to = QLabel()
-        self.lbl_saving_to.setTextFormat(Qt.TextFormat.PlainText)
-        self.lbl_saving_to.setWordWrap(True)
-        self.lbl_saving_to.setStyleSheet("color: #9a9a9a; font-size: 12px; background: transparent;")
-        where.addWidget(self.lbl_saving_to, 1)
-        btn_change_dir = TransparentPushButton(FIF.FOLDER, "Change")
-        btn_change_dir.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_change_dir.clicked.connect(self.browse_folder)
-        where.addWidget(btn_change_dir)
-        main_layout.addLayout(where)
+        self.lbl_ep_feedback.setTextFormat(Qt.TextFormat.PlainText)
+        self._feedback_style(t.TEXT)
+        self.lbl_source = t.Elided("", 14, 400, t.MUTED)
+        what = QVBoxLayout()
+        what.setSpacing(3)
+        what.addStretch(1)
+        what.addWidget(self.lbl_ep_feedback)
+        what.addWidget(self.lbl_source)
+        what.addStretch(1)
+        go = QHBoxLayout()
+        go.setSpacing(20)
+        go.addWidget(self.btn_start, 0, Qt.AlignmentFlag.AlignVCenter)
+        go.addLayout(what, 1)
+        sheet.addSpacing(32)
+        sheet.addLayout(go)
+        main_layout.addWidget(self.sheet)
         self.txt_dir.textChanged.connect(self._on_folder_changed)
-
-        self.recent = RecentDownloads()
-        main_layout.addWidget(heading("Recent downloads"))
-        main_layout.addWidget(section(self.recent))
         main_layout.addStretch()
         signals.history_updated.connect(self._on_history_updated)
+
+        # The season bar shows downloads as they happen.
+        signals.add_active_download.connect(lambda ep: self._on_live(ep, 0))
+        signals.update_active_bar.connect(self._on_live)
+        signals.remove_active_download.connect(self._on_live_done)
+        signals.run_report.connect(self._on_run_report)
+        signals.task_finished.connect(self._on_task_over)
+        signals.task_cancelled.connect(self._on_task_over)
+        # The week board reads the Watchlist; it is rebuilt when the page shows.
 
         self.scroll.setWidget(self.content)
         outer_layout.addWidget(self.scroll)
@@ -744,6 +1019,12 @@ class DownloaderWidget(QWidget):
             self._session_at_launch = copy.deepcopy(app_settings.get("unfinished_session"))
         self._download_started_this_launch = False
         signals.task_started.connect(self._note_download_started)
+        # Whether a run is going: the Start button's state also means "this range
+        # is all filler", so it can't say so (download_from_board, retry_episodes).
+        self._task_running = False
+        signals.task_started.connect(lambda: setattr(self, "_task_running", True))
+        signals.task_finished.connect(lambda *_a: setattr(self, "_task_running", False))
+        signals.task_cancelled.connect(lambda *_a: setattr(self, "_task_running", False))
         QTimer.singleShot(1000, self.check_and_prompt_resume)
 
     def _note_download_started(self):
@@ -751,30 +1032,337 @@ class DownloaderWidget(QWidget):
 
     # ------------------------------------------------------------ overview
 
+    def _current_profile(self):
+        profile = self.combo_site.currentText() if hasattr(self, "combo_site") else ""
+        return "" if profile in ("No Profiles", "No profile selected") else profile
+
+    def _watch_entry(self, profile):
+        """The Watchlist entry that downloads with `profile`, or None."""
+        if not profile:
+            return None
+        from ui.week_board import profile_for
+        from utils.config import get_watchlist
+        with config_lock:
+            profiles = dict(sites_data)
+        for entry in get_watchlist():
+            if profile_for(entry, profiles) == profile:
+                return entry
+        return None
+
     def _refresh_overview(self):
         if not hasattr(self, "overview"):
             return                       # on_site_select runs before it is built
-        profile = self.combo_site.currentText()
-        if profile == "No Profiles":
-            profile = ""
+        profile = self._current_profile()
         try:
-            self.overview.set_profile(profile, self.txt_dir.text())
+            watch = self._watch_entry(profile) or {}
+            self.overview.set_profile(profile, self.txt_dir.text(),
+                                      day=watch.get("release_day") or "", cover=watch.get("cover") or "")
         except Exception:
             pass                         # a broken Library file must not break the Downloader
+        if hasattr(self, "_carousel_apply"):
+            self._sync_choices()
+        self._refresh_bar()
+
+    def _on_carousel_pick(self, index):
+        self.overview.count.setText(f"{index + 1} of {self.combo_site.count()}")
+        self._carousel_pending = True
+        self._carousel_apply.stop()
+        if not self.overview.carousel.moving():          # not animated (hidden): now
+            self._carousel_apply.start()
+
+    def _on_carousel_settled(self):
+        if self._carousel_pending:
+            self._carousel_apply.start()
+
+    def _apply_carousel_pick(self):
+        self._carousel_pending = False
+        index = self.overview.carousel.current
+        if 0 <= index < self.combo_site.count() and index != self.combo_site.currentIndex():
+            self.combo_site.setCurrentIndex(index)         # on_site_select does the rest
+
+    def _profile_covers(self, names):
+        """A cover for each profile: its Library anime's, else its followed anime's,
+        else the one looked up on AniList for it (utils/profile_covers.py)."""
+        from utils import profile_covers
+        from ui.week_board import profile_for
+        from utils.config import get_watchlist
+        from utils import watch_later as wl
+        covers = {}
+        for e in wl.entries():
+            for p in e.get("parts") or []:
+                if p.get("profile") and e.get("cover"):
+                    covers.setdefault(p["profile"], e["cover"])
+        with config_lock:
+            profiles = dict(sites_data)
+        for entry in get_watchlist():
+            name = profile_for(entry, profiles)
+            if name and entry.get("cover"):
+                covers.setdefault(name, entry["cover"])
+        out = []
+        for name in names:
+            cover = covers.get(name, "")
+            if not cover or not os.path.exists(cover):
+                cover = profile_covers.cached(name)
+            out.append(cover)
+        return out
+
+    COVER_LOOKUP_DELAY_MS = 2500
+
+    def _fetch_profile_covers(self, names, covers):
+        """Look covers up, in the background, for the profiles that have none;
+        the carousel is filled in again when they arrive. Only once the page has
+        been on screen a moment (a widget built and dropped -- a test, a tab
+        switched past -- asks no one), and never twice at once."""
+        from utils import profile_covers
+        self._cover_todo = [n for n, c in zip(names, covers) if not c and profile_covers.wanted(n)]
+        timer = getattr(self, "_cover_timer", None)
+        if timer is None:
+            timer = self._cover_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.COVER_LOOKUP_DELAY_MS)
+            timer.timeout.connect(self._start_cover_lookup)
+        if self._cover_todo and self.isVisible():
+            timer.start()
+        else:
+            timer.stop()
+
+    def _start_cover_lookup(self):
+        todo = getattr(self, "_cover_todo", [])
+        th = getattr(self, "_cover_thread", None)
+        if not todo or not self.isVisible() or (th is not None and th.isRunning()):
+            return
+        th = ProfileCoverThread(todo)
+        th.found.connect(self._sync_choices)
+        self._cover_thread = th
+        th.start()
+
+    def _sync_choices(self):
+        """The carousel shows every profile, the chosen one in the middle."""
+        if self._carousel_pending:
+            return                       # still being scrolled: don't pull it back
+        names = ([self.combo_site.itemText(i) for i in range(self.combo_site.count())]
+                 if self._current_profile() else [])
+        try:
+            covers = self._profile_covers(names)
+        except Exception:
+            covers = [""] * len(names)   # a broken Library file: placeholders
+        self.overview.set_choices(names, covers, max(0, self.combo_site.currentIndex()))
+        try:
+            self._fetch_profile_covers(names, covers)
+        except Exception:
+            pass                         # covers are a nicety: never in the way
+
+    def _arm_day_timer(self, now=None):
+        """Fire the day timer a few seconds after the next midnight."""
+        import datetime
+        now = now or datetime.datetime.now()
+        next_day = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), datetime.time(0, 0, 5))
+        self._day_timer.start(max(1000, int((next_day - now).total_seconds() * 1000)))
+
+    def _new_day(self):
+        self._refresh_week()
+        self._arm_day_timer()
+
+    def _refresh_week(self):
+        """Rebuild the week board from the Watchlist (cheap: settings and folder
+        listings). With nothing followed, the board is hidden and the page is
+        just the Downloader."""
+        if not hasattr(self, "week"):
+            return
+        import datetime
+        from ui.week_board import build_week, profile_for
+        from utils.config import get_watchlist
+        from utils import watch_later as wl
+        watchlist = get_watchlist()
+        with config_lock:
+            profiles = dict(sites_data)
+        folder = self.txt_dir.text()
+
+        def downloaded(name):
+            return set(wl.episode_files(os.path.join(folder, safe_folder_name(name)))) if folder else set()
+
+        try:
+            with wl.cached_listing():
+                week = build_week(watchlist, datetime.date.today(),
+                                  lambda e: profile_for(e, profiles), downloaded,
+                                  lambda name: self._failed.get(name, set()))
+        except Exception:
+            week = {"days": [], "unknown": []}
+        followed = bool(watchlist) and bool(week["days"])
+        self.week.setVisible(followed)
+        if followed:
+            self.week.set_week(week)
+            self.week.set_selected(self._current_profile())
+        self.lbl_title.setText("This week" if followed else "Downloader")
+        self.lbl_subtitle.setText("Pick a show to download its episodes." if followed else
+                                  "Pick an anime and the episodes to download. Anime you follow "
+                                  "show here by the day their new episode comes out.")
+
+    def _choose_profile(self, profile):
+        """A show on the week board was clicked: open it below."""
+        if profile and profile != self.combo_site.currentText():
+            self.combo_site.setCurrentText(profile)        # on_site_select does the rest
+
+    def download_from_board(self, profile, episodes):
+        """Download (or Try again) on the week board: open the anime below with
+        just those episodes chosen, then start as the Start button does."""
+        episodes = sorted(set(int(e) for e in episodes or []))
+        if not profile or not episodes or profile not in sites_data:
+            return
+        if self._checking or self._task_running:
+            self._warn("A download is running",
+                       "Wait for it to finish, then download these episodes.")
+            return
+        self._choose_profile(profile)
+        if self.combo_site.currentText() != profile:
+            return
+        self.ep_picker.set_spec(compact_episode_spec(episodes))
+        self._update_episode_feedback()
+        self.save_settings()
+        self.start_task()
+
+    def watch_from_board(self, profile, episode):
+        """Watch on the week board: play that episode and the ones after it."""
+        from utils import watch_later as wl
+        folder = self.txt_dir.text()
+        files = wl.episode_files(os.path.join(folder, safe_folder_name(profile))) if folder else {}
+        playlist = [files[e] for e in sorted(files) if e >= int(episode)]
+        if not playlist:
+            self._warn("Not on disk", f"Episode {episode} isn't in the download folder anymore.")
+            self._refresh_week()
+            return
+        try:
+            from utils.mpvnet import open_videos
+            open_videos(playlist)
+        except Exception as e:
+            self._warn("Playback Error", f"Couldn't play it: {e}")
+
+    def _no_profile_for(self, title):
+        InfoBar.info(title="No profile yet",
+                     content=f"{title} has no download profile. Find it in Search and create one "
+                             "there, or download its new episodes from the Watchlist.",
+                     orient=Qt.Orientation.Horizontal, isClosable=True,
+                     position=InfoBarPosition.TOP, duration=5000, parent=self)
+
+    # --------------------------------------------------------- season bar
+
+    def _bar_episodes(self, profile):
+        """[(episode, state, percent)] for the season bar."""
+        from ui import episode_bar as eb
+        from ui.downloader_overview import library_part
+        from utils import watch_later as wl
+        folder = self.txt_dir.text()
+        files = set(wl.episode_files(os.path.join(folder, safe_folder_name(profile)))) if folder else set()
+        _entry, part = library_part(profile)
+        watched = set((part or {}).get("watched") or [])
+        # The season as the website lists it, whatever the source: the boxes'
+        # limits are lifted for a torrent (_profile_limits), the season isn't.
+        from ui.search_tab import episode_bounds
+        with config_lock:
+            limits = episode_bounds(sites_data.get(profile, {}) or {}) or self.ep_picker.limits()
+        known = set()
+        if limits:
+            known = set(range(limits[0], limits[1] + 1))
+        elif part and part.get("max_ep"):
+            known = set(range(int(part.get("first_ep") or 1), int(part["max_ep"]) + 1))
+        chosen, _err = self.ep_picker.episodes()
+        live = self._live if profile == self._live_profile else {}
+        failed = self._failed.get(profile, set())
+        eps = known | files | watched | set(live) | set(chosen or [])
+        out = []
+        for ep in sorted(eps or {1}):
+            if ep in live:
+                out.append((ep, eb.DOWNLOADING, int(live[ep])))
+            elif ep in watched:
+                out.append((ep, eb.WATCHED, 0))
+            elif ep in files:
+                out.append((ep, eb.READY, 0))
+            elif ep in failed:
+                out.append((ep, eb.FAILED, 0))
+            else:
+                out.append((ep, eb.MISSING, 0))
+        return out
+
+    def _refresh_bar(self):
+        if not hasattr(self, "ep_bar") or not hasattr(self, "ep_picker"):
+            return
+        profile = self._current_profile()
+        self.ep_bar.setVisible(bool(profile))
+        if not profile:
+            return
+        try:
+            self.ep_bar.set_episodes(self._bar_episodes(profile))
+        except Exception:
+            self.ep_bar.set_episodes([])     # a broken Library file must not break the page
+            return
+        chosen, err = self.ep_picker.episodes()
+        self.ep_bar.set_selection([] if err else chosen)
+
+    def _refresh_bar_selection(self):
+        if not hasattr(self, "ep_bar"):
+            return
+        chosen, err = self.ep_picker.episodes()
+        chosen = [] if err else chosen
+        if self._current_profile() and not set(chosen) <= set(self.ep_bar.episodes()):
+            self._refresh_bar()               # episodes past the bar's end: redraw it whole
+            return
+        self.ep_bar.set_selection(chosen)
+
+    def _on_bar_picked(self, first, last):
+        """An episode on the bar was clicked: the boxes follow."""
+        self.ep_picker.set_spec(f"{first}-{last}" if first != last else str(first))
+        self._update_episode_feedback()
+        self.save_settings()
+
+    def _on_live(self, ep, percent):
+        if not self._live_profile:
+            return
+        self._live[ep] = percent
+        if hasattr(self, "week"):
+            self.week.set_live(self._live_profile, self._live)
+        if self._live_profile == self._current_profile() and self.isVisible():
+            self._refresh_bar()
+
+    def _on_live_done(self, ep):
+        self._live.pop(ep, None)
+        if hasattr(self, "week"):
+            self.week.set_live(self._live_profile, self._live)
+        if self._live_profile == self._current_profile():
+            self._refresh_bar()
+
+    def _on_run_report(self, report):
+        profile = (report or {}).get("profile") or ""
+        failed = set((report or {}).get("failed") or [])
+        if profile:
+            done = set((report or {}).get("episodes") or []) - failed
+            self._failed[profile] = (self._failed.get(profile, set()) - done) | failed
+
+    def _on_task_over(self, *_args):
+        self._live, self._live_profile = {}, ""
+        if hasattr(self, "week"):
+            self.week.set_live("", {})
+        self._refresh_overview()
+        self._refresh_week()
+
+    # ------------------------------------------------------------ the summary
+
+    def _feedback_style(self, color, weight=600):
+        self.lbl_ep_feedback.setStyleSheet(
+            f"background: transparent; color: {color}; font-family: {t.css_family()};"
+            f" font-size: 14px; font-weight: {weight};")
 
     def _on_folder_changed(self, folder):
         # Where from is a setting now (Settings > Downloads), so the page says it.
-        where = ("a torrent first, the website as a backup" if self.download_source() == "torrent"
-                 else "the website")
-        # Break points after each folder: one long run of characters set the
-        # page's minimum width and pushed its right edge out of the window.
-        shown = folder.replace("\\", "\\​") if folder else ""
-        self.lbl_saving_to.setText((f"Saving to {shown}" if folder else "No download folder set")
-                                   + f" · from {where}")
+        self.lbl_source.set_full_text("From a torrent first, the website as a backup."
+                                      if self.download_source() == "torrent" else "From the website.")
+        profile = self._current_profile()
+        target = os.path.join(folder, safe_folder_name(profile)) if folder and profile else folder
+        # One line that shortens itself (t.Elided), so a long path can't set the
+        # page's minimum width either.
+        self.lbl_saving_to.set_full_text(target or "No download folder set")
         self._refresh_overview()
 
     def _on_history_updated(self):
-        self.recent.refresh()
         self._refresh_overview()
 
     def _select_episodes(self, spec):
@@ -794,11 +1382,16 @@ class DownloaderWidget(QWidget):
         site = session.get("site")
         episodes = session.get("episodes", [])
         target_dir = session.get("target_dir")
-        headless = session.get("headless", True)
-        webhook = session.get("webhook", "")
-        selected_sound = session.get("selected_sound", "")
-        volume = session.get("volume", 100)
-        concurrency = session.get("concurrency", 3)
+        # The preferences are today's (Settings), not the session's: writing the
+        # session's back into Settings brought back a webhook removed since, the
+        # old volume and browser choice, and sent every later download to the
+        # session's folder (the folder field) while Settings kept the other.
+        with config_lock:
+            headless = bool(app_settings.get("headless", session.get("headless", True)))
+            webhook = (app_settings.get("discord_webhook") or "").strip()
+            selected_sound = app_settings.get("selected_sound", session.get("selected_sound", ""))
+            volume = app_settings.get("volume", session.get("volume", 100))
+            concurrency = app_settings.get("concurrency", session.get("concurrency", 3))
 
         from qfluentwidgets import MessageBox
         title = "🔄 Resume Unfinished Session?"
@@ -813,27 +1406,41 @@ class DownloaderWidget(QWidget):
         if self._download_started_this_launch:
             return
         if answered_yes:
-            # Restore UI values to match the resumed session
+            # The profile may be gone: a Watchlist run's was only in memory, or it
+            # was deleted since. The engine said "Invalid Profile" and then showed
+            # the success screen; and the session came back at every launch.
+            with config_lock:
+                profile_gone = site not in sites_data
+            if profile_gone:
+                with config_lock:
+                    app_settings.pop("unfinished_session", None)
+                    save_config()
+                self._warn("Can't resume", f"The profile '{site}' doesn't exist anymore. Download "
+                                           "the episodes again from the Watchlist or the Library.")
+                return
+            # The folder's drive unplugged: kept, to resume once it's back.
+            if not target_dir or not os.path.isdir(target_dir):
+                self._warn("Can't resume", f"The download folder isn't there: {target_dir}. "
+                                           "Connect its drive and start the app again.")
+                return
+            # The page shows the anime resumed; Settings stay as they are.
             if site in [self.combo_site.itemText(i) for i in range(self.combo_site.count())]:
                 self.combo_site.setCurrentText(site)
-            self.txt_dir.setText(target_dir)
-            self.chk_headless.setChecked(headless)
-            self.txt_webhook.setText(webhook)
-            self.spin_concurrency.setValue(concurrency)
-            self.slider_vol.setValue(volume)
-            
+
             signals.update_buttons.emit(False, True, False)
             signals.task_started.emit()
             if session.get("source") == "torrent":
                 from core.torrent_engine import run_torrent_task
                 threading.Thread(target=run_torrent_task,
                                  args=(site, episodes, target_dir, webhook, selected_sound, volume),
-                                 kwargs={"site_fallback": session.get("site_fallback")},
+                                 kwargs={"site_fallback": session.get("site_fallback"),
+                                         "prefer": session.get("prefer")},
                                  daemon=True).start()
                 return
             threading.Thread(
                 target=run_selenium_task,
-                args=(site, episodes, target_dir, headless, webhook, selected_sound, volume, concurrency),
+                args=(site, episodes, target_dir, headless, webhook, selected_sound, volume, concurrency,
+                      session.get("step_paths_override"), bool(session.get("ask_hd"))),
                 daemon=True
             ).start()
         else:
@@ -856,19 +1463,23 @@ class DownloaderWidget(QWidget):
         if file_path:
             file_path = os.path.normpath(file_path)
             sounds = app_settings.get("custom_sounds", [])
-            if file_path not in sounds:
+            # One already in the list is chosen (picking it again did nothing).
+            same = [s for s in sounds if os.path.normcase(s) == os.path.normcase(file_path)]
+            if same:
+                file_path = same[0]
+            else:
                 sounds.append(file_path)
                 app_settings["custom_sounds"] = sounds
-                app_settings["selected_sound"] = file_path
-                save_config()
-                self.refresh_sound_dropdown()
+            app_settings["selected_sound"] = file_path
+            save_config()
+            self.refresh_sound_dropdown()
 
     def delete_custom_sound(self):
         selected = app_settings.get("selected_sound", "")
         sounds = app_settings.get("custom_sounds", [])
         if selected not in sounds:
-            # The built-in default can't be deleted.
-            InfoBar.info("Built-in Sound", "The default sound can't be removed.",
+            # The built-in default (and None) can't be deleted.
+            InfoBar.info("Built-in sound", "Only sounds you added can be removed.",
                          orient=Qt.Orientation.Horizontal, isClosable=True,
                          position=InfoBarPosition.TOP, duration=3000, parent=self)
             return
@@ -908,8 +1519,14 @@ class DownloaderWidget(QWidget):
         if text:
             try:
                 val = int(text)
-                self.slider_vol.setValue(val)
-            except ValueError: pass
+            except ValueError:
+                return
+            if val > 100:
+                # The box kept "150" (the validator lets it through while typing)
+                # beside a volume of 100.
+                self.txt_vol.setText("100")
+                return
+            self.slider_vol.setValue(val)
     def on_volume_change(self, value):
         if self.txt_vol.text() != str(value):
             self.txt_vol.setText(str(value))
@@ -996,7 +1613,10 @@ class DownloaderWidget(QWidget):
         selected profile."""
         with config_lock:
             data = sites_data.get(self.combo_site.currentText(), {}) or {}
-            return list(data.get("filler_episodes") or []), "filler_episodes" in data
+            # A list read off a download site before animefillerlist.com was asked
+            # ("filler_list_checked" missing) is looked up once more.
+            return (list(data.get("filler_episodes") or []),
+                    "filler_episodes" in data and bool(data.get("filler_list_checked")))
 
     def selected_episodes(self):
         """The episodes a download would actually fetch: the picker's list, minus
@@ -1005,9 +1625,18 @@ class DownloaderWidget(QWidget):
         eps, err = self.ep_picker.episodes()
         if err or not self.chk_skip_filler.isChecked():
             return eps, err, 0
+        if getattr(self, "_filler_pending", False) and not self._has_filler_list():
+            # Start during the first lookup downloaded every episode: no list
+            # yet, nothing left out (2026-12-09). An older list is used meanwhile.
+            return [], "Looking up which episodes are filler…", 0
         filler, _ = self._profile_filler()
         kept = strip_filler(eps, filler)
         return kept, err, len(eps) - len(kept)
+
+    def _has_filler_list(self):
+        """Whether the selected profile has any filler list saved, old or new."""
+        with config_lock:
+            return "filler_episodes" in (sites_data.get(self.combo_site.currentText(), {}) or {})
 
     def on_skip_filler_toggled(self, checked):
         with config_lock:
@@ -1022,23 +1651,43 @@ class DownloaderWidget(QWidget):
         else:
             self._update_episode_feedback()
 
-    def _start_filler_lookup(self):
+    def _refresh_old_filler(self):
+        """Skip filler on, with a list read off a download site before
+        animefillerlist.com was asked (or none yet): ask now, once."""
+        if self.chk_skip_filler.isChecked() and not self._profile_filler()[1]:
+            self._start_filler_lookup(quiet=True)
+
+    def _start_filler_lookup(self, quiet=False):
         """Fetch this anime's filler list once, then keep it on the profile."""
         if self._filler_thread is not None and self._filler_thread.isRunning():
             return
         with config_lock:
-            template = (sites_data.get(self.combo_site.currentText(), {}) or {}).get("url", "")
-        if not template:
+            data = sites_data.get(self.combo_site.currentText(), {}) or {}
+            template = data.get("url", "")
+            names = list(data.get("torrent_names") or [])      # its AniList names
+        if not self.combo_site.currentText():
             return
         self.chk_skip_filler.setEnabled(False)
-        self.lbl_ep_feedback.setText("⏳  Looking up which episodes are filler…")
-        self.lbl_ep_feedback.setStyleSheet("color:#aaaaaa; font-size:12px; background:transparent;")
-        self._filler_thread = FillerLookupThread(template, self.combo_site.currentText(), self)
-        self._filler_thread.done.connect(self._on_filler_ready)
+        self._filler_pending = True
+        self._update_episode_feedback()          # holds Start when there's no list yet
+        self.lbl_ep_feedback.setText("Looking up which episodes are filler…")
+        self._feedback_style(t.MUTED, 500)
+        self._filler_thread = FillerLookupThread(template, self.combo_site.currentText(), self,
+                                                 names=names)
+        self._filler_thread.done.connect(
+            lambda eps, err, src, site=self.combo_site.currentText(), q=quiet:
+            self._on_filler_ready(eps, err, src, quiet=q, site=site))
         self._filler_thread.start()
 
-    def _on_filler_ready(self, episodes, error, source):
+    def _on_filler_ready(self, episodes, error, source, quiet=False, site=None):
         self.chk_skip_filler.setEnabled(True)
+        self._filler_pending = False
+        if site is not None and site != self.combo_site.currentText():
+            quiet = True               # another anime picked meanwhile: saved, not announced
+        if error and quiet:
+            # A refresh nobody asked for: the old list and the switch stay.
+            self._update_episode_feedback()
+            return
         if error:
             # Nothing is cached on failure, so ticking the box again retries.
             self.chk_skip_filler.setChecked(False)
@@ -1050,15 +1699,18 @@ class DownloaderWidget(QWidget):
             self._update_episode_feedback()
             return
         with config_lock:
-            site = self.combo_site.currentText()
+            site = site or self.combo_site.currentText()
             if site in sites_data:
                 sites_data[site]["filler_episodes"] = list(episodes)
                 sites_data[site]["filler_source"] = source
+                sites_data[site]["filler_list_checked"] = True
         save_config()
-        if not episodes:
+        if quiet:
+            pass                       # the count under the episodes says it
+        elif not episodes:
             InfoBar.info(
                 title="No filler episodes marked",
-                content="Neither site marks any episode of this anime as filler, "
+                content="No episode of this anime is marked as filler, "
                         "so nothing will be skipped.",
                 orient=Qt.Orientation.Horizontal, isClosable=True,
                 position=InfoBarPosition.TOP, duration=5000, parent=self)
@@ -1074,27 +1726,27 @@ class DownloaderWidget(QWidget):
         """Live total under the picker: friendly count + normalized spec when valid,
         or a red hint when a range is backwards. Also gates the Start button while idle."""
         eps, err, skipped = self.selected_episodes()
+        self._refresh_bar_selection()
         if err:
             self._episodes_valid = False
-            self.lbl_ep_feedback.setText(f"⚠  {err}")
-            self.lbl_ep_feedback.setStyleSheet("color:#ff6b6b; font-size:12px; background:transparent;")
+            self.lbl_ep_feedback.setText(err)
+            self._feedback_style(t.CORAL)
         else:
             self._episodes_valid = bool(eps)
-            noun = "episode" if len(eps) == 1 else "episodes"
-            extra = f"   ·   {skipped} filler skipped" if skipped else ""
             if not eps:
-                self.lbl_ep_feedback.setText("⚠  Every episode in this range is filler — nothing to download.")
-                self.lbl_ep_feedback.setStyleSheet("color:#ff6b6b; font-size:12px; background:transparent;")
+                self.lbl_ep_feedback.setText("Every episode in this range is filler, so there's nothing "
+                                             "to download.")
+                self._feedback_style(t.CORAL)
                 if self.ep_picker.isEnabled() and not self._checking:
                     self.btn_start.setEnabled(False)
                 return
+            extra = f" ({skipped} filler skipped)" if skipped else ""
+            self.lbl_ep_feedback.setText(episodes_phrase(eps) + extra)
+            self._feedback_style(t.TEXT)
             limits = self.ep_picker.limits()
-            known = (f"   ·   this anime has episodes {limits[0]}–{limits[1]} (newer ones show "
-                     f"up after a Watchlist check or loading it from Search again)"
-                     if limits else "")
-            self.lbl_ep_feedback.setText(
-                f"✓  {len(eps)} {noun}   →   {compact_episode_spec(eps)}{extra}{known}")
-            self.lbl_ep_feedback.setStyleSheet("color:#51cf66; font-size:12px; background:transparent;")
+            self.lbl_ep_feedback.setToolTip(
+                f"This anime has episodes {limits[0]} to {limits[1]}. Newer ones show up after a "
+                f"Watchlist check or loading it from Search again." if limits else "")
         # Only touch the button while idle -- during a task the picker is disabled,
         # and during a connection check we must not re-enable Start under the checker.
         if self.ep_picker.isEnabled() and not self._checking:
@@ -1210,9 +1862,17 @@ class DownloaderWidget(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._refresh_overview()         # the Library may have changed meanwhile
+        self._refresh_week()             # and so may the Watchlist
+        if getattr(self, "_cover_todo", None) and getattr(self, "_cover_timer", None):
+            self._cover_timer.start()    # covers still to look up (utils/profile_covers.py)
+
+    def hideEvent(self, event):
+        timer = getattr(self, "_cover_timer", None)
+        if timer is not None:
+            timer.stop()                 # off screen: no look-up
+        super().hideEvent(event)
 
     def on_site_select(self, text):
-        self._refresh_overview()
         with config_lock:
             if text in sites_data: 
                 self.lbl_url.setText(unquote(sites_data[text].get("url", "")))
@@ -1239,11 +1899,22 @@ class DownloaderWidget(QWidget):
                     self.chk_skip_filler.setChecked(bool(sites_data[text].get("skip_filler")))
                     self.chk_skip_filler.setEnabled(True)
                     self.chk_skip_filler.blockSignals(False)
+                    if sites_data[text].get("skip_filler"):
+                        # After the lock is let go: the lookup takes it.
+                        QTimer.singleShot(0, self._refresh_old_filler)
                 if hasattr(self, 'ep_picker'):
                     self._update_episode_feedback()
                 save_config()
-            else: 
+            else:
                 self.lbl_url.setText("No profile selected")
+        # The sheet follows: its header, season bar and "Saving to" (the folder
+        # is per anime), and the week board's outline.
+        if hasattr(self, "lbl_saving_to"):
+            self._on_folder_changed(self.txt_dir.text())
+        else:
+            self._refresh_overview()
+        if hasattr(self, "week"):
+            self.week.set_selected(self._current_profile())
 
     def set_buttons(self, start_en, _close_en, prof_en):
         if self.combo_site.currentText() == "No Profiles":
@@ -1263,6 +1934,11 @@ class DownloaderWidget(QWidget):
         episodes = sorted(set(episodes or []))
         if not episodes:
             return False
+        if getattr(self, "_task_running", False):
+            # The batch's next show already runs: a second run would take its
+            # task id, and it would stop as if cancelled.
+            self._warn("A download is running", "Try these episodes again once it has finished.")
+            return False
         params = self.last_download_params
         if not params:
             self._warn("Nothing to Retry", "The previous download's details are no longer available.")
@@ -1275,9 +1951,12 @@ class DownloaderWidget(QWidget):
                            "That download used a temporary profile that no longer exists.")
                 return False
             title, template, domain = meta
-            self.start_watch_download(title, template, domain, compact_episode_spec(episodes))
-            return True
+            return bool(self.start_watch_download(title, template, domain, compact_episode_spec(episodes),
+                                                  getattr(self, "last_watch_prefer", None)))
 
+        if not os.path.isdir(params.get("target_dir") or ""):
+            self._warn("Can't retry", f"The download folder isn't there: {params.get('target_dir')}.")
+            return False
         retry = dict(params)
         retry["episodes_list"] = episodes
         self._begin_download(retry)
@@ -1287,27 +1966,38 @@ class DownloaderWidget(QWidget):
         InfoBar.warning(title=title, content=content, orient=Qt.Orientation.Horizontal,
                         isClosable=True, position=InfoBarPosition.TOP, duration=4000, parent=self)
 
-    def start_watch_download(self, title, template, domain, episodes_str):
+    def start_watch_download(self, title, template, domain, episodes_str, prefer=None):
         """Download the given episodes for a watched anime WITHOUT creating a saved
         profile. Reuses an existing same-name profile if one exists, otherwise runs
-        against a transient in-memory profile that is discarded when the task ends."""
+        against a transient in-memory profile that is discarded when the task ends.
+        True when the run began (the Watchlist queue moves on otherwise).
+        `prefer`: the release picked on the Watchlist (core.torrent.preference),
+        followed for every episode; "website": nothing seeded, so the site's;
+        None: the release picked last (torrent_pick), as Discord's downloads."""
         if self._checking:
-            return
+            return False
         ranges = spec_to_ranges(episodes_str)
         episodes_list = sorted({e for a, b in ranges for e in range(a, b + 1)})
         if not episodes_list:
             self._warn("Nothing to Download", "No new episodes to download.")
-            return
+            return False
 
         target_dir = self.txt_dir.text().strip() or app_settings.get("download_dir", "")
         if not target_dir or not os.path.exists(target_dir):
             self._warn("Invalid Path", "Set a valid download folder in the Downloader tab first.")
-            return
+            return False
 
         # Folder / lookup key = the anime name (so videos land in a sensible folder).
         site_key = safe_folder_name(title) or "Anime"
         # Kept so a retry can rebuild the transient profile after it is cleaned up.
         self.last_watch_meta = (title, template, domain)
+        self.last_watch_prefer = prefer          # a retry follows the same pick
+
+        from core.anilist_search import anilist_id_of
+        if anilist_id_of(template):
+            self._start_torrent_watch(title, template, episodes_list, episodes_str, target_dir,
+                                      prefer if isinstance(prefer, dict) else None)
+            return True
 
         # Watchlist downloads always run the built-in flow on supported sites, so an
         # existing profile with the same name and hand-edited steps can't change how
@@ -1324,33 +2014,24 @@ class DownloaderWidget(QWidget):
         # unpinned even though resolve_site_flow (which also matches by name) returned it.
         pinned_flow = step_paths if site_lookup(DEFAULT_SITE_FLOWS, domain) else None
 
-        transient = site_key not in sites_data
+        # A transient one left by a run of the same show still finishing is this
+        # run's to replace (hold_transient), not a saved profile.
+        transient = _is_transient(site_key)
+        if not transient:
+            # The show's torrent profile (followed by torrent before it turned up
+            # on this site): it takes the site, or its empty link would break the
+            # site part of the run (give_site_to_torrent_profile).
+            from ui.search_tab import give_site_to_torrent_profile
+            give_site_to_torrent_profile(site_key, template, domain)
         if transient:
             if not any(isinstance(v, list) and v for v in step_paths.values()):
                 self._warn("No Download Steps",
                            f"No automation steps configured for {domain}. Set up one "
                            f"profile for this site in Profile Manager first.")
-                return
-            with config_lock:
-                sites_data[site_key] = {
-                    "url": template,
-                    "next_btn_xpath": next_btn,
-                    "step_paths": step_paths,
-                    "last_episodes": episodes_str,
-                    "_transient": True,   # in-memory only; never saved, removed on finish
-                }
-
-            def _cleanup(*_a):
-                with config_lock:
-                    if sites_data.get(site_key, {}).get("_transient"):
-                        sites_data.pop(site_key, None)
-                for sig in (signals.task_finished, signals.task_cancelled):
-                    try:
-                        sig.disconnect(_cleanup)
-                    except Exception:
-                        pass
-            signals.task_finished.connect(_cleanup)
-            signals.task_cancelled.connect(_cleanup)
+                return False
+            # In memory only: never saved, removed when this run ends.
+            hold_transient(site_key, {"url": template, "next_btn_xpath": next_btn,
+                                      "step_paths": step_paths, "last_episodes": episodes_str})
         elif pinned_flow is None:
             # Only an unsupported site falls back to the existing profile's steps, so
             # that profile is the one that has to be configured.
@@ -1359,7 +2040,7 @@ class DownloaderWidget(QWidget):
             if not any(isinstance(v, list) and v for v in sp.values()):
                 self._warn("No Download Steps",
                            f"The profile '{site_key}' has no automation steps. Configure it first.")
-                return
+                return False
 
         params = {
             "site": site_key,
@@ -1377,13 +2058,45 @@ class DownloaderWidget(QWidget):
         }
         with config_lock:
             torrent_first = app_settings.get("watchlist_source", "torrent") == "torrent"
+        # An episode the Watchlist found only on torrent (not on the site yet)
+        # can only come from a torrent, whatever the setting says. A release
+        # picked by hand is a torrent too; "website" was picked instead of one.
+        torrent_first = (isinstance(prefer, dict) or torrent_first
+                         or max(episodes_list) > site_newest(template)) and prefer != "website"
         if torrent_first:
-            # Nyaa first (the saved quality / the release picked last); whatever it
-            # doesn't have comes from the site in the same run, as before.
+            # Nyaa first (the release picked now, else the one picked last);
+            # whatever it doesn't have comes from the site in the same run.
             params["source"] = "torrent"
+            if isinstance(prefer, dict):
+                params["prefer"] = prefer
             params["site_fallback"] = {k: params[k] for k in
                                        ("headless", "concurrency", "step_paths_override", "ask_hd")}
         self._begin_download(params)
+        return True
+
+    def _start_torrent_watch(self, title, link, episodes_list, episodes_str, target_dir, prefer=None):
+        """A Watchlist download of a show no site has (`link`: its AniList page):
+        torrents only. Its torrent profile when one was made from Search, else a
+        profile kept in memory for this run, searched by the names the Watchlist
+        got from AniList."""
+        from core.anilist_search import anilist_id_of
+        from ui.search_tab import torrent_profile_for
+        from utils.config import get_watchlist
+        aid = anilist_id_of(link)
+        entry = next((w for w in get_watchlist() if w.get("url") == link), {})
+        names = list(entry.get("torrent_names") or []) or [title]
+        with config_lock:
+            site_key = torrent_profile_for(sites_data, aid) or safe_folder_name(title) or "Anime"
+        if _is_transient(site_key):
+            hold_transient(site_key, {"url": "", "next_btn_xpath": "", "step_paths": {},
+                                      "last_episodes": episodes_str, "anilist_id": aid,
+                                      "torrent_names": names})
+        self._begin_download({
+            "site": site_key, "episodes_list": episodes_list, "target_dir": target_dir,
+            "headless": self.chk_headless.isChecked(), "webhook": self.txt_webhook.text().strip(),
+            "selected_sound": app_settings.get("selected_sound", ""),
+            "volume": app_settings.get("volume", 100),
+            "concurrency": app_settings.get("concurrency", 3), "source": "torrent", "prefer": prefer})
 
     def start_task(self, from_website=False):
         """Start: a torrent first (the Settings choice), the website for what no
@@ -1412,7 +2125,10 @@ class DownloaderWidget(QWidget):
             step_paths = profile_data.get("step_paths", {})
             base_url = profile_data.get("url", "").strip()
 
-        if self.download_source() == "torrent" and not from_website:
+        # A profile with no website (made from Search for a show no site has)
+        # downloads from torrents whatever the source setting says.
+        torrent_only = not base_url and bool(profile_data.get("torrent_names"))
+        if (self.download_source() == "torrent" or torrent_only) and not from_website:
             self._start_torrent(site)
             return
 
@@ -1624,8 +2340,9 @@ class DownloaderWidget(QWidget):
     SOURCES = ("site", "torrent")
 
     # "When SubDL has no Arabic subtitles yet": app_settings["machine_translation"].
-    TRANSLATE = (("auto", "Translate the English subtitles"),
-                 ("google", "Translate with Google Translate only"),
+    # "google" (Google Translate, removed) was saved by older versions: it shows
+    # as "auto", the first choice.
+    TRANSLATE = (("auto", "Translate the English subtitles with Gemini"),
                  ("off", "Don't translate; wait for SubDL"))
 
     def _build_source_options(self, _layout):
@@ -1684,12 +2401,12 @@ class DownloaderWidget(QWidget):
             "machine translations.", first=True)
         self.txt_gemini_key, self.lbl_gemini_status = key_row(
             "Natural machine translation: Gemini key", "Paste your Gemini API key", "gemini_api_key",
-            "Free from aistudio.google.com. Reads far more naturally than Google Translate, which is "
-            "used without it.")
+            "Free from aistudio.google.com. Translates the English subtitles when SubDL has no Arabic "
+            "yet. Without it, those episodes wait for SubDL.")
 
         lay.addWidget(setting_label(
             "When SubDL has no Arabic subtitles yet",
-            hint="Translated with Gemini when its key is set, else Google Translate. The Library's "
+            hint="Translated with Gemini (needs its key above). The Library's "
                  "\"Find Arabic subtitles\" swaps a translation for SubDL's human one once it's there."))
         self.combo_translate = ComboBox()
         self.combo_translate.addItems([label for _value, label in self.TRANSLATE])
@@ -1705,10 +2422,10 @@ class DownloaderWidget(QWidget):
         """"Set" / "Missing" next to a key, so a wiped or never-entered key shows."""
         if field.text().strip():
             label.setText("Set")
-            label.setStyleSheet("color: #6ccb5f; font-size: 12px; font-weight: 600; background: transparent;")
+            t.set_state(label, t.MINT)
         else:
             label.setText("Missing")
-            label.setStyleSheet("color: #ff99a4; font-size: 12px; font-weight: 600; background: transparent;")
+            t.set_state(label, t.CORAL)
 
     def download_source(self):
         """"torrent" (first, the website as a backup) or "site" -- the setting."""
@@ -1786,6 +2503,7 @@ class DownloaderWidget(QWidget):
         safe = safe_folder_name(p["site"])
         self.last_download_folder = os.path.join(p["target_dir"], safe)
         self.last_download_episodes = list(p["episodes_list"])
+        self._live, self._live_profile = {}, p["site"]      # for the season bar
         self.last_download_params = dict(p)   # lets us re-run just the failed episodes
         with config_lock:
             app_settings["unfinished_session"] = {
@@ -1799,6 +2517,11 @@ class DownloaderWidget(QWidget):
                 "concurrency": p["concurrency"],
                 "source": p.get("source", "site"),
                 "site_fallback": p.get("site_fallback"),
+                # What a resume needs to run the same way: the release picked, and
+                # a Watchlist run's pinned site steps and HD question.
+                "prefer": p.get("prefer"),
+                "step_paths_override": p.get("step_paths_override"),
+                "ask_hd": bool(p.get("ask_hd")),
             }
             save_config()
 

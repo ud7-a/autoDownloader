@@ -293,8 +293,12 @@ class AiringRefreshTests(Base):
         self.assertGreater(checked, 0)
         self.shows = airing_news(next_at=checked + 10)                 # a new episode since
         self.assertEqual([URL], self.wl.airing_due(now=now))
-        self.shows = airing_news(next_at=checked - 10)                 # read after it aired
+        self.shows = airing_news(next_at=checked - 10, next_ep=5)      # read after it aired, and it's there
         self.assertEqual([], self.wl.airing_due(now=now))
+        # Read after it aired but it wasn't on the site yet (5 known, Ep 6 out):
+        # read again (tests/test_library_edges2.py).
+        self.shows = airing_news(next_at=checked - 10)
+        self.assertEqual([URL], self.wl.airing_due(now=now))
         self.shows = airing_news(next_at=now + 3600)                   # not out yet
         self.assertEqual([], self.wl.airing_due(now=now))
         self.shows = airing_news(next_at=checked + 10, kind="finished")

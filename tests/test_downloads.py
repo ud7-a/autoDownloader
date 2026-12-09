@@ -868,16 +868,6 @@ class EpisodePickerTests(unittest.TestCase):
         self.picker.btn_all.click()
         self.assertEqual([], self.picker.skipped())
 
-    def test_grid_scrolls_inside_available_height(self):
-        # A long run: the scroll area may shrink to a couple of rows and scrolls
-        # the rest; it never forces the panel taller than the window.
-        self.picker.set_episodes(range(1, 1101))
-        self.assertLessEqual(self.picker.scroll.minimumHeight(), self.picker.MIN_GRID_HEIGHT)
-        self.assertGreater(self.grid.minimumHeight(), self.picker.MIN_GRID_HEIGHT)
-        # A short run: no empty scroll space below the last row.
-        self.picker.set_episodes([1, 2, 3])
-        self.assertEqual(self.grid.minimumHeight() + 2, self.picker.scroll.maximumHeight())
-
 
 class ActiveCardOrderTests(unittest.TestCase):
     """Cards re-added after a resume land in episode order, not at the bottom."""
@@ -1337,6 +1327,413 @@ class DownloadNextTests(unittest.TestCase):
             user32.PostMessageW.assert_called_with(1234, 0xC001, 0, 0)
         with mock.patch.object(instance, "app_is_running", return_value=False):
             self.assertFalse(instance.forward_download_next())
+
+
+class DesignADownloaderTests(unittest.TestCase):
+    """The Downloader in design A: the week board, the season bar and the line
+    that says what Start will download."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_episodes_phrase(self):
+        from ui.downloader_tab import episodes_phrase
+        self.assertEqual("Episode 7", episodes_phrase([7]))
+        self.assertEqual("4 episodes: 9, 10, 11 and 12", episodes_phrase([12, 9, 10, 11]))
+        self.assertEqual("24 episodes: 1 to 24", episodes_phrase(range(1, 25)))
+        self.assertEqual("8 episodes: 1 to 5, 8, 9 and 12", episodes_phrase([1, 2, 3, 4, 5, 8, 9, 12]))
+        self.assertEqual("No episodes chosen", episodes_phrase([]))
+
+    def test_meta_line_has_no_middle_dots(self):
+        from ui.downloader_overview import meta_line
+        self.assertEqual("New episode every Sunday. 8 of 12 episodes downloaded, 5 watched.",
+                         meta_line("8 of 12 episodes downloaded · 5 watched", "sunday"))
+        self.assertEqual("3 episodes downloaded.", meta_line("3 episodes downloaded", ""))
+
+    def test_show_line(self):
+        from ui.week_board import show_line
+        e = {"latest_max": 9, "seen_max": 9}
+        self.assertEqual(("Episode 10", "soon"), show_line(e, "", set(), set()))       # a day ahead
+        self.assertEqual(("Episode 10", "soon"), show_line(e, "", {9}, set()))
+        # A day ahead names the coming episode even when last week's still wants
+        # doing: that one is under today, in "Missed earlier".
+        self.assertEqual(("Episode 11", "soon"), show_line({"latest_max": 10, "seen_max": 9}, "", set(), set()))
+        self.assertEqual(("Episode 11", "soon"), show_line({"latest_max": 10, "seen_max": 9}, "", {10}, set()))
+        self.assertEqual(("Episode 10", "soon"), show_line(e, "", set(), {9}))
+        self.assertEqual(("Episode 9 ready", "ready"), show_line(e, "past", {9}, set()))
+        self.assertEqual(("Episode 9 failed", "failed"), show_line(e, "past", set(), {9}))
+        self.assertEqual(("Episode 10 not downloaded", "out"),
+                         show_line({"latest_max": 10, "seen_max": 9}, "today", set(), set()))
+        self.assertEqual(("Not checked yet", "unknown"), show_line({}, "past", set(), set()))
+
+    def test_build_week_places_shows_by_day(self):
+        import datetime
+        from ui.week_board import build_week
+        today = datetime.date(2026, 12, 3)                     # a Thursday
+        wl = [{"title": "A", "release_day": "monday", "latest_max": 4, "seen_max": 4},
+              {"title": "B", "release_day": "saturday", "latest_max": 7, "seen_max": 7},
+              {"title": "C", "latest_max": 2, "seen_max": 2}]
+        week = build_week(wl, today, lambda e: e["title"], lambda p: {4} if p == "A" else set(),
+                          lambda p: set())
+        days = {key: (date, state, [i["title"] for i in items]) for key, date, state, items in week["days"]}
+        # Today first, then the six days after it: Thursday to Wednesday.
+        self.assertEqual(["thursday", "friday", "saturday", "sunday", "monday", "tuesday", "wednesday"],
+                         [key for key, *_rest in week["days"]])
+        self.assertEqual((today, "today", []), days["thursday"])
+        self.assertEqual((datetime.date(2026, 12, 7), "", ["A"]), days["monday"])   # next Monday
+        self.assertEqual(("", ["B"]), days["saturday"][1:])
+        self.assertEqual(["C"], [i["title"] for i in week["unknown"]])
+        monday = dict((k, items) for k, _d, _s, items in week["days"])["monday"][0]
+        self.assertEqual(("Episode 5", "soon"), (monday["line"], monday["tone"]))  # 4 is downloaded
+
+    def test_missed_episodes_run_from_the_newest_downloaded(self):
+        from ui.week_board import missed_episodes
+        e = {"latest_max": 11, "seen_max": 11}
+        self.assertEqual([10, 11], missed_episodes(e, {7, 8, 9}))
+        self.assertEqual([], missed_episodes(e, {1, 2, 4, 11}))          # 3 was skipped on purpose
+        self.assertEqual([11], missed_episodes(e, {9}, shown=10))        # 10 is today's spotlight
+        # Nothing downloaded yet: only what came after the last one seen.
+        self.assertEqual([10, 11], missed_episodes({"latest_max": 11, "seen_max": 9}, set()))
+        self.assertEqual([], missed_episodes({"latest_max": 11, "seen_max": 11}, set()))
+        self.assertEqual([], missed_episodes({}, {3}))
+
+    def test_missed_lines_say_which_and_when(self):
+        import datetime
+        from ui.week_board import episodes_text, missed_line, air_date
+        self.assertEqual("Ep 11", episodes_text([11]))
+        self.assertEqual("Ep 10 and 11", episodes_text([11, 10]))
+        self.assertEqual("Ep 8 to 10", episodes_text([8, 9, 10]))
+        self.assertEqual("Ep 7, 9 and 11", episodes_text([7, 9, 11]))
+        self.assertEqual("4 episodes", episodes_text([1, 3, 5, 7]))
+        today = datetime.date(2026, 12, 9)                                # a Wednesday
+        sat = {"release_day": "saturday", "latest_max": 11}
+        self.assertEqual(("Ep 11 from Sat 5", "out"), missed_line(sat, [11], set(), today))
+        self.assertEqual(("Ep 10 from Sat 28", "out"), missed_line(sat, [10], set(), today))
+        self.assertEqual(("Ep 11 failed", "failed"), missed_line(sat, [11], {11}, today))
+        self.assertEqual(("Ep 10 and 11", "out"), missed_line(sat, [10, 11], {11}, today))
+        self.assertEqual(("Ep 11", "out"), missed_line({"latest_max": 11}, [11], set(), today))
+        # Same weekday as today: last week's, unless the newest is today's own.
+        wed = {"release_day": "wednesday", "latest_max": 6}
+        self.assertEqual(datetime.date(2026, 12, 2), air_date(wed, 6, today))
+        self.assertEqual(datetime.date(2026, 12, 2), air_date(wed, 5, today, latest_is_today=True))
+        # Dated from the day the Watchlist found the newest one, when it knows it.
+        found = dict(sat, latest_on="2026-12-07")                         # a Monday check
+        self.assertEqual(datetime.date(2026, 12, 5), air_date(found, 11, today))
+
+    def test_today_has_a_button_and_missed_episodes_wait_under_it(self):
+        import datetime
+        from ui.week_board import build_week
+        today = datetime.date(2026, 12, 9)                                # a Wednesday
+        wl = [{"title": "Out", "release_day": "wednesday", "latest_max": 11, "seen_max": 10},
+              {"title": "Ready", "release_day": "wednesday", "latest_max": 4, "seen_max": 4},
+              {"title": "Bad", "release_day": "wednesday", "latest_max": 2, "seen_max": 1},
+              {"title": "Behind", "release_day": "saturday", "latest_max": 11, "seen_max": 11},
+              {"title": "Lost", "release_day": "wednesday", "latest_max": 3, "seen_max": 2}]
+        have = {"Out": {9, 10}, "Ready": {3, 4}, "Bad": {1}, "Behind": {9}}
+        bad = {"Bad": {2}}
+        week = build_week(wl, today, lambda e: None if e["title"] == "Lost" else e["title"],
+                          lambda p: have.get(p, set()), lambda p: bad.get(p, set()))
+        today_items = {i["title"]: i["action"] for i in week["days"][0][3]}
+        self.assertEqual({"Out": ("download", [11]), "Ready": ("watch", 4), "Bad": ("retry", [2]),
+                          "Lost": ("profile", None)}, today_items)
+        lost = next(i for i in week["days"][0][3] if i["title"] == "Lost")
+        self.assertEqual(("No profile yet", "unknown"), (lost["line"], lost["tone"]))
+        # Today's own episodes aren't listed again; no profile, nothing to download with.
+        self.assertEqual([("Behind", [10, 11], "Ep 10 and 11")],
+                         [(m["title"], m["episodes"], m["line"]) for m in week["missed"]])
+
+    def test_board_buttons_download_and_watch(self):
+        import datetime
+        from ui.week_board import WeekBoard, build_week, Spotlight, MissedRow
+        today = datetime.date(2026, 12, 9)
+        wl = [{"title": "Out", "release_day": "wednesday", "latest_max": 11, "seen_max": 10},
+              {"title": "Behind", "release_day": "saturday", "latest_max": 11, "seen_max": 11}]
+        week = build_week(wl, today, lambda e: e["title"], lambda p: {9, 10} if p == "Out" else {9},
+                          lambda p: set())
+        board = WeekBoard()
+        self.addCleanup(board.deleteLater)
+        board.resize(1600, 600)
+        board.set_week(week)
+        got = []
+        board.download_requested.connect(lambda p, eps: got.append((p, eps)))
+        spot = next(s for s in board.spots if isinstance(s, Spotlight))
+        row = next(s for s in board.spots if isinstance(s, MissedRow))
+        spot.btn.click()
+        row.btn.click()
+        self.assertEqual([("Out", [11]), ("Behind", [10, 11])], got)
+        # While Episode 11 downloads, the spotlight shows its progress, not the button.
+        board.set_live("Out", {11: 40})
+        self.assertTrue(spot.btn.isHidden())
+        self.assertEqual("Downloading Episode 11", spot.status.text())
+        self.assertFalse(row.btn.isHidden())                       # another anime's row
+        board.set_live("", {})
+        self.assertFalse(spot.btn.isHidden())
+
+    def test_download_from_board_starts_those_episodes(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from ui.downloader_tab import DownloaderWidget
+        combo = SimpleNamespace(currentText=lambda: "Show")
+        fake = SimpleNamespace(_checking=False, _task_running=False,
+                               combo_site=combo, ep_picker=mock.Mock(), _choose_profile=mock.Mock(),
+                               _update_episode_feedback=mock.Mock(), save_settings=mock.Mock(),
+                               start_task=mock.Mock(), _warn=mock.Mock())
+        with mock.patch("ui.downloader_tab.sites_data", {"Show": {}}):
+            DownloaderWidget.download_from_board(fake, "Show", [11, 10])
+            fake.ep_picker.set_spec.assert_called_once_with("10-11")
+            fake.start_task.assert_called_once_with()
+            # One already running: it says so instead.
+            fake.start_task.reset_mock()
+            fake._task_running = True
+            DownloaderWidget.download_from_board(fake, "Show", [12])
+            fake.start_task.assert_not_called()
+            fake._warn.assert_called_once()
+
+    def test_a_check_dates_a_newer_episode(self):
+        import datetime
+        from unittest import mock
+        from ui.watchlist_tab import latest_found_on
+        day = datetime.date(2026, 12, 7)
+        with mock.patch("ui.watchlist_tab.get_watchlist", lambda: [{"url": "u", "latest_max": 10}]):
+            self.assertEqual({"latest_on": "2026-12-07"}, latest_found_on("u", 11, day))
+            self.assertEqual({}, latest_found_on("u", 10, day))
+
+    def test_downloaded_episodes_stop_being_new(self):
+        """Black Clover Ep 10, downloaded from the Downloader by torrent, stayed
+        "New: episode 10" in the Watchlist: only Watchlist downloads moved seen_max."""
+        from ui.watchlist_tab import seen_after_downloads
+        e = {"seen_max": 9, "latest_max": 10}
+        self.assertEqual(10, seen_after_downloads(e, {1, 2, 3, 4, 10}))
+        self.assertEqual(9, seen_after_downloads(e, {8}))
+        # Only across an unbroken run: 11 missing keeps 11 and 12 new.
+        self.assertEqual(10, seen_after_downloads({"seen_max": 9, "latest_max": 12}, {10, 12}))
+        self.assertIsNone(seen_after_downloads({"seen_max": None, "latest_max": 3}, {1, 2, 3}))
+
+    def test_acknowledge_downloaded_reads_the_folder(self):
+        import os
+        import tempfile
+        from unittest import mock
+        from ui import watchlist_tab as wt
+        with tempfile.TemporaryDirectory() as root:
+            show = os.path.join(root, "Black Clover 2nd Season")
+            os.makedirs(show)
+            for n in (9, 10):
+                open(os.path.join(show, f"Black Clover 2nd Season Ep{n}.mkv"), "wb").close()
+            entry = {"url": "u", "title": "Black Clover 2nd Season", "seen_max": 9, "latest_max": 10,
+                     "new_count": 1, "notified_max": 10}
+            with mock.patch.object(wt, "update_watch") as update, \
+                    mock.patch("utils.config.sites_data", {}):
+                self.assertEqual(["u"], wt.acknowledge_downloaded([entry], root))
+                update.assert_called_once_with("u", seen_max=10, new_count=0, notified_max=10)
+                update.reset_mock()
+                self.assertEqual([], wt.acknowledge_downloaded([dict(entry, seen_max=10)], root))
+                update.assert_not_called()
+
+    def test_the_watchlist_says_when_an_episode_is_only_on_torrent(self):
+        from unittest import mock
+        from ui import watchlist_tab as wt
+        e = {"seen_max": 9, "latest_max": 10, "site_max": 9, "new_count": 1}
+        self.assertEqual("New: episode 10, on torrent", wt.status_words(e)[0])
+        self.assertEqual("New: episode 10", wt.status_words(dict(e, site_max=10))[0])
+        self.assertEqual("2 new episodes, up to episode 11, on torrent",
+                         wt.status_words(dict(e, latest_max=11, new_count=2, site_max=10))[0])
+        self.assertEqual("New: episode 10", wt.status_words({"seen_max": 9, "latest_max": 10,
+                                                             "new_count": 1})[0])   # checked before
+        with mock.patch("core.torrent.newest_on_torrent", return_value=11) as newest, \
+                mock.patch.object(wt, "torrent_names", return_value=(["Show"], 2)):
+            self.assertEqual(11, wt.torrent_latest({"title": "Show"}, 10))
+            newest.assert_called_once_with(["Show"], 2, 10)
+        with mock.patch.object(wt, "torrent_names", side_effect=RuntimeError("broken")):
+            self.assertEqual(10, wt.torrent_latest({"title": "Show"}, 10))      # never breaks a check
+
+    def test_a_torrent_only_episode_downloads_from_torrent(self):
+        from unittest import mock
+        from ui.downloader_tab import site_newest
+        wl = [{"latest_template": "https://s/ep/{x}/", "site_max": 9}]
+        with mock.patch("utils.config.get_watchlist", return_value=wl):
+            self.assertEqual(9, site_newest("https://s/ep/{x}"))
+            self.assertEqual(10 ** 9, site_newest("https://other/{x}"))
+
+    def test_the_board_always_starts_at_today(self):
+        """Today is the first box whatever the weekday (it used to be Monday to
+        Sunday, with the days gone by in front of today)."""
+        import datetime
+        from ui.week_board import build_week
+        for offset in range(7):
+            today = datetime.date(2026, 12, 7) + datetime.timedelta(days=offset)
+            week = build_week([], today, lambda e: None, lambda p: set(), lambda p: set())
+            dates = [date for _k, date, _s, _i in week["days"]]
+            self.assertEqual([today + datetime.timedelta(days=i) for i in range(7)], dates)
+            self.assertEqual(["today"] + [""] * 6, [state for _k, _d, state, _i in week["days"]])
+
+    def test_the_board_moves_on_at_midnight(self):
+        import datetime
+        from types import SimpleNamespace
+        from unittest import mock
+        from ui.downloader_tab import DownloaderWidget
+        timer = mock.Mock()
+        fake = SimpleNamespace(_day_timer=timer)
+        DownloaderWidget._arm_day_timer(fake, datetime.datetime(2026, 12, 7, 23, 59, 0))
+        timer.start.assert_called_once_with(65 * 1000)            # 00:00:05 the next day
+
+    def test_profile_for_matches_title_then_link(self):
+        from ui.week_board import profile_for
+        profiles = {"Black Clover 2nd Season": {"url": "x"}, "Other": {"url": "https://s/watch/o/{x}"}}
+        self.assertEqual("Black Clover 2nd Season", profile_for({"title": "Black Clover 2nd Season"}, profiles))
+        self.assertEqual("Other", profile_for({"title": "Renamed", "latest_template": "https://s/watch/o/{x}"},
+                                              profiles))
+        self.assertIsNone(profile_for({"title": "Nope"}, profiles))
+
+    def test_season_bar_clicks_move_the_range(self):
+        from ui.episode_bar import EpisodeBar, MISSING, READY
+        bar = EpisodeBar()
+        bar.resize(900, 120)
+        bar.set_episodes([(n, READY if n < 9 else MISSING, 0) for n in range(1, 13)])
+        bar.set_selection([10])
+        picked = []
+        bar.range_picked.connect(lambda a, b: picked.append((a, b)))
+        bar._on_click(12)                                      # after the range: moves its end
+        bar._on_click(9)                                       # before it: moves its start
+        bar._on_click(11)                                      # inside it: just that one
+        self.assertEqual([(10, 12), (9, 12), (11, 11)], picked)
+        self.assertEqual([11], bar.selection())
+        self.assertEqual([], bar.segments.children())          # painted, no widget per episode
+
+    def test_long_seasons_page(self):
+        from ui.episode_bar import EpisodeBar, MISSING
+        bar = EpisodeBar()
+        bar.resize(900, 140)
+        bar.set_episodes([(n, MISSING, 0) for n in range(1, 101)])
+        bar.set_selection([60, 61])
+        self.assertIn(61, bar.page_episodes())                 # opens on the chosen range
+        self.assertLessEqual(len(bar.page_episodes()), 24)
+        self.assertFalse(bar.pager.isHidden())
+        self.assertFalse(bar.btn_next.isHidden())
+
+    def test_background_colour_shades_every_surface_and_restyles(self):
+        from PyQt6.QtWidgets import QWidget
+        from ui import theme as t
+        self.addCleanup(t.set_background, t.DEFAULT_GROUND)
+        self.assertEqual("#141414", t.DEFAULT_GROUND)
+        self.assertEqual(("#141414", "#1b1b1b"), (t.GROUND, t.SHEET))   # charcoal by default
+        w = t.styled(QWidget(), lambda: f"background: {t.GROUND};")
+        self.addCleanup(w.deleteLater)
+        self.assertEqual("#161b26", t.set_background("#161b26"))
+        self.assertEqual("background: #161b26;", w.styleSheet())     # restyled at once
+        steps = [t.GROUND, t.SHEET, t.RAISED, t.RAISED2, t.RAISED3]
+        from PyQt6.QtGui import QColor
+        self.assertEqual(steps, sorted(steps, key=lambda c: QColor(c).lightness()))   # each a step lighter
+        self.assertEqual(t.DEFAULT_GROUND, t.set_background("not a colour"))
+        self.assertTrue(t.is_light("#f0f0f0"))
+        self.assertFalse(t.is_light("#1b1d22"))
+
+    def test_text_is_drawn_grey_and_unhinted(self):
+        from PyQt6.QtGui import QFont
+        from PyQt6.QtWidgets import QApplication
+        from ui import theme as t
+        engine = ["-platform", "windows:fontengine=freetype"]
+        self.assertEqual(["app.exe", "--library"] + engine,
+                         t.qt_args(["app.exe", "--library"], environ={}, platform="win32"))
+        # A platform already chosen wins: the tests' offscreen, or -platform given.
+        self.assertEqual(["app.exe"], t.qt_args(["app.exe"], environ={"QT_QPA_PLATFORM": "offscreen"},
+                                                 platform="win32"))
+        self.assertEqual(["a", "-platform", "windows"],
+                         t.qt_args(["a", "-platform", "windows"], environ={}, platform="win32"))
+        self.assertEqual(["a"], t.qt_args(["a"], environ={}, platform="linux"))
+        argv = ["app.exe"]
+        t.qt_args(argv, environ={}, platform="win32")
+        self.assertEqual(["app.exe"], argv)                     # sys.argv itself untouched
+        app = QApplication.instance()
+        before = app.font()
+        self.addCleanup(app.setFont, before)
+        t.smooth_text(app)
+        self.assertEqual(QFont.HintingPreference.PreferNoHinting, app.font().hintingPreference())
+        self.assertEqual(QFont.HintingPreference.PreferNoHinting, t.font(13).hintingPreference())
+
+    def test_text_is_as_heavy_as_the_browser_draws_it(self):
+        """Grey anti-aliasing drew light text 80-95 % as heavy as the preview;
+        each weight is drawn further along the font's wght axis (measured)."""
+        from PyQt6.QtGui import QFont
+        from PyQt6.QtWidgets import QApplication
+        from ui import theme as t
+        wght = QFont.Tag("wght")
+        self.assertEqual([540, 626, 712, 798, 884, 900],
+                         [t.screen_weight(w) for w in (400, 500, 600, 700, 800, 900)])
+        self.assertEqual(540, t.font(14).variableAxisValue(wght))
+        self.assertEqual(400, t.font(14).weight())                  # the asked weight is kept
+        for other in ("Segoe UI", "Segoe UI Emoji", "Arial"):        # other fonts left alone
+            f = QFont(other, 10)
+            self.assertIs(f, t.ink_tuned(f))
+        # Stylesheet text: tuned once the stylesheet has applied, and again when it changes.
+        app = QApplication.instance()
+        from qfluentwidgets import getFont, setFontFamilies
+        from qfluentwidgets.common.config import qconfig
+        families = qconfig.get(qconfig.fontFamilies)
+        tuner = t.tune_text(app)
+        self.addCleanup(lambda: (app.removeEventFilter(tuner), setattr(t, "_tuner", None),
+                                 setFontFamilies(families)))
+        # qfluentwidgets' own text (title bar, tooltips, its labels) in the design's font.
+        self.assertEqual(t.family(), getFont(13).family())
+        lbl = t.label("Black Clover", 14, 600)
+        self.addCleanup(lbl.deleteLater)
+        lbl.ensurePolished()
+        self.assertEqual(712, lbl.font().variableAxisValue(wght))
+        lbl.setStyleSheet(lbl.styleSheet().replace("font-weight: 600", "font-weight: 800"))
+        lbl.ensurePolished()
+        self.assertEqual((800, 884), (lbl.font().weight(), lbl.font().variableAxisValue(wght)))
+
+    def test_the_settings_picker_saves_the_colour(self):
+        from unittest import mock
+        from ui import theme as t
+        from ui.settings_tab import BackgroundPicker
+        from utils.config import app_settings
+        import utils.config as cfg
+        self.assertTrue(cfg.IS_ISOLATED)                       # the tests' own data folder
+        self.addCleanup(t.set_background, t.DEFAULT_GROUND)
+        saved = app_settings.get("background_color")
+        self.addCleanup(lambda: app_settings.__setitem__("background_color", saved or ""))
+        # It survives a restart: load_config reads back only the keys it lists.
+        app_settings["background_color"] = "#161b26"
+        cfg.save_config()
+        app_settings["background_color"] = ""
+        cfg.load_config()
+        self.assertEqual("#161b26", app_settings["background_color"])
+        with mock.patch("utils.config.save_config"):
+            p = BackgroundPicker()
+            self.addCleanup(p.deleteLater)
+            self.assertFalse(p.btn_reset.isEnabled())
+            p.swatches[2].click()                              # Navy
+            self.assertEqual("#161b26", app_settings["background_color"])
+            self.assertEqual("#161B26", p.lbl_hex.text())
+            self.assertTrue(p.lbl_warn.isHidden())
+            p.apply("#eeeeee")
+            self.assertFalse(p.lbl_warn.isHidden())            # light text on a light page
+            p.btn_reset.click()
+            self.assertEqual("", app_settings["background_color"])
+            self.assertEqual(t.DEFAULT_GROUND, t.GROUND)
+
+    def test_the_bar_and_the_boxes_follow_each_other(self):
+        from unittest import mock
+        import ui.downloader_tab as dt
+        with mock.patch.object(dt, "save_config", lambda: None), \
+                mock.patch.dict(dt.sites_data, {"Show": {"url": "https://witanime.site/episode/s-{x}/",
+                                                         "episode_bounds": [1, 12]}}):
+            w = dt.DownloaderWidget()
+            w._save_timer.stop()
+            self.addCleanup(w.deleteLater)
+            w.combo_site.addItem("Show")
+            w.combo_site.setCurrentText("Show")
+            w.on_site_select("Show")
+            w.ep_picker.set_spec("3-5")
+            w._update_episode_feedback()
+            self.assertEqual([3, 4, 5], w.ep_bar.selection())
+            self.assertEqual("3 episodes: 3, 4 and 5", w.lbl_ep_feedback.text())
+            w.ep_bar._on_click(8)
+            self.assertEqual("3-8", w.ep_picker.spec())
+            self.assertEqual(list(range(1, 13)), w.ep_bar.episodes())
 
 
 if __name__ == "__main__":

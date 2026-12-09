@@ -2,38 +2,23 @@
 
 AnimeOverview: the chosen anime, as the Library knows it -- cover, title, how
 many episodes are downloaded and watched, and one click to select the episodes
-the site has that aren't downloaded yet.
-
-RecentDownloads: the last few downloads, from the history table every run
-writes (utils/database.log_history).
-
-Both read local files only (the Library's JSON, the anime's folder, the history
-database), so they cost nothing at start-up beyond a directory listing.
+the site has that aren't downloaded yet. It reads local files only (the
+Library's JSON, the anime's folder), so it costs nothing at start-up beyond a
+directory listing. Past downloads are on the Watchlist tab's history.
 """
 
-import os
-import sqlite3
-
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
-from qfluentwidgets import PushButton, SimpleCardWidget
 
-MUTED = "#9a9a9a"
-POSTER_W, POSTER_H = 72, 108
-STATUS_COLORS = {"Success": "#6ccb5f", "Partial": "#f0b866", "Failed": "#ff6b6b",
-                 "Cancelled": MUTED}
-RECENT_ROWS = 5
+from ui import theme as t
+
+MUTED = t.MUTED
+POSTER_W, POSTER_H = 76, 108
 
 
-def _label(text="", size=13, color=None, weight=400):
-    label = QLabel(text)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    style = f"font-size: {size}px; font-weight: {weight}; background: transparent;"
-    if color:
-        style += f" color: {color};"
-    label.setStyleSheet(style)
-    return label
+def _label(text="", size=14, color=None, weight=400):
+    return t.label(text, size, weight, color or t.TEXT)
 
 
 def library_part(profile):
@@ -65,56 +50,80 @@ def describe(entry, part, download_dir):
     return title, " · ".join(bits), (found[1] if found else [])
 
 
-class AnimeOverview(SimpleCardWidget):
-    """The chosen anime. missing_requested(spec) asks the Downloader to select
-    those episodes."""
+def meta_line(details, day=""):
+    """The line under the title: "New episode every Sunday. 8 of 12 episodes
+    downloaded, 5 watched." `details` is describe()'s second value."""
+    from core.schedule import DAY_LABELS
+    text = (details or "").replace(" · ", ", ")
+    text = text + "." if text and not text.endswith(".") else text
+    if day in DAY_LABELS:
+        text = f"New episode every {DAY_LABELS[day]}. {text}".strip()
+    return text
+
+
+class AnimeOverview(QWidget):
+    """The chosen anime, as design A's show header: cover, big title, one line of
+    what's downloaded and watched. missing_requested(spec) asks the Downloader to
+    select the episodes the site has that aren't downloaded yet."""
     missing_requested = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setStyleSheet("background: transparent;")
         self._missing = []
         row = QHBoxLayout(self)
-        row.setContentsMargins(14, 14, 18, 14)
-        row.setSpacing(16)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(22)
+        from PyQt6.QtWidgets import QLabel
         self.poster = QLabel()
         self.poster.setFixedSize(POSTER_W, POSTER_H)
         self.poster.setStyleSheet("background: transparent;")
-        row.addWidget(self.poster, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.poster, 0, Qt.AlignmentFlag.AlignVCenter)
+        # With anime to choose from, the carousel takes the poster's place and is
+        # the picker (ui/cover_carousel.py); set_choices() fills it.
+        from ui.cover_carousel import CoverCarousel
+        self.carousel = CoverCarousel()
+        self.carousel.hide()
+        row.addWidget(self.carousel, 0, Qt.AlignmentFlag.AlignVCenter)
         text = QVBoxLayout()
-        text.setSpacing(6)
-        self.title = _label(size=17, weight=600)
-        self.title.setWordWrap(True)
+        text.setSpacing(8)
+        text.addStretch(1)
+        self.count = _label(size=14, color=t.FAINT, weight=600)
+        self.count.hide()
+        text.addWidget(self.count)
+        # One line, ending in "…" if it must (the whole name on hover): a name that
+        # wrapped to two lines made the sheet taller for that anime only.
+        self.title = t.Elided("", 34, 800)
         self.details = _label(color=MUTED)
         self.details.setWordWrap(True)
         text.addWidget(self.title)
         text.addWidget(self.details)
-        buttons = QHBoxLayout()
-        buttons.setContentsMargins(0, 6, 0, 0)
-        self.btn_missing = PushButton(FIF.DOWNLOAD, "")
-        self.btn_missing.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_missing = t.make_button("", "normal", FIF.DOWNLOAD)
         self.btn_missing.clicked.connect(self._select_missing)
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addWidget(self.btn_missing)
         buttons.addStretch(1)
         text.addLayout(buttons)
         text.addStretch(1)
         row.addLayout(text, 1)
 
-    def set_profile(self, profile, download_dir):
-        from ui.styles import placeholder_poster, rounded_pixmap
+    def set_profile(self, profile, download_dir, day="", cover=""):
+        """Show `profile`'s anime. `day` and `cover` are the Watchlist's release
+        day and poster, for an anime it follows (the Library's poster wins)."""
         entry, part = library_part(profile) if profile else (None, None)
-        cover = (entry or {}).get("cover") or ""
-        pix = rounded_pixmap(cover, POSTER_W, POSTER_H) if cover and os.path.exists(cover) else None
-        self.poster.setPixmap(pix or placeholder_poster(POSTER_W, POSTER_H))
+        self._cover_path = (entry or {}).get("cover") or cover or ""
+        self._show_poster()
         if entry is None:
             self._missing = []
-            self.title.setText(profile or "No anime chosen")
-            self.details.setText("Not in your Library yet. It's added after the first download."
-                                 if profile else "Create a profile from Search to start.")
+            self.title.set_full_text(profile or "No anime chosen")
+            self.details.setText(meta_line("Not in your Library yet. It's added after the first download"
+                                           if profile else "Create a profile from Search to start", day))
             self.btn_missing.hide()
             return
         title, details, self._missing = describe(entry, part, download_dir)
-        self.title.setText(title)
-        self.details.setText(details)
+        self.title.set_full_text(title)
+        self.details.setText(meta_line(details, day))
         if self._missing:
             from ui.downloader_tab import compact_episode_spec
             spec = compact_episode_spec(self._missing)
@@ -123,70 +132,31 @@ class AnimeOverview(SimpleCardWidget):
         else:
             self.btn_missing.hide()
 
+    def _show_poster(self):
+        """The poster made for this screen's pixels (ui/sharp_cover.py)."""
+        from ui.sharp_cover import cover_or_placeholder
+        self.poster.setPixmap(cover_or_placeholder(getattr(self, "_cover_path", ""), POSTER_W, POSTER_H,
+                                                   14, self.poster.devicePixelRatioF()))
+
+    def event(self, e):
+        from PyQt6.QtCore import QEvent
+        if e.type() == QEvent.Type.DevicePixelRatioChange:
+            self._show_poster()                    # moved to the other screen
+        return super().event(e)
+
+    def set_choices(self, titles, covers, current):
+        """The anime to pick from, in order, with a cover each (an image path or
+        ""), and the one shown. Fewer than two: just the poster, no picker."""
+        several = len(titles) > 1
+        self.carousel.setVisible(several)
+        self.poster.setVisible(not several)
+        self.count.setVisible(several)
+        if several:
+            self.carousel.set_items(titles, covers)
+            self.carousel.set_current(current)
+            self.count.setText(f"{current + 1} of {len(titles)}")
+
     def _select_missing(self):
         if self._missing:
             from ui.downloader_tab import compact_episode_spec
             self.missing_requested.emit(compact_episode_spec(self._missing))
-
-
-def recent_downloads(limit=RECENT_ROWS):
-    """[(date, profile, episodes, status)], newest first; [] when unreadable."""
-    from utils.config import DB_FILE
-    from utils.database import db_lock
-    try:
-        with db_lock:
-            conn = sqlite3.connect(DB_FILE, check_same_thread=False)
-            try:
-                rows = conn.execute("SELECT date, profile, episodes, status FROM downloads_v2 "
-                                    "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-            finally:
-                conn.close()
-    except sqlite3.Error:
-        return []
-    return [tuple(str(x or "") for x in r) for r in rows]
-
-
-class RecentDownloads(QWidget):
-    """The last downloads: anime, episodes, how it went, when."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setStyleSheet("background: transparent;")
-        self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(0, 0, 0, 0)
-        self.lay.setSpacing(10)
-        self.refresh()
-
-    def refresh(self):
-        while self.lay.count():
-            item = self.lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-            elif item.layout() is not None:
-                lay = item.layout()
-                while lay.count():
-                    sub = lay.takeAt(0).widget()
-                    if sub is not None:
-                        sub.deleteLater()
-        rows = recent_downloads()
-        if not rows:
-            self.lay.addWidget(_label("Nothing downloaded yet. Your downloads show here.", color=MUTED))
-            return
-        for date, profile, episodes, status in rows:
-            line = QHBoxLayout()
-            line.setSpacing(12)
-            name = _label(profile, weight=600)
-            name.setToolTip(profile)
-            line.addWidget(name, 1)
-            eps = _label(f"Ep {episodes}" if episodes else "", color=MUTED)
-            eps.setFixedWidth(110)
-            line.addWidget(eps)
-            how = _label(status, color=STATUS_COLORS.get(status, MUTED))
-            how.setFixedWidth(80)
-            line.addWidget(how)
-            when = _label(date, color=MUTED)
-            when.setMinimumWidth(170)
-            when.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            line.addWidget(when)
-            self.lay.addLayout(line)

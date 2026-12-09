@@ -664,8 +664,10 @@ def is_session_expired_page(driver):
 
 def episode_filename(profile, ep, ext, final=False, copy=0):
     """'<profile> Ep<n>[ (Final)][ (copy)]<ext>'. The "Ep<n>" stays first, so
-    finding an episode's file by its number keeps working."""
-    name = f"{profile} Ep{ep}"
+    finding an episode's file by its number keeps working. The profile's name is
+    made safe here: the torrent engine passed it raw, and "Re:Zero Ep1.mkv" is an
+    NTFS stream of a file called "Re" (2026-12-09)."""
+    name = f"{safe_folder_name(profile)} Ep{ep}"
     if final:
         name += " (Final)"
     if copy:
@@ -1481,6 +1483,9 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
     try:
         if site_key not in sites_data:
             signals.update_status.emit("Status: ❌ Invalid Profile.", "#e74c3c")
+            # Every episode failed: the finish below then ends the run as failed.
+            # It showed the success screen with nothing downloaded (2026-12-09).
+            failed_eps = list(episodes_list)
             return
             
         task_started = True

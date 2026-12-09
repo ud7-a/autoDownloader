@@ -62,14 +62,10 @@ class ResponsiveLayoutTests(unittest.TestCase):
 
     def test_window_minimum_fits_small_laptops(self):
         # 1080p at 150% scaling leaves 1280x720 logical, minus the taskbar.
-        import ast
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "ui", "app_window.py")
-        with open(path, encoding="utf-8") as f:
-            src = f.read()
-        calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)
-                 and getattr(n.func, "attr", "") == "setMinimumSize"]
-        w, h = (calls[0].args[0].value, calls[0].args[1].value)
+        import inspect
+        from ui import app_window
+        self.assertIn("setMinimumSize(MIN_WIDTH, MIN_HEIGHT)", inspect.getsource(app_window.AppWindow.__init__))
+        w, h = app_window.MIN_WIDTH, app_window.MIN_HEIGHT
         self.assertLessEqual(w, 1024)
         self.assertLessEqual(h, 576)
 
@@ -983,8 +979,10 @@ class DeferredTabsTests(unittest.TestCase):
         w.open_tab("settings_interface")
         d, s = w.downloader_interface, w.settings_interface
         self.assertIs(w.stackedWidget.currentWidget(), s)
-        # The Downloader's own widgets, shown by Settings (same code saves them).
-        for widget in (d.download_settings, d.subtitle_settings, d.notify_settings, d.btn_profile,
+        # The Downloader's own widgets, shown by Settings as design A rows (same
+        # code saves them).
+        for widget in (d.txt_dir, d.spin_concurrency, d.combo_episode_source, d.txt_subdl_key,
+                       d.combo_sound, d.slider_vol, d.btn_profile, w.watchlist_interface.switch_cloud,
                        w.watchlist_interface.cloud_card):
             self.assertTrue(s.isAncestorOf(widget), widget)
         for widget in (d.txt_dir, d.chk_headless, d.combo_hd, d.combo_episode_source, d.txt_subdl_key,
@@ -996,9 +994,9 @@ class DeferredTabsTests(unittest.TestCase):
         self.assertFalse(hasattr(d, "combo_source"))
         # Each section its own panel; explanations on info icons, not grey lines under settings.
         from PyQt6.QtWidgets import QFrame, QLabel
-        from ui.downloader_tab import HintIcon
+        from ui.section_panel import HintIcon
         panels = [f for f in s.findChildren(QFrame) if f.objectName() == "SettingsSection"]
-        self.assertEqual(4, len(panels))                                  # Downloads, Subtitles, Notifications, Websites
+        self.assertEqual(5, len(panels))     # Downloads, Subtitles, Notifications, Websites, Appearance
         hints = s.findChildren(HintIcon)
         self.assertTrue(any("Gemini" in h.text() for h in hints))
         self.assertIs(d.lbl_concurrency_hint, next(h for h in hints if h is d.lbl_concurrency_hint))
@@ -1007,15 +1005,17 @@ class DeferredTabsTests(unittest.TestCase):
         self.assertEqual([], grey)
         s.btn_profiles.click()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
-        # The Downloader and the Profile Manager use the same sections.
         def sections(page):
             return [f for f in page.findChildren(QFrame) if f.objectName() == "SettingsSection"]
-        self.assertEqual(3, len(sections(d)))                             # Anime, Episodes, Recent downloads
-        self.assertTrue(any(f.isAncestorOf(d.overview) for f in sections(d)))
-        self.assertFalse(any(f.isAncestorOf(d.btn_start) for f in sections(d)))   # the action on its own
+        # The Downloader is design A (ui/theme.py): no settings sections, one sheet
+        # holding the anime, its season bar, the episodes and the action.
+        self.assertEqual(0, len(sections(d)))
+        for widget in (d.overview, d.ep_bar, d.ep_picker, d.chk_skip_filler, d.btn_start):
+            self.assertTrue(d.sheet.isAncestorOf(widget), widget)
+        self.assertFalse(hasattr(d, "recent"))                            # no Recent downloads
         self.assertEqual(3, len(sections(w.manager_interface)))           # Profile, Details, Automation paths
 
-    def test_the_downloader_shows_the_anime_and_recent_downloads(self):
+    def test_the_downloader_shows_the_anime(self):
         from unittest import mock
         from ui import downloader_overview as ov
         entry = {"title": "Frieren", "cover": "", "parts": [
@@ -1040,11 +1040,6 @@ class DeferredTabsTests(unittest.TestCase):
         self.assertEqual("4-12", d.ep_picker.spec())
         d.overview.set_profile("Unknown", tmp)
         self.assertTrue(d.overview.btn_missing.isHidden())
-        with mock.patch.object(ov, "recent_downloads",
-                               return_value=[("Nov 15, 2026 • 10:00 PM", "Frieren S2", "1-3", "Success")]):
-            d.recent.refresh()
-        texts = [d.recent.lay.itemAt(0).layout().itemAt(i).widget().text() for i in range(4)]
-        self.assertEqual(["Frieren S2", "Ep 1-3", "Success", "Nov 15, 2026 • 10:00 PM"], texts)
 
     def test_a_put_away_window_leaves_no_timer_running(self):
         # A built window schedules the 20 s Anime news check; a test's window that
@@ -1103,6 +1098,50 @@ class FluentToolTipTests(unittest.TestCase):
         self._hover(btn)                       # hovering again adds no second filter
         from qfluentwidgets import ToolTipFilter
         self.assertEqual(1, sum(isinstance(c, ToolTipFilter) for c in btn.children()))
+
+    def _help(self, widget, pos):
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtGui import QHelpEvent
+        from PyQt6.QtWidgets import QApplication
+        return QApplication.sendEvent(widget, QHelpEvent(QEvent.Type.ToolTip, pos, widget.mapToGlobal(pos)))
+
+    def test_hints_for_part_of_a_widget_use_the_fluent_tooltip_too(self):
+        """The season bar's episodes, tab bars' tabs and list rows came up in Qt's
+        white box (QToolTip.showText / Qt's own views): now the Fluent one, above
+        the part, gone when the mouse leaves."""
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QTabBar, QWidget
+        from ui import tooltips
+        from ui.episode_bar import EpisodeBar, WATCHED
+        host = QWidget()
+        host.resize(700, 300)
+        self.addCleanup(host.deleteLater)
+        bar = EpisodeBar(host)
+        bar.setGeometry(0, 0, 600, 120)
+        bar.set_episodes([(ep, WATCHED, 0) for ep in range(1, 10)])
+        tabs = QTabBar(host)
+        tabs.addTab("Path 1")
+        tabs.setTabToolTip(0, "The full path name")
+        tabs.setGeometry(0, 130, 300, 40)
+        rows = QListWidget(host)
+        item = QListWidgetItem("Segoe UI")
+        item.setToolTip("Segoe UI Variable")
+        rows.addItem(item)
+        rows.setGeometry(0, 180, 300, 100)
+        host.show()
+        self._app.processEvents()
+        self.addCleanup(tooltips.hide_tip)
+
+        seg = bar.segments
+        self.assertTrue(self._help(seg, seg._rects()[3].center().toPoint()))
+        self.assertEqual("Episode 4, watched", tooltips.tip_text())
+        QApplication.sendEvent(seg, QEvent(QEvent.Type.Leave))
+        self.assertEqual("", tooltips.tip_text())                      # gone with the mouse
+
+        self.assertTrue(self._help(tabs, tabs.tabRect(0).center()))    # Qt's box never runs
+        self.assertEqual("The full path name", tooltips.tip_text())
+        self.assertTrue(self._help(rows.viewport(), rows.visualItemRect(item).center()))
+        self.assertEqual("Segoe UI Variable", tooltips.tip_text())
 
     def test_no_tooltip_for_a_widget_hidden_during_the_delay(self):
         # A dialog closed with the mouse over a hint: the tooltip, its own window,
@@ -1240,6 +1279,141 @@ class WindowPlacementTests(unittest.TestCase):
         import inspect
         from ui import app_window
         self.assertIn("place_window(", inspect.getsource(app_window.AppWindow.__init__))
+
+    def test_a_size_below_the_minimum_is_the_shrinking_saves_leftover(self):
+        # 846 x 506 was saved after a run of maximized closes (2026-12-07): the
+        # window can't be that small, so it opens at the default size, centred.
+        self.assertEqual((730, 290, 1100, 800), self.at(658, 254, 846, 506))
+        self.assertEqual((730, 290, 1100, 800), self.at(300, 200, 1100, 400))
+        self.assertEqual((300, 200, 860, 520), self.at(300, 200, 860, 520))       # the minimum itself
+
+
+def QPointF_(x, y):
+    from PyQt6.QtCore import QPointF
+    return QPointF(x, y)
+
+
+class OpensMaximizedTests(unittest.TestCase):
+    """A window closed maximized opens maximized at once -- not at its saved size
+    and maximized a moment later -- and keeps that saved size to restore to."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        cls._app = QApplication.instance() or QApplication([])
+
+    def _window(self, maximized):
+        from unittest import mock
+        from utils import watch_later as wl
+        from ui.app_window import AppWindow
+        tmp = tempfile.mkdtemp(prefix="aed_max_")
+        import shutil
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for patch in (mock.patch.object(wl, "FILE", os.path.join(tmp, "watch_later.json")),
+                      mock.patch("ui.app_window.get_watchlist", return_value=[]),
+                      mock.patch.dict("ui.app_window.app_settings", {"window_maximized": maximized})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        w = AppWindow()
+        from tests import dispose_window
+        self.addCleanup(dispose_window, w)
+        return w
+
+    def _show(self, w, sizes=None):
+        # A real maximize crashes qframelesswindow on the offscreen platform: the
+        # window's size when it would have been maximized is recorded instead.
+        from unittest import mock
+        with mock.patch.object(w, "showMaximized",
+                               side_effect=lambda: (sizes if sizes is not None else []).append(w.geometry())), \
+                mock.patch("sys.platform", "linux"):          # no SetForegroundWindow from a test
+            w.show_first()
+        self._app.processEvents()
+
+    def test_it_is_laid_out_full_size_before_it_shows(self):
+        from PyQt6.QtCore import QRect
+        w = self._window(True)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        sizes = []
+        self._show(w, sizes)
+        area = w.screen().availableGeometry()
+        full = QRect(area.topLeft(), area.size().expandedTo(w.minimumSize()))   # offscreen: 800 px wide
+        self.assertEqual([full], sizes)                                   # full size at the first paint
+        self.assertEqual(QRect(100, 100, 1000, 700), w.restore_rect())    # close saves the saved size
+
+    def test_the_first_restore_goes_back_to_the_saved_size(self):
+        from PyQt6.QtCore import QEvent, QRect
+        w = self._window(True)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        self._show(w)
+        w.changeEvent(QEvent(QEvent.Type.WindowStateChange))     # restored: no longer maximized
+        self._app.processEvents()
+        self.assertEqual(QRect(100, 100, 1000, 700), w.geometry())
+        self.assertIsNone(w._restore_rect)
+
+    def test_close_saves_the_normal_size_not_normal_geometry(self):
+        """normalGeometry() of this frameless window comes back 16 px smaller a side
+        once it has been maximized, so each maximized close saved a smaller window."""
+        from unittest import mock
+        from PyQt6.QtCore import QRect, Qt
+        w = self._window(False)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        self._show(w)
+        self.assertEqual(QRect(100, 100, 1000, 700), w.restore_rect())
+        with mock.patch.object(w, "windowState", return_value=Qt.WindowState.WindowMaximized), \
+                mock.patch.object(w, "normalGeometry", return_value=QRect(108, 108, 984, 684)):
+            w._note_normal()                     # the full-size resize before the state change
+            self.assertEqual(QRect(100, 100, 1000, 700), w.restore_rect())
+
+    def _mouse(self, w, kind, x, y, buttons=None):
+        from PyQt6.QtCore import QPointF, Qt
+        from PyQt6.QtGui import QMouseEvent
+        from PyQt6.QtWidgets import QApplication
+        left = Qt.MouseButton.LeftButton
+        button = Qt.MouseButton.NoButton if kind == "move" else left
+        held = buttons if buttons is not None else (left if kind == "press" else Qt.MouseButton.NoButton)
+        types = {"press": QMouseEvent.Type.MouseButtonPress, "release": QMouseEvent.Type.MouseButtonRelease,
+                 "move": QMouseEvent.Type.MouseMove}
+        pos = QPointF(x, y)
+        QApplication.sendEvent(w, QMouseEvent(types[kind], pos, w.mapToGlobal(pos), button, held,
+                                              Qt.KeyboardModifier.NoModifier))
+
+    def test_the_screens_corner_pixel_presses_the_close_button(self):
+        """At 125% the last pixel column of a maximized window is x 2047.2 in a
+        2048 px window: Qt gave those clicks to the window, so the close button
+        didn't take a click with the mouse pushed into the corner (2026-12-07)."""
+        from PyQt6.QtCore import QRect
+        w = self._window(False)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        self._show(w)
+        close = w.titleBar.closeBtn
+        close.clicked.disconnect()
+        clicked = []
+        close.clicked.connect(lambda: clicked.append(1))
+        corner = (w.width() - 0.8, 0.0)                     # past the button's whole-pixel rect
+        self.assertIs(close, w.edge_target(QPointF_(*corner))[0])
+        self._mouse(w, "press", *corner)
+        self._mouse(w, "release", *corner)
+        self.assertEqual([1], clicked)
+        self.assertEqual((None, None), w.edge_target(QPointF_(w.width() / 2, w.height() / 2)))
+
+    def test_the_corner_pixel_lights_the_close_button(self):
+        from PyQt6.QtCore import QEvent, QRect
+        from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
+        w = self._window(False)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        self._show(w)
+        self._mouse(w, "move", w.width() - 0.8, 0.0)
+        self.assertEqual(TitleBarButtonState.HOVER, w.titleBar.closeBtn._state)
+        w.leaveEvent(QEvent(QEvent.Type.Leave))
+        self.assertEqual(TitleBarButtonState.NORMAL, w.titleBar.closeBtn._state)
+
+    def test_start_up_uses_it(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "main.py"), encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn("window.show_first()", source)
+        self.assertNotIn("window.showNormal()", source)
 
 
 if __name__ == "__main__":

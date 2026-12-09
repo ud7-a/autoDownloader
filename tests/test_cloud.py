@@ -98,6 +98,43 @@ class RemoteDownloadQueueTests(unittest.TestCase):
         self.run_guard(w, [self.item("15"), self.item("15")])
         self.assertEqual(len(w._download_queue), 1)
 
+    def test_the_watchlists_download_new_waits_too(self):
+        """Download new / Download all new in the Watchlist started on top of a
+        running download, as Discord clicks once did (2026-12-08)."""
+        from unittest import mock
+        from ui.app_window import AppWindow
+        w, started = self.fake_window(running=True, current=AppWindow._download_key(self.item("14")))
+        w._queue_remote_downloads = lambda items, remote=True: AppWindow._queue_remote_downloads(w, items, remote)
+        with mock.patch("qfluentwidgets.InfoBar.info") as info, mock.patch("qfluentwidgets.InfoBar.success") as ok:
+            AppWindow.on_watch_download_new(w, *self.item("15", "frieren"))
+            AppWindow.on_watch_download_all(w, [self.item("16", "dandadan")])
+            self.assertEqual("Queued", info.call_args.args[0])
+            self.assertEqual(started, [])
+            self.assertEqual(["frieren", "dandadan"], [i[0] for i in w._download_queue])
+            # Nothing running: it starts, without the Discord wording.
+            idle, started = self.fake_window()
+            AppWindow._queue_remote_downloads(idle, [self.item("1", "frieren")], remote=False)
+            self.assertEqual(1, len(started))
+            ok.assert_not_called()
+
+    def test_a_show_that_failed_whole_doesnt_drop_the_rest_of_the_batch(self):
+        from types import SimpleNamespace
+        from ui.app_window import AppWindow
+        nexts = []
+        w = SimpleNamespace(_run_failed_whole=False, _download_queue=[self.item("1", "b"), self.item("1", "c")],
+                            _start_next_queued=lambda: nexts.append(w._download_queue.pop(0)),
+                            notifier=SimpleNamespace(notify=lambda *a: None), watchlist_interface=None)
+        AppWindow._on_run_report(w, {"profile": "a", "episodes": [1, 2], "failed": [1, 2]})
+        AppWindow._clear_download_queue(w)              # the engine's "cancelled" after a failed run
+        self.assertEqual(["b"], [i[0] for i in nexts])
+        self.assertFalse(w._run_failed_whole)
+        # Something downloaded, or the user cancelling: the batch ends as before.
+        AppWindow._on_run_report(w, {"profile": "b", "episodes": [1, 2], "failed": [2]})
+        self.assertFalse(w._run_failed_whole)
+        AppWindow._clear_download_queue(w)
+        self.assertEqual([], w._download_queue)
+        self.assertEqual(1, len(nexts))
+
     def test_trailing_slash_does_not_make_a_different_download(self):
         from ui.app_window import AppWindow
         a = ("t", "https://x/watch/s/{x}/", "d", 0, "3")

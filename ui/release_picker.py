@@ -14,8 +14,10 @@ from qfluentwidgets import (BodyLabel, ComboBox, FluentIcon as FIF, IconWidget,
                             IndeterminateProgressRing, MessageBoxBase, PushButton,
                             SmoothScrollArea, SubtitleLabel)
 
-ACCENT = "#4cc2ff"
-MUTED = "#9a9a9a"
+from core.release_names import readable_title, speed_words, without_audio
+from ui import theme as t
+
+MUTED = t.MUTED
 RESOLUTIONS = ("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 CODECS = (("AVC", "AVC (H.264)"), ("HEVC", "HEVC (H.265)"))
 
@@ -30,33 +32,53 @@ def human_size(n):
     return ""
 
 
+# ------------------------------------------------------------------ plain words
+#
+# Each row names the release in words (core/release_names.py), then its size
+# and how fast it will come. The release's own name stays in the tooltip.
+
 def meta_line(r):
-    """'1080p · HEVC · 821.5 MB · 1,361 seeders · Erai-raws'."""
+    """'1080p, HEVC, 821.5 MB. Fast download: 1,361 people sharing it.'"""
     from core.torrent import size_bytes
-    torrentio = r.get("source") == "torrentio"
-    parts = [r.get("res"), r.get("codec"), human_size(size_bytes(r.get("size"))),
-             f"{r['seeders']:,} seeder{'s' if r['seeders'] != 1 else ''}", r.get("group"),
-             (f"Torrentio ({r['tracker']})" if r.get("tracker") else "Torrentio") if torrentio else "",
-             ("other-language subtitles" if torrentio else "listed under other languages")
-             if r.get("cat") == "1_3" else ""]
-    return " · ".join(p for p in parts if p)
+    facts = ", ".join(p for p in (r.get("res"), r.get("codec"), human_size(size_bytes(r.get("size")))) if p)
+    n = r["seeders"]
+    text = f"{speed_words(n)}: {n:,} {'person' if n == 1 else 'people'} sharing it."
+    text = f"{facts}. {text}" if facts else text
+    if r.get("source") == "torrentio":
+        text += f" Found through Torrentio ({r['tracker']})." if r.get("tracker") else " Found through Torrentio."
+    if r.get("cat") == "1_3":
+        text += " Listed with other-language subtitles."
+    return text
 
 
 def seadex_line(r):
-    """'Best release on SeaDex · dual audio', or '' for releases not on SeaDex."""
-    if not r.get("seadex"):
+    """The SeaDex pick or season pack the release comes from, in words, or ''
+    for a release of its own. Audio tracks are never mentioned: the player
+    starts on the Japanese one (mpv.conf alang)."""
+    if r.get("seadex"):
+        pick = ("The anime community's top pick (SeaDex)" if r["seadex"] == "best"
+                else "A community-approved alternative (SeaDex)")
+        return f"{pick}. Only this episode is downloaded from the season pack."
+    if not r.get("pack"):
         return ""
-    text = "Best release on SeaDex" if r["seadex"] == "best" else "Alternative on SeaDex"
-    return text + (" · dual audio" if r.get("dual_audio") else "") + " · from the season's torrent"
+    from core.packs import seasons_in
+    seasons = sorted(seasons_in(r["pack"]))
+    if len(seasons) > 1 and seasons == list(range(seasons[0], seasons[-1] + 1)):
+        where = f"From a pack of seasons {seasons[0]} to {seasons[-1]}"
+    elif len(seasons) > 1:
+        where = "From a pack of seasons " + ", ".join(map(str, seasons[:-1])) + f" and {seasons[-1]}"
+    else:
+        where = "From a season pack"
+    return f"{where}. Only this episode is downloaded."
 
 
 def arabic_line(r):
     """(text, has Arabic) for a row's subtitle line."""
     if r.get("arabic") is True:
-        return "Arabic subtitles in the file", True
+        return "Arabic subtitles inside", True
     if r.get("arabic") is None:
-        return "Has several subtitle tracks; Arabic not checked", False
-    return "No Arabic track: added after the download (SubDL, or a translation)", False
+        return "Several subtitle languages inside; Arabic not checked", False
+    return "No Arabic subtitles inside. They're added after the download.", False
 
 
 _RUNNING = set()     # searches still running after their dialog closed: kept alive until done
@@ -93,20 +115,29 @@ class ReleaseRow(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(4)
-        # Scene-style names (Show.S01E03.1080p.BluRay...) have no spaces: let
-        # them break after dots and underscores instead of widening the list.
-        title = QLabel(release["title"].replace(".", ".​").replace("_", "_​"))
+        # What differs between the rows, in words; the release's own name
+        # (the group's shorthand) in the tooltip.
+        title = QLabel(readable_title(release))
+        title.setToolTip(without_audio(release["title"]))
         title.setWordWrap(True)
-        title.setStyleSheet("font-size: 13px; font-weight: 600; background: transparent;")
+        title.setStyleSheet(f"font-family: {t.css_family()}; font-size: 14px; font-weight: 600;"
+                            f" color: {t.TEXT}; background: transparent;")
         lay.addWidget(title)
         meta = QLabel(meta_line(release))
-        meta.setStyleSheet(f"font-size: 12px; color: {MUTED}; background: transparent;")
+        # Wrapped: a Torrentio release's line ("… Found through Torrentio
+        # (Rutracker). Listed with other-language subtitles.") ran past the row
+        # and gave the list a sideways scrollbar.
+        meta.setWordWrap(True)
+        meta.setStyleSheet(f"font-family: {t.css_family()}; font-size: 13px; color: {MUTED};"
+                           f" background: transparent;")
         lay.addWidget(meta)
         if seadex_line(release):
             pick = QLabel(seadex_line(release))
-            pick.setToolTip("SeaDex (releases.moe): the anime community's pick of the best release "
-                            "of a finished show")
-            colour = ACCENT if release.get("seadex") == "best" else MUTED
+            pick.setWordWrap(True)
+            pick.setToolTip(without_audio(release["pack"]) if release.get("pack") and not release.get("seadex")
+                            else "SeaDex (releases.moe): the anime community's pick of the best release "
+                                 "of a finished show")
+            colour = t.ACCENT if release.get("seadex") == "best" else MUTED
             pick.setStyleSheet(f"font-size: 12px; color: {colour}; background: transparent;")
             lay.addWidget(pick)
         text, arabic = arabic_line(release)
@@ -117,20 +148,22 @@ class ReleaseRow(QFrame):
             icon.setFixedSize(12, 12)
             row.addWidget(icon)
         sub = QLabel(text)
-        sub.setStyleSheet(f"font-size: 12px; color: {ACCENT if arabic else MUTED}; background: transparent;")
-        row.addWidget(sub)
-        row.addStretch(1)
+        sub.setWordWrap(True)
+        sub.setStyleSheet(f"font-size: 12px; color: {t.ACCENT if arabic else MUTED}; background: transparent;")
+        row.addWidget(sub, 1)               # the row's width: a stretch beside it halved the wrap
         lay.addLayout(row)
         self.set_selected(False)
 
     def set_selected(self, on):
         self.selected = on
-        border = ACCENT if on else "transparent"
-        back = "#2d2d2d" if on else "#232323"
+        # Design A (ui/theme.py): raised rows on the dialog's sheet, the pick
+        # outlined in the accent.
+        border = t.ACCENT if on else "transparent"
+        back = t.RAISED2 if on else t.RAISED
         self.setStyleSheet(
-            f"QFrame#releaseRow {{ background: {back}; border: 1px solid {border}; border-radius: 8px; }}"
-            f"QFrame#releaseRow:hover {{ background: #2a2a2a; }}"
-            f"QFrame#releaseRow:focus {{ border: 1px solid {ACCENT}; }}")
+            f"QFrame#releaseRow {{ background: {back}; border: 1px solid {border}; border-radius: 14px; }}"
+            f"QFrame#releaseRow:hover {{ background: {t.RAISED2}; }}"
+            f"QFrame#releaseRow:focus {{ border: 1px solid {t.ACCENT}; }}")
 
     def mousePressEvent(self, e):
         self.picked.emit(self)
@@ -162,7 +195,7 @@ class ReleasePickerDialog(MessageBoxBase):
         self.releases = []
         self.rows = []
         self.viewLayout.addWidget(SubtitleLabel(f"Choose a release for Ep {ep}"))
-        hint = BodyLabel(f"{show} · the next episodes follow the same group, resolution and codec"
+        hint = BodyLabel(f"{show}. The next episodes come from the same group, in the same quality"
                          + ("; any no torrent has come from the website." if website_backup else "."))
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {MUTED};")
@@ -250,7 +283,10 @@ class ReleasePickerDialog(MessageBoxBase):
         self.state.hide()
         res = [r["res"] for r in releases]
         if self.preferred_res in res:
+            # One fill, below: the index change filling the list too built it twice.
+            self.combo_res.blockSignals(True)
             self.combo_res.setCurrentIndex(1 + RESOLUTIONS.index(self.preferred_res))
+            self.combo_res.blockSignals(False)
         self._fill()
 
     def _failed(self, message):
@@ -281,7 +317,10 @@ class ReleasePickerDialog(MessageBoxBase):
         while self.list_layout.count():
             w = self.list_layout.takeAt(0).widget()
             if w is not None:
-                w.setParent(None)
+                # Hidden and deleted in place. setParent(None) made it a window of
+                # its own, and the show Qt had queued when the row joined the list
+                # then opened it as an empty "python" window.
+                w.hide()
                 w.deleteLater()
         self.rows = []
         shown = self.visible_releases()

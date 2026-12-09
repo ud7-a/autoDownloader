@@ -155,10 +155,26 @@ class SubtitlePreview(QWidget):
     libass sizes fonts, the two lines stacked like two subtitles at once.
     Measured against frames from mpv 0.41 (vo=image) at 1280x720."""
 
+    MIN_H, MAX_H = 220, 340      # MAX_H: stacked under a narrow window's font list, full width
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(220)
+        self.setMinimumHeight(self.MIN_H)
+        # The whole 16:9 picture, as wide as the preview: the section grows with
+        # it (it was a 220 px strip, with half the window empty under the card).
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
         self.settings = dict(sub_style.DEFAULTS)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return min(self.MAX_H, max(self.MIN_H, round(width * 9 / 16)))
+
+    def sizeHint(self):
+        return QSize(400, self.heightForWidth(400))
 
     def set_settings(self, settings):
         self.settings = dict(settings)
@@ -236,6 +252,7 @@ class FontDelegate(ListItemDelegate):
 
     def paint(self, painter, option, index):
         super().paint(painter, option, index)            # hover, selection; the item has no text
+        from ui import theme as t                        # its own words: the app's font
         family = index.data(FONT_ROLE)
         dark = isDarkTheme()
         fg = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
@@ -243,18 +260,19 @@ class FontDelegate(ListItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(option.rect).adjusted(18, 0, -14, 0)
         if not family:
-            ui = QFont("Segoe UI")
-            ui.setPixelSize(14)
-            painter.setFont(ui)
+            title = "Each subtitle's own font"
+            painter.setFont(t.font(14))
             painter.setPen(fg)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                             "Each subtitle's own font")
-            ui.setPixelSize(12)
-            painter.setFont(ui)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+            title_w = painter.fontMetrics().horizontalAdvance(title)
+            painter.setFont(t.font(12))
             painter.setPen(MUTED[dark])
             note = (f"{OWN_FONT} in most episodes" if has_family(OWN_FONT)
                     else f"{OWN_FONT} in most episodes, shown as Arial (not installed)")
-            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, note)
+            # In the room the title leaves: drawn over it, the two ran together.
+            side = rect.adjusted(title_w + 16, 0, 0, 0)
+            note = painter.fontMetrics().elidedText(note, Qt.TextElideMode.ElideRight, int(side.width()))
+            painter.drawText(side, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, note)
             painter.restore()
             return
         arabic = index.data(ARABIC_ROLE)
@@ -264,9 +282,7 @@ class FontDelegate(ListItemDelegate):
         right_w = rect.width() * 0.42
         name_rect = rect.adjusted(0, 0, -right_w - 12, 0)
         if index.data(NAME_ROLE) is False:              # e.g. an Arabic-only font: name in the UI font
-            name_font = QFont("Segoe UI")
-            name_font.setPixelSize(15)
-            painter.setFont(name_font)
+            painter.setFont(t.font(15))
         else:
             painter.setFont(sample)
         painter.setPen(fg)
@@ -277,9 +293,7 @@ class FontDelegate(ListItemDelegate):
             painter.setFont(sample)
             painter.drawText(side, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, LIST_SAMPLE_AR)
         else:
-            ui = QFont("Segoe UI")
-            ui.setPixelSize(12)
-            painter.setFont(ui)
+            painter.setFont(t.font(12))
             painter.setPen(MUTED[dark])
             painter.drawText(side, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "No Arabic letters")
         painter.restore()
@@ -297,40 +311,30 @@ class SubtitleStyleSection(QWidget):
         self._timer = QTimer(self, singleShot=True, interval=SAVE_DELAY)
         self._timer.timeout.connect(self.save)
 
+        # Design A (ui/theme.py): each switch a row of the Video player's
+        # "Subtitles and audio" group, the style's controls a block under them.
+        from ui import theme as t
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(14)
+        root.setSpacing(2)
 
         def switch_row(title, caption):
-            row = QHBoxLayout()
-            row.setSpacing(12)
-            info = QVBoxLayout()
-            info.setSpacing(0)
-            info.addWidget(BodyLabel(title))
-            info.addWidget(muted(CaptionLabel(caption)))
-            row.addLayout(info, 1)
-            switch = SwitchButton()
+            switch = t.bare_switch(SwitchButton())
             switch.checkedChanged.connect(self._on_change)
-            row.addWidget(switch, 0, Qt.AlignmentFlag.AlignTop)
-            root.addLayout(row)
-            return switch
+            row = t.SettingRow(title, caption, switch)
+            root.addWidget(row)
+            return switch, row
 
-        self.arabic = switch_row(
-            "Arabic subtitles first",
-            "When an episode has Arabic subtitles, they're on as it starts.")
-        self.japanese = switch_row(
-            "Japanese audio first",
-            "In releases that also have an English dub, the Japanese voices play.")
-        self.switch = switch_row(
+        # Arabic subtitles and Japanese audio are always on (settings()): nobody
+        # was turning them off, so the page no longer asks.
+        self.switch, style_row = switch_row(
             "Use my own subtitle style",
             "Off: every subtitle keeps the look it came with. On: pick a font and look for "
             "English and Arabic subtitles; signs and lines keep their place.")
 
         # Everything below the switch: hidden while the style is off.
-        self.body = QWidget()
-        body = QVBoxLayout(self.body)
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(14)
+        self.body = t.SettingBlock(margins=(20, 16, 20, 18), spacing=14)
+        body = self.body.body
         root.addWidget(self.body)
         self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.columns.setSpacing(20)
@@ -341,6 +345,7 @@ class SubtitleStyleSection(QWidget):
         fonts.setSpacing(8)
         self.search = SearchLineEdit()
         self.search.setPlaceholderText("Search your fonts")
+        t.fluent_field(self.search)
         self.search.textChanged.connect(self._filter)
         fonts.addWidget(self.search)
         self.font_list = ListWidget()
@@ -444,17 +449,20 @@ class SubtitleStyleSection(QWidget):
         self.btn_try = PrimaryPushButton(FIF.PLAY, "Try in mpv.net")
         self.btn_try.setToolTip("Opens your most recent download in mpv.net with this style")
         self.btn_try.clicked.connect(self.try_in_player)
+        t.fluent_button(self.btn_reset)
+        t.fluent_button(self.btn_try, "primary")
         for b in (self.btn_reset, self.btn_try):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bottom.addWidget(b)
         body.addLayout(bottom)
         # Below everything, shown whether the style part is open or not: what was
         # saved, and when it takes effect.
-        self.status = muted(CaptionLabel())
-        root.addWidget(self.status)
+        # Under the style switch's own line.
+        self.status = t.label("", 13, 400, t.MUTED, wrap=True)
+        style_row.add_below(self.status)
         # Without mpv.net the body is hidden too: this says why.
-        self.install_note = muted(CaptionLabel("Install mpv.net first."))
-        root.addWidget(self.install_note)
+        self.install_note = t.label("Install mpv.net first.", 13, 600, t.AMBER, wrap=True)
+        style_row.add_below(self.install_note)
         self._sync()
 
     # ------------------------------------------------------------ widgets
@@ -514,8 +522,8 @@ class SubtitleStyleSection(QWidget):
     def settings(self):
         item = self.font_list.currentItem()
         return sub_style.clean({
-            "arabic": self.arabic.isChecked(),
-            "japanese": self.japanese.isChecked(),
+            "arabic": True,             # the Arabic track as a file opens, always
+            "japanese": True,           # the Japanese voices in dual-audio releases, always
             "custom": self.switch.isChecked(),
             "font": (item.data(FONT_ROLE) if item else "") or "",
             "scale": self.size.value(),
@@ -538,8 +546,6 @@ class SubtitleStyleSection(QWidget):
         try:
             s = sub_style.clean(settings)
             self._outline, self._shadow = s["outline"], s["shadow"]
-            self.arabic.setChecked(s["arabic"])
-            self.japanese.setChecked(s["japanese"])
             self.switch.setChecked(s["custom"])
             self._select_font(s["font"])
             self.size.setValue(s["scale"])
@@ -594,10 +600,9 @@ class SubtitleStyleSection(QWidget):
         for w in (self.search, self.font_list, self.size, self.bold, self.color, self.opacity, self.look,
                   self.edge, self.thickness, self.box_color, self.box_opacity, self.btn_reset):
             w.setEnabled(on)
-        for w in (self.switch, self.arabic, self.japanese):
-            w.setEnabled(bool(self._exe))
+        self.switch.setEnabled(bool(self._exe))
         self.btn_try.setEnabled(bool(self._exe))
-        self.body.setVisible(on)                         # off: the card collapses to the switches
+        self.body.setVisible(on)                         # off: the card collapses to the switch
         self.install_note.setVisible(not self._exe)
         self.status.setVisible(bool(self._exe))
         item = self.font_list.currentItem()
@@ -608,17 +613,26 @@ class SubtitleStyleSection(QWidget):
             notes.append(f"{own_font()} has no Arabic letters, so mpv.net shows Arabic subtitles in Arial.")
         self.arabic_note.setText(" ".join(notes))
         self.arabic_note.setVisible(bool(notes))
-        # The header pill only speaks up when something is missing: with three
-        # switches in the card, one "On/Off" would say nothing useful.
+        # The state only speaks up when something is missing: one "On/Off" beside
+        # the switch would say nothing new.
         self.pill.set_state("off", "Needs mpv.net")
-        self.pill.setVisible(not self._exe)
+        from ui import theme as t
+        t.set_shown(self.pill, not self._exe)          # the pill may not be in its row yet
 
     # ------------------------------------------------------------ actions
 
     def refresh(self, exe):
         """Show what's saved for this mpv.net (None: not installed)."""
+        # A change still waiting for its save (SAVE_DELAY) is saved first: it was
+        # read back over from the file and then the old look saved again.
+        if self._timer.isActive() and self._exe:
+            self.save()
         self._exe = exe
-        self.load(sub_style.read_settings(mpvnet.config_dir(exe)) if exe else sub_style.DEFAULTS)
+        saved = sub_style.read_settings(mpvnet.config_dir(exe)) if exe else sub_style.DEFAULTS
+        self.load(saved)
+        if exe and not (saved["arabic"] and saved["japanese"]):
+            # Turned off back when the page had switches for them: on again.
+            sub_style.write_settings(mpvnet.config_dir(exe), self.settings())
         self.status.setText("Changes apply to the next episode you open in mpv.net.")
 
     def save(self):
@@ -634,8 +648,7 @@ class SubtitleStyleSection(QWidget):
         return True
 
     def reset(self):
-        defaults = dict(sub_style.DEFAULTS, custom=self.switch.isChecked(), arabic=self.arabic.isChecked(),
-                        japanese=self.japanese.isChecked())
+        defaults = dict(sub_style.DEFAULTS, custom=self.switch.isChecked())
         self.load(defaults)
         self._timer.start()
 
@@ -654,6 +667,13 @@ class SubtitleStyleSection(QWidget):
             return None
         self.status.setText(f"Opened {os.path.basename(path)} in mpv.net.")
         return path
+
+    def hideEvent(self, event):
+        # Another tab, or the app closing: a change made in the last SAVE_DELAY
+        # ms was never saved (the timer died with the window).
+        super().hideEvent(event)
+        if self._timer.isActive():
+            self.save()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

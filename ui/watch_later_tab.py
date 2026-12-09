@@ -3,32 +3,31 @@
 Replaces the History tab. Each anime keeps its own download history and the
 episodes you've watched; nothing here creates a profile until you press Download.
 
-Layout: a Continue watching strip on top (the next episode of everything you're
-watching, one click to play), then Watching / Watch later / Completed.
+Layout (design A): the anime watched last on its own sheet, one click to play its
+next episode, then Watching / Watch later / Completed as one list.
 """
 import copy
 import os
 import sys
 
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
-from qfluentwidgets import (PushButton, PrimaryPushButton, SimpleCardWidget, SmoothScrollArea,
-                            ToolButton, PrimaryToolButton, FluentIcon as FIF, InfoBar,
+from qfluentwidgets import (PushButton, PrimaryPushButton, SmoothScrollArea,
+                            ToolButton, FluentIcon as FIF, InfoBar,
                             InfoBarPosition, MessageBoxBase, SubtitleLabel, BodyLabel,
-                            ComboBox, ProgressBar, SegmentedWidget, RoundMenu,
-                            Action, FlowLayout, IndeterminateProgressRing, CheckBox,
+                            ComboBox, ProgressBar, RoundMenu,
+                            Action, IndeterminateProgressRing, CheckBox,
                             MessageBox)
 
 from core.signals import signals
 from utils import watch_later as wl
 from utils.library_scan import is_local
 from utils.config import app_settings, sites_data, config_lock, save_config
+from ui import theme as t
 from ui.episode_grid import EpisodeGrid
 from ui.styles import rounded_pixmap, show_undo
 
-CONTINUE_LIMIT = 6        # cards in the Continue watching strip
 # An anime found only as a folder on disk: no profile or Watchlist entry says
 # which site page its episodes come from.
 NO_LINK_MESSAGE = ("This anime was found in your download folder, but the app doesn't "
@@ -88,35 +87,12 @@ def _poster(cover, w, h, radius=6):
     return label
 
 
-def _title(text, size, max_width=None):
-    label = QLabel(text)
-    label.setTextFormat(Qt.TextFormat.PlainText)   # a name like "<Infinite Dendrogram>"
-    label.setFont(QFont("Segoe UI Variable", size, QFont.Weight.Bold))
-    label.setStyleSheet("color: #ffffff; background: transparent;")
-    label.setToolTip(text)
-    if max_width:
-        label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max_width))
-    return label
-
-
-def _bar(value, maximum, width):
-    bar = ProgressBar()
-    bar.setRange(0, max(1, maximum))
-    bar.setValue(max(0, min(int(value), max(1, maximum))))
-    bar.setTextVisible(False)
-    bar.setFixedWidth(width)
-    return bar
-
-
 def _fixed(button):
     """Buttons keep their natural width instead of splitting the row's spare room."""
     from PyQt6.QtWidgets import QSizePolicy
     button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
-
-
-ACCENT = "#4cc2ff"
 
 
 def airing_note(news):
@@ -140,6 +116,39 @@ def _muted(text, size=12, wrap=False):
     label.setStyleSheet(f"color: #999999; background: transparent; font-size: {size}px;")
     label.setWordWrap(wrap)
     return label
+
+
+class AniListEpisodesThread(QThread):
+    """The episodes out of a show no site has (its Library address is its AniList
+    page): every season of it, as AniList chains them (core/anilist_link.
+    season_chain) -- one row per show -- each with its count, its AniList id and
+    the names torrents are searched by. Same signals as AnimeDetailsThread,
+    which reads a site's page."""
+    # [{"label", "template": "", "max_ep", "first_ep", "names", "anilist_id", "season"}]
+    finished = pyqtSignal(list)
+    error = pyqtSignal(str)
+
+    def __init__(self, url, media_of=None):
+        super().__init__()
+        self.url = url
+        self.media_of = media_of        # tests: anilist id -> AniList's record (with relations)
+
+    def run(self):
+        from core import anilist_link, anilist_search as al
+        try:
+            chain = anilist_link.season_chain(al.anilist_id_of(self.url), media_of=self.media_of,
+                                              gap=0 if self.media_of else 0.7)
+        except al.SearchError as e:
+            self.error.emit(str(e))
+            return
+        except Exception as e:                       # utils.anime_news.NewsError: unreachable
+            self.error.emit(al._problem(e))
+            return
+        if not chain:
+            self.error.emit("AniList doesn't have this show anymore.")
+            return
+        if not self.isInterruptionRequested():
+            self.finished.emit(anilist_link.season_parts(chain))
 
 
 class PosterThread(QThread):
@@ -182,6 +191,21 @@ class PosterThread(QThread):
         match = found[0] if found else None
         return match, (covers.get(match["link"]) if match else None)
 
+    def _anilist_cover(self, entry):
+        """The stored poster of a show no site has, from AniList; "" if none."""
+        from PyQt6.QtGui import QImage
+        from core import anilist_search as al
+        from ui.watchlist_tab import _persist_cover
+        try:
+            cover = al.media(al.anilist_id_of(entry["url"])).get("coverImage") or {}
+            link = cover.get("extraLarge") or cover.get("large")
+            img = QImage()
+            if not link or not img.loadFromData(al._request(link, timeout=8)):
+                return ""
+        except Exception:
+            return ""
+        return _persist_cover(entry["url"], img)
+
     def run(self):
         from ui.search_tab import SUPPORTED_SITES, site_of, extract_domain
         from ui.watchlist_tab import _persist_cover
@@ -189,6 +213,13 @@ class PosterThread(QThread):
         for entry in self.entries:
             if self.isInterruptionRequested():
                 return
+            if wl.torrent_only(entry):
+                # A show no site has: its AniList poster.
+                path = self._anilist_cover(entry)
+                wl.set_poster(entry["url"], path)
+                if path:
+                    self.updated.emit()
+                continue
             template = next((p.get("template") for p in entry.get("parts", [])
                              if p.get("template")), "")
             known = site_of(extract_domain(template)) if template else ""
@@ -240,9 +271,10 @@ def subtitle_jobs(entry, part_index=None):
     return jobs
 
 
-def describe_subtitle_check(results):
+def describe_subtitle_check(results, gemini_missing=False):
     """(InfoBar kind, title, body) for SubsCheckThread's results
-    [(label, {"added", "missing", "error"})]."""
+    [(label, {"added", "missing", "error"})]. `gemini_missing`: translation is
+    on in Settings but has no Gemini key, so nothing could be translated."""
     from ui.downloader_tab import compact_episode_spec
 
     def eps(label, found):
@@ -263,13 +295,16 @@ def describe_subtitle_check(results):
         lines.append(f"Machine-translated now (SubDL has none yet): {machine}.")
     if kept_gemini:
         lines.append(f"{kept_gemini} keeps its Gemini translation; SubDL has no human one yet.")
-    if kept_google:
-        lines.append(f"{kept_google} keeps its Google Translate version"
+    if kept_google:                                 # made before Google Translate was removed
+        lines.append(f"{kept_google} keeps its old Google Translate version"
                      + (f" -- Gemini couldn't redo it ({why.split(':', 1)[1].strip()}); try again later."
                         if why else "; add a Gemini key in Settings for a better one."))
     if missing:
         lines.append(f"No Arabic for {missing}" + (f" ({why.split(':', 1)[1].strip()})." if why else
+                                                  "." if gemini_missing else
                                                   ": it has no English subtitles to translate."))
+        if gemini_missing and not why:
+            lines.append("Add a Gemini key in Settings > Subtitles to translate the English subtitles.")
     if error:
         hint = (" Check the SubDL key in Settings." if error.startswith(("HTTP 401", "HTTP 403"))
                 else " Try again later.")
@@ -284,11 +319,9 @@ def describe_subtitle_check(results):
 def subtitle_step(text):
     """(where the current episode is, 0-1; creeps) for a status line from
     arabic_subs: SubDL is quick, a Gemini translation takes about a minute
-    (one request, so its bar creeps), Google Translate a few seconds."""
+    (one request, so its bar creeps)."""
     if "(Gemini)" in text:
         return 0.2, True
-    if "Google Translate" in text:
-        return 0.6, False
     if "SubDL" in text:
         return 0.1, False
     return None, False
@@ -489,11 +522,11 @@ class KeyCaptureEdit(QLabel):
         self._style()
 
     def _style(self):
-        border = "#4cc2ff" if self._focused else "rgba(255,255,255,0.10)"
+        border = t.ACCENT if self._focused else "transparent"
         self.setStyleSheet(
-            f"QLabel {{ background: rgba(255,255,255,0.06); color: {self._COLORS[self._state]};"
-            f" font-size: 15px; border: 1px solid {border}; border-radius: 6px;"
-            f" padding: 6px 12px; }}")
+            f"QLabel {{ background: {t.RAISED}; color: {self._COLORS[self._state]};"
+            f" font-family: {t.css_family()}; font-size: 15px; border: 1px solid {border};"
+            f" border-radius: 12px; padding: 6px 14px; }}")
 
     def focusInEvent(self, e):
         super().focusInEvent(e)
@@ -684,12 +717,12 @@ class _ShortcutRow(QWidget):
         col.setSpacing(6)
         head = QHBoxLayout()
         title = BodyLabel(ACTIONS[action]["title"])
-        title.setFont(QFont("Segoe UI Variable", 11, QFont.Weight.Bold))
+        title.setFont(t.font(15, 700))
         head.addWidget(title)
         head.addStretch(1)
         self.btn_remove = PushButton(FIF.DELETE, "Remove")
         self.btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_remove.setVisible(bool(self.current))
+        t.set_shown(self.btn_remove, bool(self.current))
         head.addWidget(self.btn_remove)
         col.addLayout(head)
         col.addWidget(_muted(self.DESCRIPTIONS.get(action, ""), 12, wrap=True))
@@ -917,6 +950,7 @@ class EntryDialog(MessageBoxBase):
     download_part = pyqtSignal(int)    # part index
     refresh_parts = pyqtSignal()
     find_subtitles = pyqtSignal(int)   # part index
+    remove_entry = pyqtSignal()        # Remove from Library (with Undo, once it has closed)
 
     def __init__(self, entry, parent=None, catch_up=None):
         super().__init__(parent)
@@ -982,9 +1016,10 @@ class EntryDialog(MessageBoxBase):
             name = part.get("label") or ("" if len(parts) == 1 else f"Season {i + 1}")
             if name:
                 lbl = BodyLabel(name)
-                lbl.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.Bold))
+                lbl.setFont(t.font(13, 700))
                 head.addWidget(lbl)
-            cleaned = sorted(set(part.get("cleaned", [])) - set(files))
+            # Freed up by the app, or watched and then deleted some other way.
+            cleaned = sorted(wl._done_with(part) - set(files))
             if files:
                 head.addWidget(_muted(f"Downloaded: {compact_episode_spec(sorted(files))}", 11))
             if cleaned:
@@ -1042,7 +1077,7 @@ class EntryDialog(MessageBoxBase):
         self.btn_clear_history.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_clear_history.setToolTip("Forget this anime's download history. "
                                           "Watched episodes are kept.")
-        self.btn_clear_history.setVisible(bool(history))
+        t.set_shown(self.btn_clear_history, bool(history))
         self.btn_clear_history.clicked.connect(self._on_clear_history)
         hist_head.addWidget(self.btn_clear_history)
         col.addLayout(hist_head)
@@ -1053,7 +1088,7 @@ class EntryDialog(MessageBoxBase):
         hist_col.setSpacing(8)
         col.addWidget(self.history_rows)
         self.lbl_no_history = _muted("No downloads yet.")
-        self.lbl_no_history.setVisible(not history)
+        t.set_shown(self.lbl_no_history, not history)
         col.addWidget(self.lbl_no_history)
         for h in history:
             line = QHBoxLayout()
@@ -1088,9 +1123,15 @@ class EntryDialog(MessageBoxBase):
         self.btn_free = PushButton(FIF.DELETE, f"Delete watched ({storage.size_text(size)})")
         self.btn_free.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_free.setToolTip(f"{len(found)} watched episodes are still on disk")
-        self.btn_free.setVisible(bool(found))
+        t.set_shown(self.btn_free, bool(found))
         self.btn_free.clicked.connect(self._on_free_space)
         self.buttonLayout.insertWidget(1, self.btn_free)
+        # Where a click on a row leads: Remove is here too, not only behind ⋯.
+        self.btn_remove = PushButton(FIF.REMOVE_FROM, "Remove from Library")
+        self.btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_remove.setToolTip("Takes it off the list (Undo comes up). Its episodes stay on disk.")
+        self.btn_remove.clicked.connect(lambda: (self.remove_entry.emit(), self.reject()))
+        self.buttonLayout.insertWidget(2, self.btn_remove)
         self.widget.setMinimumWidth(620)
         # Done saves the ticks and status; Close leaves without saving them.
         self.yesButton.setText("Done")
@@ -1196,8 +1237,10 @@ class EntryDialog(MessageBoxBase):
         box.cancelButton.setText("Cancel")
         if not box.exec():
             return
-        report = storage.clean(_download_dir(), keep, permanent, url=self.url,
-                               finished_only=False)
+        # Only what the question named: mpv.net may have finished another
+        # episode while it was open.
+        report = storage.clean(_download_dir(), keep, permanent, url=self.url, finished_only=False,
+                               only=[p for items in found.values() for _ep, p in items])
         _announce_cleanup(report, permanent, self.window())
         self.accept()
 
@@ -1214,44 +1257,181 @@ class EntryDialog(MessageBoxBase):
         self.accept()
 
 
-class ContinueCard(SimpleCardWidget):
+def continue_words(entry, part_index, ep, file, percent):
+    """(where you are, the button) on the Continue sheet:
+    ("Episode 6, 40% watched", "Continue watching, Ep 6")."""
+    parts = entry.get("parts") or []
+    season = parts[part_index].get("label") if len(parts) > 1 and part_index < len(parts) else ""
+    name = f"{season}, episode {ep}" if season else f"Episode {ep}"
+    if not file:
+        return f"{name} isn't downloaded yet", f"Download Ep {ep}"
+    if percent:
+        return f"{name}, {int(percent)}% watched", f"Continue watching, Ep {ep}"
+    return f"{name} is next", f"Continue watching, Ep {ep}"
+
+
+class ContinueCard(QFrame):
+    """The anime watched last (design A's .w-ct): a large cover, its name, where
+    you are, its season at a glance, and one button that plays the next episode."""
     # url, part index, episode: plays that episode, or downloads it (and the
     # rest of its season) when it isn't on disk -- exactly what the card says.
     play = pyqtSignal(str, int, int)
 
+    MAX_W = 680
+    COVER_W, COVER_H = 88, 124
+    STRIP_W = 300
+
     def __init__(self, entry, part_index, ep, file, percent, parent=None):
         super().__init__(parent)
+        from PyQt6.QtWidgets import QSizePolicy
         self.url = entry.get("url", "")
         self.part_index, self.ep = part_index, ep
-        self.setFixedSize(300, 88)
+        self.setObjectName("AContinue")
+        t.rounded_panel(self, "SHEET", 24)
+        self.setMaximumWidth(self.MAX_W)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         root = QHBoxLayout(self)
-        root.setContentsMargins(10, 8, 12, 8)
-        root.setSpacing(10)
-        root.addWidget(_poster(entry.get("cover", ""), 48, 72, 5))
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(22)
+        root.addWidget(_poster(entry.get("cover", ""), self.COVER_W, self.COVER_H, 14),
+                       0, Qt.AlignmentFlag.AlignVCenter)
 
         info = QVBoxLayout()
-        info.setSpacing(4)
-        info.addStretch(1)
-        info.addWidget(_title(entry.get("title", "Anime"), 10, max_width=160))
-        parts = entry.get("parts") or []
-        season = parts[part_index].get("label") if len(parts) > 1 else ""
-        where = f"{season} · " if season else ""
-        if file:
-            info.addWidget(_muted(f"{where}Next: Ep {ep}" + (f" · {int(percent)}%" if percent else ""), 11))
-        else:
-            info.addWidget(_muted(f"{where}Ep {ep} isn't downloaded", 11))
-        info.addWidget(_bar(percent, 100, 150), 0, Qt.AlignmentFlag.AlignLeft)
-        info.addStretch(1)
+        info.setSpacing(0)
         root.addLayout(info, 1)
+        where, action = continue_words(entry, part_index, ep, file, percent)
+        info.addStretch(1)
+        self.title = t.Elided(entry.get("title", "Anime"), 22, 800)
+        info.addWidget(self.title)
+        info.addSpacing(4)
+        self.meta = t.Elided(where, 14, 400, t.MUTED)
+        info.addWidget(self.meta)
+        info.addSpacing(14)
+        self.strip = t.EpisodeStrip(progress_order(episode_states(entry, part_index)))
+        self.strip.setMaximumWidth(self.STRIP_W)
+        info.addWidget(self.strip)
+        info.addSpacing(16)
+        self.button = PrimaryPushButton(FIF.PLAY if file else FIF.DOWNLOAD, action)
+        t.fluent_button(self.button, "primary", height=42, weight=800)
+        if not file:
+            self.button.setToolTip(f"Download Ep {ep} and the rest of its season")
+        self.button.clicked.connect(lambda: self.play.emit(self.url, self.part_index, self.ep))
+        info.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
+        info.addStretch(1)
 
-        btn = _fixed(PrimaryToolButton(FIF.PLAY if file else FIF.DOWNLOAD))
-        btn.setFixedSize(38, 38)
-        btn.setToolTip(f"Play Ep {ep}" if file else f"Download Ep {ep}")
-        btn.clicked.connect(lambda: self.play.emit(self.url, self.part_index, self.ep))
-        root.addWidget(btn)
+
+def episode_states(entry, part_index=None):
+    """One of "w" (watched), "r" (downloaded, not watched) or "" per episode
+    of every part (or of one), in order: what an EpisodeStrip draws."""
+    out = []
+    for i, part in enumerate(entry.get("parts") or []):
+        if part_index is not None and i != part_index:
+            continue
+        files = wl.episode_files(wl.part_folder(part, _download_dir()))
+        seen = set(part.get("watched", []))
+        known = set(wl._total_eps(part))
+        for ep in sorted(known | seen | set(files)):
+            out.append("w" if ep in seen else "r" if ep in files else "")
+    return out
 
 
-class EntryRow(SimpleCardWidget):
+def progress_order(states):
+    """The strip as a progress bar, filling from the left: watched episodes
+    first, then the downloaded ones, then the rest. (In episode order, a show
+    started at episode 3 filled from the middle.)"""
+    rank = {"w": 0, "r": 1}
+    return sorted(states, key=lambda s: rank.get(s, 2))
+
+# Design A's library list (.w-lh / .w-lr): Anime | Progress | Status | actions,
+# Anime and Status sharing the spare width 1.4 : 1.
+ANIME_STRETCH, STATUS_STRETCH = 14, 10
+PROGRESS_W = 260
+ACTS_W = 86               # the play button and ⋯: 40 each, 6 between
+COLUMN_GAP = 24
+COMPACT_BELOW = 980       # px: a narrower list drops the Progress column
+
+
+def _cell():
+    """A column that takes its share of the width by stretch alone, so the
+    header and every row line up whatever their text."""
+    from PyQt6.QtWidgets import QSizePolicy
+    cell = QWidget()
+    cell.setStyleSheet("background: transparent;")
+    cell.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return cell
+
+
+def progress_words(entry, watched, total):
+    """Under a row's episode strip: "5 of 12 watched"."""
+    if not entry.get("parts"):
+        return "Episodes not looked up yet"
+    if not any(p.get("profile") for p in entry["parts"]):
+        return f"{total} episodes, not started" if total else "Not started"
+    return f"{watched} of {total or '?'} watched"
+
+
+def status_line(entry, states, missing):
+    """(words, colour) for a row's Status column (design A's .st): a download
+    that failed, then episodes out that aren't downloaded, then episodes ready
+    to watch. `states` as episode_states, `missing` as wl.missing_episodes."""
+    history = [h for h in entry.get("history") or [] if isinstance(h, dict)]
+    if history and history[0].get("status") == "Failed":          # newest first
+        eps = history[0].get("episodes", "")
+        return (f"Ep {eps} failed, try again" if eps else "Download failed, try again"), t.CORAL
+    if not entry.get("parts"):
+        return "Episodes not looked up yet", t.MUTED
+    if entry.get("status") == wl.COMPLETED:
+        return "Finished", t.MUTED
+    ready = states.count("r")
+    started = ready or "w" in states
+    if missing and missing[1] and started:
+        eps = missing[1]
+        return (f"New: Episode {eps[0]}" if len(eps) == 1 else f"{len(eps)} new episodes"), t.AMBER
+    if ready:
+        return f"{ready} ready to watch", t.MINT
+    if not started:
+        return "Not started", t.MUTED
+    return "Up to date", t.MUTED
+
+
+class ListHeader(QWidget):
+    """The list's column names (.w-lh), lined up with the rows under it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PyQt6.QtWidgets import QSizePolicy
+        self.setFixedHeight(38)
+        self.setStyleSheet("background: transparent;")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 0, 12, 0)
+        row.setSpacing(COLUMN_GAP)
+        self.anime = t.label("Anime", 13, 600, t.FAINT)
+        self.progress = t.label("Progress", 13, 600, t.FAINT)
+        self.status = t.label("Status", 13, 600, t.FAINT)
+        for lbl in (self.anime, self.status):
+            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.progress.setFixedWidth(PROGRESS_W)
+        row.addWidget(self.anime, ANIME_STRETCH)
+        row.addWidget(self.progress)
+        row.addWidget(self.status, STATUS_STRETCH)
+        # A widget, not addSpacing: a spacer gets no gap before it, which put
+        # every column name 14 px right of its column.
+        acts = QWidget()
+        acts.setFixedWidth(ACTS_W)
+        acts.setStyleSheet("background: transparent;")
+        row.addWidget(acts)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        narrow = self.width() < COMPACT_BELOW
+        if self.progress.isHidden() != narrow:
+            self.progress.setVisible(not narrow)
+
+
+class EntryRow(t.HoverRow):
+    """One anime of the list: cover and name, its episodes at a glance, what's
+    new, and -- under the pointer -- play and ⋯. A click opens its episodes
+    and history; ⋯ (or a right-click) has everything else."""
     primary = pyqtSignal(str)            # url -- watch / rewatch
     download_missing = pyqtSignal(str)   # url -- download what isn't on disk yet
     details = pyqtSignal(str)            # url
@@ -1260,99 +1440,234 @@ class EntryRow(SimpleCardWidget):
     find_skips = pyqtSignal(str)         # url -- look for openings/endings again
     find_subtitles = pyqtSignal(str)     # url -- SubDL for episodes without Arabic
 
+    PROGRESS_W = PROGRESS_W
+    COMPACT_BELOW = COMPACT_BELOW
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.parentWidget() is None:
+            return
+        narrow = self.width() < self.COMPACT_BELOW
+        if self.progress.isHidden() != narrow:
+            self.progress.setVisible(not narrow)
+            self.compact.setVisible(narrow)
+
     def __init__(self, entry, parent=None, news=None):
-        """`news`: wl.season_news(entry) -- an airing season says so on the card,
-        which is why a fully watched anime can stay in Watching."""
+        """`news`: wl.season_news(entry) -- an airing season says so in the
+        Status column, which is why a fully watched anime can stay in Watching."""
         super().__init__(parent)
         self.url = entry.get("url", "")
         self._parts = entry.get("parts") or []
-        self.setFixedHeight(104)
+        self._status = status = entry.get("status")
+        self.setMinimumHeight(74)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)          # Enter opens it
+        self.setAccessibleName(entry.get("title", "Anime"))
+        # Opened once the click is over, never from inside it: the dialog runs its
+        # own loop and the list is rebuilt when it closes, so this row would be
+        # deleted inside its own mouse release -- Qt then lost track of the
+        # pointer and no row showed its ⋯ (the way to Remove) on hover again.
+        url = self.url
+        self.clicked.connect(lambda: QTimer.singleShot(0, lambda: self.details.emit(url)))
+        self.setMouseTracking(True)          # _sync_acts on every move, a missed Enter or not
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 10, 14, 10)
-        root.setSpacing(14)
-        root.addWidget(_poster(entry.get("cover", ""), 56, 84))
+        root.setContentsMargins(12, 10, 12, 10)         # the Watchlist row's
+        root.setSpacing(COLUMN_GAP)
 
-        info = QVBoxLayout()
-        info.setSpacing(3)
-        root.addLayout(info, 1)          # attached first: what goes in gets this row as parent
-        info.addWidget(_title(entry.get("title", "Anime"), 11))
-
+        # Anime: cover and name; a narrow list puts the progress words under it.
+        anime = _cell()
+        root.addWidget(anime, ANIME_STRETCH)        # attached first: what goes in gets a parent
+        a = QHBoxLayout(anime)
+        a.setContentsMargins(0, 0, 0, 0)
+        # Poster and name as big as the Watchlist's rows (its COVER_W x COVER_H,
+        # 17 px name), so the two lists read as one app.
+        a.setSpacing(20)
+        a.addWidget(_poster(entry.get("cover", ""), 60, 84, 12))
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        a.addLayout(names, 1)
+        names.addStretch(1)
+        self.title = t.Elided(entry.get("title", "Anime"), 17, 700)
+        names.addWidget(self.title)
         watched, total, downloaded = wl.summary(entry, _download_dir())
-        if not entry.get("parts"):
-            text = "Episodes not looked up yet"
-        elif not any(p.get("profile") for p in entry["parts"]):
-            text = f"{total} episodes · not started, no profile yet" if total else "Not started"
-        else:
-            text = f"{watched} / {total or '?'} watched · {downloaded} downloaded"
-        info.addWidget(_muted(text))
-        bar = _bar(watched, total, 220)
-        # Aligned, so the fixed-width bar doesn't cap the column's width (a
-        # vertical layout takes its narrowest child's maximum otherwise).
-        info.addWidget(bar, 0, Qt.AlignmentFlag.AlignLeft)
+        text = progress_words(entry, watched, total)
+        self.compact = t.Elided(text, 13, 400, t.MUTED)
+        self.compact.hide()
+        names.addWidget(self.compact)
+        names.addStretch(1)
+
+        # Progress: the season at a glance -- watched, downloaded, still to get.
+        self.progress = progress = QWidget()
+        progress.setStyleSheet("background: transparent;")
+        progress.setFixedWidth(self.PROGRESS_W)
+        root.addWidget(progress)
+        col = QVBoxLayout(progress)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(7)
+        states = progress_order(episode_states(entry))
+        self.strip = t.EpisodeStrip(states if total else [])
+        col.addStretch(1)                       # centred in the row, as the preview
+        col.addWidget(self.strip)
+        col.addWidget(t.label(text, 13, 400, t.MUTED))
+        col.addStretch(1)
         # Hide only, never show: setVisible(True) on a widget that isn't inside a
         # window yet opens it as its own window -- a tiny "Python" window flashed
         # once per row on every list switch.
         if not total:
-            bar.hide()
-        from ui.search_tab import site_display_name, extract_domain
-        domain = entry.get("domain") or ("" if is_local(self.url) else extract_domain(self.url))
-        source = QHBoxLayout()
-        source.setSpacing(0)
-        source.addWidget(_muted(site_display_name(domain) if domain else "In your download folder", 11))
+            self.strip.hide()
+
+        # Status: one coloured line, then what Anime news says of a season airing.
+        cell = _cell()
+        root.addWidget(cell, STATUS_STRETCH)
+        s = QHBoxLayout(cell)
+        s.setContentsMargins(0, 0, 0, 0)
+        s.setSpacing(0)
+        missing = wl.missing_episodes(entry, _download_dir())
+        words, color = status_line(entry, states, missing)
+        self.status = t.label(words, 14, 600, color)
+        self.status.setMinimumWidth(1)          # gives way in a narrow row, never widens it
+        s.addWidget(self.status)
         self.airing = None
         note = airing_note(news)
         if note:
-            self.airing = QLabel(f" · {note}")
-            self.airing.setTextFormat(Qt.TextFormat.PlainText)
-            self.airing.setStyleSheet(f"color: {ACCENT}; background: transparent; font-size: 11px;")
-            source.addWidget(self.airing)
-        source.addStretch(1)
-        info.addLayout(source)
+            self.airing = t.label(f" · {note}", 14, 400, t.MUTED)
+            self.airing.setMinimumWidth(1)
+            s.addWidget(self.airing)
+        s.addStretch(1)
 
-        # Up to two actions: watch the next downloaded episode, and download the
-        # ones the site has that aren't on disk yet. Whichever exists alone (or
-        # watching, when both do) is the primary button.
-        status = entry.get("status")
+        # Watch the next downloaded episode, else download the ones the site has
+        # that aren't on disk yet: the play button. Both are in ⋯ as words.
         nxt = wl.next_episode(entry, _download_dir())
-        missing = wl.missing_episodes(entry, _download_dir())
-        watch_label = None
+        self._watch_label = None
         if status == wl.COMPLETED:
             if downloaded:
-                watch_label = "Rewatch"
+                self._watch_label = "Rewatch"
         elif nxt and nxt[2]:
-            watch_label = (f"Continue watching · Ep {nxt[1]}" if status == wl.WATCHING
-                           else f"Start watching · Ep {nxt[1]}")
-        download_label = None
+            self._watch_label = (f"Continue watching · Ep {nxt[1]}" if status == wl.WATCHING
+                                 else f"Start watching · Ep {nxt[1]}")
+        self._download_label = None
         if not entry.get("parts"):
-            download_label = "Download"            # looks the episodes up first
+            self._download_label = "Download"            # looks the episodes up first
         elif missing and status != wl.COMPLETED:
-            download_label = "Continue downloading" if downloaded else "Download"
+            self._download_label = "Continue downloading" if downloaded else "Download"
+        self._missing = missing
 
-        if watch_label:
-            btn = _fixed(PrimaryPushButton(FIF.PLAY, watch_label))
-            btn.clicked.connect(lambda: self.primary.emit(self.url))
-            root.addWidget(btn)
-        if download_label:
-            cls = PushButton if watch_label else PrimaryPushButton
-            btn_dl = _fixed(cls(FIF.DOWNLOAD, download_label))
-            if missing:
+        acts = QWidget()
+        acts.setStyleSheet("background: transparent;")
+        acts.setFixedWidth(ACTS_W)
+        root.addWidget(acts)
+        al = QHBoxLayout(acts)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(6)
+        al.addStretch(1)
+        self.play = None
+        if self._watch_label or self._download_label:
+            # Raised a step (level 2): they only show on the raised row.
+            self.play = t.fluent_tool(ToolButton(FIF.PLAY if self._watch_label else FIF.DOWNLOAD),
+                                      level=2)
+            what = self._watch_label or self._download_label
+            if not self._watch_label and missing:
                 from ui.downloader_tab import compact_episode_spec
-                btn_dl.setToolTip(f"Not downloaded yet: Ep {compact_episode_spec(missing[1])}")
-            btn_dl.clicked.connect(lambda: self.download_missing.emit(self.url))
-            root.addWidget(btn_dl)
+                what += f" (Ep {compact_episode_spec(missing[1])})"
+            self.play.setToolTip(what)
+            self.play.setAccessibleName(what)
+            self.play.clicked.connect(lambda: (self.primary if self._watch_label
+                                               else self.download_missing).emit(self.url))
+            al.addWidget(self.play)
+        self.more = t.fluent_tool(ToolButton(FIF.MORE), level=3)     # ghost: always there, quiet
+        self.more.setToolTip("Episodes, move, find openings to skip, or remove")
+        self.more.setAccessibleName("More")
+        self.more.clicked.connect(lambda: QTimer.singleShot(       # after the click, as details
+            0, lambda: self._menu(self.more.mapToGlobal(self.more.rect().bottomLeft()))))
+        al.addWidget(self.more)
+        # Play shows under the pointer or with the keyboard on the row (.w-lr:hover
+        # .w-play); hidden, it keeps its place. ⋯ always shows: it is the way to
+        # Remove, and on two screens of different scaling Qt sends no hover at all
+        # over a strip on the window's right -- where these buttons are -- so a
+        # hover-only ⋯ vanished as the pointer reached it (2026-12-09).
+        self._hover_only = [b for b in (self.play,) if b is not None]
+        for b in self._hover_only:
+            b.hide()
+            b.installEventFilter(self)
 
-        btn_details = _fixed(PushButton(FIF.HISTORY, "Episodes and history"))
-        btn_details.clicked.connect(lambda: self.details.emit(self.url))
-        root.addWidget(btn_details)
+    # ---- the buttons that show on hover
+    def _pointer_on(self):
+        """The pointer is over this row: by where it is, not underMouse() -- a
+        tooltip window coming up under the pointer, or an Enter Qt never sent
+        (a row built under a still pointer), would hide the buttons otherwise."""
+        from PyQt6 import sip
+        from PyQt6.QtGui import QCursor
+        if sip.isdeleted(self) or not self.isVisible():
+            return False
+        return self.rect().contains(self.mapFromGlobal(QCursor.pos()))
 
-        more = _fixed(ToolButton(FIF.MORE))
-        more.setFixedSize(36, 36)
-        more.setToolTip("Move, find openings to skip, or remove")
-        more.clicked.connect(lambda: self._menu(more, status))
-        root.addWidget(more)
+    def _sync_acts(self):
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QApplication
+        if sip.isdeleted(self):
+            return
+        focus = QApplication.focusWidget()
+        on = (self.underMouse() or self._pointer_on()
+              or (focus is not None and (focus is self or self.isAncestorOf(focus))))
+        for b in self._hover_only:
+            if b.isHidden() == on:
+                b.setVisible(on)
 
-    def _menu(self, anchor, status):
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._sync_acts()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._sync_acts()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self._hover_only and self._hover_only[0].isHidden():
+            self._sync_acts()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._sync_acts()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        QTimer.singleShot(0, self._sync_acts)      # once focus has landed (maybe on play)
+
+    def eventFilter(self, obj, event):
+        from PyQt6.QtCore import QEvent
+        if event.type() == QEvent.Type.FocusOut:
+            QTimer.singleShot(0, self._sync_acts)
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            url = self.url                  # after the key press, as a click (see __init__)
+            QTimer.singleShot(0, lambda: self.details.emit(url))
+            return
+        if event.key() == Qt.Key.Key_Menu:
+            self._menu(self.mapToGlobal(self.rect().center()))
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        self._menu(event.globalPos())
+
+    def _menu(self, pos):
+        status = self._status
         menu = RoundMenu(parent=self)
+        if self._watch_label:
+            act = Action(FIF.PLAY, self._watch_label)
+            act.triggered.connect(lambda: self.primary.emit(self.url))
+            menu.addAction(act)
+        if self._download_label:
+            act = Action(FIF.DOWNLOAD, self._download_label)
+            act.triggered.connect(lambda: self.download_missing.emit(self.url))
+            menu.addAction(act)
+        details = Action(FIF.HISTORY, "Episodes and history")
+        details.triggered.connect(lambda: self.details.emit(self.url))
+        menu.addAction(details)
+        menu.addSeparator()
         for key in wl.STATUSES:
             if key != status:
                 act = Action(FIF.RIGHT_ARROW, f"Move to {wl.STATUS_LABELS[key]}")
@@ -1363,8 +1678,8 @@ class EntryRow(SimpleCardWidget):
         try:
             from utils.skip_times import skip_counts
             for part in self._parts:
-                f, t = skip_counts(wl.part_folder(part, _download_dir()))
-                found, total = found + f, total + t
+                f, n = skip_counts(wl.part_folder(part, _download_dir()))
+                found, total = found + f, total + n
         except Exception:
             pass
         label = "Find openings to skip"
@@ -1382,7 +1697,7 @@ class EntryRow(SimpleCardWidget):
         rm = Action(FIF.DELETE, "Remove from Library")
         rm.triggered.connect(lambda: self.remove.emit(self.url))
         menu.addAction(rm)
-        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        menu.exec(pos)
 
 
 class WatchLaterWidget(QWidget):
@@ -1398,44 +1713,12 @@ class WatchLaterWidget(QWidget):
         self._continue_cards = []
         self._loaded = False
 
+        # Design A (ui/theme.py): the page on its own ground, all of it scrolling,
+        # as the Downloader: heading and tools, Continue watching, the filter,
+        # then the list on one sheet.
+        t.page_ground(self)
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(12)
-
-        header = QHBoxLayout()
-        title = QLabel("Library")
-        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
-        title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
-        title.setStyleSheet("color: #ffffff; background: transparent;")
-        header.addWidget(title)
-        header.addStretch(1)
-        self.spinner = IndeterminateProgressRing()
-        self.spinner.setFixedSize(24, 24)
-        self.spinner.hide()
-        header.addWidget(self.spinner)
-        btn_scan = PushButton(FIF.FOLDER, "Scan anime folder")
-        btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_scan.setToolTip("Add the anime already in your download folder, with what "
-                            "you've watched in mpv.net")
-        btn_scan.clicked.connect(lambda: self.scan_folder(announce=True))
-        header.addWidget(btn_scan)
-        self.btn_shortcut = PushButton(FIF.LINK, "")
-        self.btn_shortcut.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_shortcut.clicked.connect(self.edit_shortcut)
-        self._update_shortcut_button()
-        header.addWidget(self.btn_shortcut)
-        self.btn_storage = PushButton(FIF.DELETE, "")
-        self.btn_storage.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_storage.clicked.connect(self.edit_storage)
-        self._update_storage_button()
-        header.addWidget(self.btn_storage)
-        btn_add = PushButton(FIF.SEARCH, "Add from Search")
-        btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_add.setToolTip("Press the Library button on any Search result to add it here")
-        btn_add.clicked.connect(self.search_requested.emit)
-        header.addWidget(btn_add)
-        root.addLayout(header)
-
+        root.setContentsMargins(0, 0, 0, 0)
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1443,68 +1726,114 @@ class WatchLaterWidget(QWidget):
         host = QWidget()
         host.setStyleSheet("background: transparent;")
         self.col = QVBoxLayout(host)
-        self.col.setContentsMargins(0, 0, 6, 0)
-        self.col.setSpacing(10)
+        self.col.setContentsMargins(28, 4, 28, 48)
+        self.col.setSpacing(0)
         self.col.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.scroll.setWidget(host)
+        root.addWidget(self.scroll, 1)
 
-        self.lbl_continue = QLabel("Continue watching")
-        self.lbl_continue.setStyleSheet("color: #ffffff; background: transparent; "
-                                        "font-size: 16px; font-weight: bold;")
-        self.col.addWidget(self.lbl_continue)
+        # The heading with the tools beside it; in a narrow window the tools go
+        # under it (_fit_header).
+        from PyQt6.QtWidgets import QBoxLayout
+        self.header = header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        header.setContentsMargins(0, 16, 0, 18)
+        header.setSpacing(16)
+        heading = QVBoxLayout()
+        heading.setSpacing(8)
+        heading.addWidget(t.label("Library", 36, 800))
+        # The folder can be a long path: shortened in the middle, whole in its tooltip.
+        self.lead = t.Elided("", 15, 400, t.MUTED, mode=Qt.TextElideMode.ElideMiddle)
+        heading.addWidget(self.lead)
+        header.addLayout(heading, 1)
+        self.tools = tools = QHBoxLayout()
+        tools.setSpacing(6)
+        self.spinner = IndeterminateProgressRing()
+        self.spinner.setFixedSize(24, 24)
+        self.spinner.hide()
+        tools.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        # The occasional jobs live in More (a ghost button, as the preview);
+        # btn_shortcut / btn_storage are its actions and keep their words.
+        self.btn_scan = Action(FIF.FOLDER, "Scan anime folder", self)
+        self.btn_scan.setToolTip("Add the anime already in your download folder, with what "
+                                 "you've watched in mpv.net")
+        self.btn_scan.triggered.connect(lambda: self.scan_folder(announce=True))
+        self.btn_shortcut = Action(FIF.LINK, "", self)
+        self.btn_shortcut.triggered.connect(lambda: self.edit_shortcut())
+        self._update_shortcut_button()
+        self.btn_storage = Action(FIF.DELETE, "", self)
+        self.btn_storage.triggered.connect(lambda: self.edit_storage())
+        self._update_storage_button()
+        self.more_menu = RoundMenu(parent=self)
+        self.more_menu.setToolTipsVisible(True)
+        for act in (self.btn_scan, self.btn_shortcut, self.btn_storage):
+            self.more_menu.addAction(act)
+        self.btn_more = t.fluent_button(PushButton(FIF.MORE, "More"), level=0)
+        self.btn_more.setToolTip("Scan anime folder, keyboard shortcuts, free up space")
+        self.btn_more.clicked.connect(self._open_more)
+        btn_add = t.fluent_button(PushButton(FIF.SEARCH, "Add from Search"))
+        btn_add.setToolTip("Press the Library button on any Search result to add it here")
+        btn_add.clicked.connect(self.search_requested.emit)
+        for btn in (self.btn_more, btn_add):
+            tools.addWidget(btn)
+        header.addLayout(tools)
+        header.setAlignment(tools, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft)
+        self.col.addLayout(header)
+
+        # The anime watched last, on its own sheet (design A's .w-ct).
         self.continue_host = QWidget()
         self.continue_host.setStyleSheet("background: transparent;")
-        self.continue_flow = FlowLayout(self.continue_host)
-        self.continue_flow.setContentsMargins(0, 0, 0, 0)
-        self.continue_flow.setHorizontalSpacing(10)
-        self.continue_flow.setVerticalSpacing(10)
+        self.continue_row = QHBoxLayout(self.continue_host)
+        self.continue_row.setContentsMargins(0, 0, 0, 18)
+        self.continue_row.setSpacing(0)
+        self.continue_row.addStretch(1)
         self.col.addWidget(self.continue_host)
 
-        self.seg = SegmentedWidget()
+        self.col.addSpacing(16)
+        self.seg = t.Segments()
         for key in wl.STATUSES:
             # onClick is wired to clicked(bool): without the first parameter
             # PyQt hands `checked` to k and the status becomes True.
             self.seg.addItem(key, wl.STATUS_LABELS[key],
                              onClick=lambda _checked=False, k=key: self._switch(k))
         self.seg.setCurrentItem(self._status)
-        seg_row = QHBoxLayout()
-        seg_row.addWidget(self.seg)
-        seg_row.addStretch(1)
-        self.col.addSpacing(6)
-        self.col.addLayout(seg_row)
+        self.col.addWidget(self.seg)
+        self.col.addSpacing(12)
 
+        sheet = QFrame()
+        sheet.setObjectName("LibraryList")
+        t.rounded_panel(sheet, "SHEET", 24)
+        sheet_col = QVBoxLayout(sheet)
+        sheet_col.setContentsMargins(8, 8, 8, 10)
+        sheet_col.setSpacing(0)
+        self.list_header = ListHeader()
+        sheet_col.addWidget(self.list_header)
         self.list_col = QVBoxLayout()
-        self.list_col.setSpacing(10)
-        self.col.addLayout(self.list_col)
-        self.empty = QLabel("")
+        self.list_col.setSpacing(0)
+        sheet_col.addLayout(self.list_col)
+        self.empty = t.label("", 14, 400, t.MUTED, wrap=True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
-        self.empty.setStyleSheet("color: #888888; background: transparent; font-size: 14px; "
-                                 "padding: 40px 0;")
-        self.col.addWidget(self.empty)
+        self.empty.setStyleSheet(self.empty.styleSheet() + " padding: 40px 24px;")
+        sheet_col.addWidget(self.empty)
+        self.col.addWidget(sheet)
 
-        self.scroll.setWidget(host)
-        root.addWidget(self.scroll, 1)
-
-        # Pinned under the list: tracking what was watched needs mpv.net.
-        self.mpv_notice = SimpleCardWidget()
+        # Under the list: tracking what was watched needs mpv.net.
+        self.mpv_notice = QFrame()
+        self.mpv_notice.setObjectName("LibraryMpv")
+        t.rounded_panel(self.mpv_notice, "SHEET", 20)
         notice = QHBoxLayout(self.mpv_notice)
-        notice.setContentsMargins(14, 10, 14, 10)
-        notice.setSpacing(12)
-        notice_icon = QLabel()
-        notice_icon.setPixmap(FIF.INFO.icon().pixmap(18, 18))
-        notice_icon.setStyleSheet("background: transparent;")
-        notice.addWidget(notice_icon)
-        notice_text = QLabel("Tracking which episodes you've watched needs mpv.net. "
-                             "Install it from the Video Player tab and the Library "
-                             "ticks episodes off as you watch.")
-        notice_text.setWordWrap(True)
-        notice_text.setStyleSheet("color: #cccccc; background: transparent; font-size: 12px;")
-        notice.addWidget(notice_text, 1)
-        btn_player = _fixed(PushButton(FIF.VIDEO, "Open Video Player"))
+        notice.setContentsMargins(20, 12, 20, 12)
+        notice.setSpacing(24)
+        notice.addWidget(t.label("Tracking which episodes you've watched needs mpv.net. "
+                                 "Install it from the Video Player tab and the Library "
+                                 "ticks episodes off as you watch.", 14, 400, t.MUTED, wrap=True), 1)
+        btn_player = t.fluent_button(PushButton(FIF.VIDEO, "Open Video Player"))
         btn_player.clicked.connect(self.player_requested.emit)
         notice.addWidget(btn_player)
         self.mpv_notice.hide()
-        root.addWidget(self.mpv_notice)
+        self.col.addSpacing(12)
+        self.col.addWidget(self.mpv_notice)
+        self.col.addStretch(1)                  # spare height under the list, not between
+        self.scroll.viewport().installEventFilter(self)
 
         self._mpv_dir = ""
         self._log_path = ""
@@ -1515,6 +1844,28 @@ class WatchLaterWidget(QWidget):
         signals.history_updated.connect(self._refresh_if_loaded)
         self._log_timer = QTimer(self)
         self._log_timer.timeout.connect(self._poll_progress)
+
+    def _open_more(self):
+        b = self.btn_more
+        self.more_menu.exec(b.mapToGlobal(b.rect().bottomLeft()))
+
+    HEADING_ROOM = 380        # px the heading keeps beside the tools, or they go under it
+
+    def eventFilter(self, obj, event):
+        from PyQt6.QtCore import QEvent
+        if obj is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_header()
+        return super().eventFilter(obj, event)
+
+    def _fit_header(self):
+        """The tools beside the heading when there's room, under it when not."""
+        from PyQt6.QtWidgets import QBoxLayout
+        m = self.col.contentsMargins()
+        room = self.scroll.viewport().width() - m.left() - m.right()
+        beside = room >= self.tools.sizeHint().width() + self.header.spacing() + self.HEADING_ROOM
+        direction = QBoxLayout.Direction.LeftToRight if beside else QBoxLayout.Direction.TopToBottom
+        if self.header.direction() != direction:
+            self.header.setDirection(direction)
 
     # ---- lifecycle
     def showEvent(self, event):
@@ -1582,6 +1933,9 @@ class WatchLaterWidget(QWidget):
         with config_lock:
             key = app_settings.get("subdl_api_key", "")
             gemini_key, machine = translation_choice(app_settings)
+            gemini_missing = not machine and app_settings.get("machine_translation", "auto") != "off"
+        from ui.watchlist_tab import check_awaiting_subs
+        check_awaiting_subs(self, _download_dir())  # torrent episodes waiting for Arabic subtitles
         entry = wl.find(url) or {}
         jobs = subtitle_jobs(entry, part_index)
         if not jobs:
@@ -1593,7 +1947,8 @@ class WatchLaterWidget(QWidget):
         dlg = SubsProgressDialog(entry.get("title", "this anime"), count, self.window())
         dlg.set_status(("Looking on SubDL first, then translating the English subtitles..." if machine
                         else "Looking on SubDL...") if key else
-                       "No SubDL key: translating the English subtitles..." if machine else
+                       "No SubDL key: translating the English subtitles with Gemini..." if machine else
+                       "No SubDL or Gemini key: add one in Settings > Subtitles." if gemini_missing else
                        "No SubDL key, and translation is off in Settings > Subtitles.")
         hidden = []
         dlg.accepted.connect(lambda: hidden.append(not dlg.complete))
@@ -1602,7 +1957,7 @@ class WatchLaterWidget(QWidget):
         th.advanced.connect(dlg.episode_done)
 
         def finished(results):
-            kind, title, body = describe_subtitle_check(results)
+            kind, title, body = describe_subtitle_check(results, gemini_missing)
             if hidden and hidden[0]:                # hidden while running: a notification instead
                 getattr(InfoBar, kind)(title, body, position=InfoBarPosition.TOP,
                                        duration=8000, parent=self.window())
@@ -1831,10 +2186,19 @@ class WatchLaterWidget(QWidget):
         counts = {k: sum(1 for e in items if e.get("status") == k) for k in wl.STATUSES}
         for key in wl.STATUSES:
             self.seg.setItemText(key, f"{wl.STATUS_LABELS[key]}  {counts[key]}")
+        self.lead.set_full_text(self.lead_text(len(items), _download_dir()))
         # Each row and card lists its folders several times; once per refresh is enough.
         with wl.cached_listing():
             self._build_continue([e for e in items if e.get("status") == wl.WATCHING])
             self._build_rows([e for e in items if e.get("status") == self._status])
+
+    @staticmethod
+    def lead_text(count, folder):
+        """'12 shows in D:\\Anime' under the heading."""
+        if not count:
+            return "Nothing here yet"
+        text = "1 show" if count == 1 else f"{count} shows"
+        return f"{text} in {folder}" if folder else text
 
     def _clear(self, widgets):
         # Hidden and deleted in place. setParent(None) turned each old row into a
@@ -1845,12 +2209,9 @@ class WatchLaterWidget(QWidget):
         widgets.clear()
 
     def _build_continue(self, watching):
-        # Out of the layout BEFORE they go: qfluentwidgets' FlowLayout.takeAt hands
-        # back a widget, not a QLayoutItem, so letting Qt remove a card itself
-        # (setParent(None)) raises inside Qt -- which aborts the installed app.
-        self.continue_flow.takeAllWidgets()
-        self._continue_cards = []
-        cards = []
+        """The sheet for the anime played last that has an episode to go; the
+        rest are a play button away in the list."""
+        self._clear(self._continue_cards)
         for e in sorted(watching, key=lambda x: -((x.get("last_played") or {}).get("ts") or 0)):
             nxt = wl.next_episode(e, _download_dir())
             if nxt is None:
@@ -1858,14 +2219,14 @@ class WatchLaterWidget(QWidget):
             idx, ep, file, percent = nxt
             card = ContinueCard(e, idx, ep, file, percent)
             card.play.connect(self.on_continue)
-            cards.append(card)
-            if len(cards) >= CONTINUE_LIMIT:
-                break
-        for card in cards:
-            self.continue_flow.addWidget(card)
-        self._continue_cards = cards
-        self.lbl_continue.setVisible(bool(cards))
-        self.continue_host.setVisible(bool(cards))
+            self.continue_row.insertWidget(0, card, 1)
+            self._continue_cards.append(card)
+            break
+        # Hide only when empty: shown, the host is already in the window.
+        if not self._continue_cards:
+            self.continue_host.hide()
+        elif self.continue_host.isHidden():
+            self.continue_host.show()
 
     def _build_rows(self, items):
         self._clear(self._rows)
@@ -1881,6 +2242,7 @@ class WatchLaterWidget(QWidget):
             row.find_subtitles.connect(self.on_find_subtitles)
             self.list_col.addWidget(row)
             self._rows.append(row)
+        self.list_header.setVisible(bool(items))
         if items:
             self.empty.hide()
             return
@@ -1898,12 +2260,31 @@ class WatchLaterWidget(QWidget):
         self.refresh()
 
     # ---- adding
-    def add(self, title, url, domain, cover=""):
+    def add(self, title, url, domain, cover="", replaces=""):
         """Called from Search. Never creates a profile; looks the episodes up in the
-        background so the episode list is ready when the anime is opened."""
+        background so the episode list is ready when the anime is opened.
+        `replaces`: the show's AniList page. Kept under it (no site had the show),
+        that entry moves to this site page instead of a second one."""
         from ui.watchlist_tab import _persist_cover, display_title
         title = display_title(title)
-        if not wl.add(title, url, domain, _persist_cover(url, cover)):
+        moved = wl.move_to_site(replaces, url, domain) if replaces else None
+        if moved:
+            try:
+                from utils import anime_news
+                anime_news.move_show(replaces, moved)
+            except Exception:
+                pass
+            self.refresh()
+            from ui.search_tab import site_display_name
+            site = site_display_name(domain)
+            InfoBar.success("Found on the site",
+                            f"'{title}' is on {site} too: its episodes still come from torrents first, "
+                            f"with {site} as the backup. Its watched episodes stay.",
+                            position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+            self._detect(moved)                  # its seasons, as the site lists them
+            return
+        from core.anilist_search import anilist_id_of
+        if not wl.add(title, url, domain, _persist_cover(url, cover), anilist_id=anilist_id_of(replaces)):
             InfoBar.info("Already saved", f"'{title}' is already in your Library.",
                          position=InfoBarPosition.TOP, duration=3000, parent=self.window())
             return
@@ -1912,17 +2293,35 @@ class WatchLaterWidget(QWidget):
         self.refresh()
         InfoBar.success("Added to Library", f"'{title}' is saved for later.",
                         position=InfoBarPosition.TOP, duration=3000, parent=self.window())
+        from core.anilist_search import anilist_id_of
+        aid = anilist_id_of(url)
+        if aid:
+            # A show no site has: Anime news follows that very AniList entry,
+            # rather than guessing it from the title.
+            try:
+                from utils import anime_news
+                anime_news.set_match(url, aid, title)
+            except Exception:
+                pass
         self._detect(url)
 
     def _detect(self, url, then=None, after=None):
         """Look up the anime's seasons/episodes; `then(entry)` runs on success,
-        `after()` once it's over either way."""
+        `after()` once it's over either way. A show no site has is looked up on
+        AniList (AniListEpisodesThread)."""
         from ui.search_tab import AnimeDetailsThread
-        th = AnimeDetailsThread(url)
+        on_anilist = wl.torrent_only({"url": url})
+        th = AniListEpisodesThread(url) if on_anilist else AnimeDetailsThread(url)
         self.spinner.show()
 
         def done(found):
             wl.set_parts(url, found)
+            # The names of the season it was saved as (AniList's chain lists them all).
+            from core.anilist_search import anilist_id_of
+            own = [d for d in found or [] if d.get("anilist_id") == anilist_id_of(url)]
+            names = next((d.get("names") for d in own + list(found or []) if d.get("names")), None)
+            if names:
+                wl.update(url, torrent_names=names)
             self._thread_done(th)
             self.refresh()
             entry = wl.find(url)
@@ -1935,7 +2334,9 @@ class WatchLaterWidget(QWidget):
             self._thread_done(th)
             if then:
                 from ui.search_tab import friendly_browser_error
-                InfoBar.error("Couldn't find episodes", friendly_browser_error(msg, url),
+                # AniList's message already says what to do (core/anilist_search).
+                InfoBar.error("Couldn't find episodes",
+                              msg if on_anilist else friendly_browser_error(msg, url),
                               position=InfoBarPosition.TOP, duration=5000, parent=self.window())
             if after:
                 after()
@@ -1978,12 +2379,12 @@ class WatchLaterWidget(QWidget):
         threads = list(self._threads)
         if getattr(self, "_poster_thread", None) is not None:
             threads.append(self._poster_thread)
-        for t in threads:
+        for th in threads:
             try:
-                t.requestInterruption()
+                th.requestInterruption()
             except Exception:
                 pass
-        return [t for t in threads if t.isRunning()]
+        return [th for th in threads if th.isRunning()]
 
     # ---- actions
     def on_primary(self, url):
@@ -2070,18 +2471,33 @@ class WatchLaterWidget(QWidget):
                     return
                 part_index = dlg.index()
         part = parts[part_index]
-        if not part.get("template"):
+        torrent = not part.get("template") and wl.torrent_only(entry)
+        if not part.get("template") and not torrent:
             InfoBar.warning("Can't download this one", NO_LINK_MESSAGE,
                             position=InfoBarPosition.TOP, duration=6000, parent=self.window())
             return
 
-        from ui.search_tab import open_existing_profile, create_profile
+        from ui.search_tab import open_existing_profile, create_profile, open_or_create_torrent_profile
         linked = part.get("profile")
         name = linked
         with config_lock:
             if name and (name not in sites_data or sites_data[name].get("_transient")):
                 name = None
         max_ep, first_ep = part.get("max_ep") or 1, part.get("first_ep") or 1
+        if torrent:
+            # A show no site has: its torrent profile (made now, or the one made
+            # from Search), searched by AniList's names.
+            # Each season of the chain has its own AniList entry and names.
+            from core.anilist_search import anilist_id_of
+            name, _created, _range = open_or_create_torrent_profile(
+                name or linked or wl.part_profile_name(entry, part),
+                part.get("names") or entry.get("torrent_names") or [entry.get("title") or "Anime"],
+                part.get("anilist_id") or anilist_id_of(entry["url"]), max_ep)
+        if name and not torrent:
+            # Got by torrent before the show was on a site: its profile takes the
+            # site now, keeping its folder (give_site_to_torrent_profile).
+            from ui.search_tab import give_site_to_torrent_profile
+            give_site_to_torrent_profile(name, part["template"], entry.get("domain", ""), max_ep, first_ep)
         if not name:
             name, _range = open_existing_profile(part["template"], max_ep, first_ep)
         if not name:
@@ -2120,8 +2536,12 @@ class WatchLaterWidget(QWidget):
         dlg.download_part.connect(lambda idx: (after.append(("download", idx)), dlg.accept()))
         dlg.refresh_parts.connect(lambda: after.append(("refresh", None)))
         dlg.find_subtitles.connect(lambda idx: (after.append(("subtitles", idx)), dlg.accept()))
+        dlg.remove_entry.connect(lambda: after.insert(0, ("remove", None)))
         dlg.exec()
         self.refresh()
+        if after and after[0][0] == "remove":
+            self.on_remove(url)
+            return
         for action, idx in after[:1]:
             # Looked up again: the entry may have been folded into another, or
             # removed, while the dialog was open (its old address still finds it).

@@ -28,6 +28,7 @@ _ABSOLUTE = re.compile(r"\((\d{3,4})\)")           # One Piece S10E01 (0337)
 _SEEDERS = re.compile(r"Seeders:\s*</div>\s*<div[^>]*>\s*<span[^>]*>\s*(\d+)", re.IGNORECASE)
 
 _ANILIST = {}   # Kitsu id -> AniList id or None, for this run of the app
+_ANIDB = {}     # Kitsu id -> AniDB id or None
 _ENTRIES = {}   # AniList id -> SeaDex entry or None
 _SEEDS = {}     # Nyaa page -> seeders
 
@@ -39,19 +40,30 @@ def _json(raw):
         raise torrent.TorrentError("SeaDex answered with something unreadable") from e
 
 
-def anilist_id(names, season, get=torrent._get):
-    """The season's AniList id, from its Kitsu id's mappings; None if unknown."""
+def _mapped(names, season, site, cache, get):
+    """The season's id on `site` ("anilist/anime", "anidb"), from its Kitsu id's
+    mappings; None if unknown."""
     from core import torrentio
     kid = torrentio.kitsu_id(names, season, get)
     if not kid:
         return None
-    if kid not in _ANILIST:
+    if kid not in cache:
         data = _json(get(MAPPINGS_URL.format(id=kid))).get("data") or []
-        _ANILIST[kid] = next((int(m["attributes"]["externalId"]) for m in data
-                              if isinstance(m, dict) and (m.get("attributes") or {}).get("externalSite")
-                              == "anilist/anime" and str(m["attributes"].get("externalId", "")).isdigit()),
-                             None)
-    return _ANILIST[kid]
+        cache[kid] = next((int(m["attributes"]["externalId"]) for m in data
+                           if isinstance(m, dict) and (m.get("attributes") or {}).get("externalSite")
+                           == site and str(m["attributes"].get("externalId", "")).isdigit()),
+                          None)
+    return cache[kid]
+
+
+def anilist_id(names, season, get=torrent._get):
+    """The season's AniList id, from its Kitsu id's mappings; None if unknown."""
+    return _mapped(names, season, "anilist/anime", _ANILIST, get)
+
+
+def anidb_id(names, season, get=torrent._get):
+    """The season's AniDB id (AnimeTosho files releases by it); None if unknown."""
+    return _mapped(names, season, "anidb", _ANIDB, get)
 
 
 def entry(aid, get=torrent._get):
@@ -113,7 +125,7 @@ def _size(length):
 
 def releases(names, season, ep, get=torrent._get):
     """This episode's SeaDex releases on Nyaa, in the shape core/torrent.py uses
-    (plus "seadex": "best" / "alt", "dual_audio" and the file to pick), best first."""
+    (plus "seadex": "best" / "alt" and the file to pick), best first."""
     aid = anilist_id(names, season, get)
     found = entry(aid, get) if aid else None
     if not found:
@@ -143,7 +155,7 @@ def releases(names, season, ep, get=torrent._get):
             "hash": str(tr.get("infoHash") or "").lower(), "seeders": seeders(page, get),
             "size": _size(f.get("length")), "filename": f["name"], "file_index": None,
             "source": SOURCE, "seadex": "best" if tr.get("isBest") else "alt",
-            "dual_audio": bool(tr.get("dualAudio")), "notes": found["notes"]})
+            "notes": found["notes"]})
     out.sort(key=lambda r: (r["seadex"] != "best", -r["seeders"]))
     return out
 

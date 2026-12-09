@@ -1,0 +1,266 @@
+"""The Search tab's results, from AniList (no key, one request per page).
+
+The tab used to search the download sites themselves (witanime's search page,
+animerco's through a hidden browser). AniList answers in a fraction of a second,
+with sharp posters and what each show is (series or movie, year, episodes).
+The site page an episode downloads from is looked up only when a show is
+picked (site_match): its titles -- romaji, English -- are matched
+against the site's own search results with the strict rule the rest of the app
+uses (core/filler.pick_cross_site_match): same title, same season.
+"""
+
+import html
+import json
+import re
+
+API_URL = "https://graphql.anilist.co"
+PER_PAGE = 24
+
+QUERY = """query ($q: String, $page: Int) {
+  Page(page: $page, perPage: %d) {
+    pageInfo { hasNextPage }
+    media(search: $q, type: ANIME, sort: POPULARITY_DESC, isAdult: false, format_not_in: [MUSIC],
+          status_not: NOT_YET_RELEASED) {
+      id format status episodes seasonYear
+      title { romaji english }
+      coverImage { extraLarge large }
+      nextAiringEpisode { episode }
+    }
+  }
+}""" % PER_PAGE
+
+# One show by its AniList id: a followed or saved show no download site has
+# (its Watchlist / Library address is its AniList page, LINK).
+MEDIA_QUERY = """query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    id format status episodes seasonYear
+    title { romaji english }
+    coverImage { extraLarge large }
+    nextAiringEpisode { episode airingAt }
+  }
+}"""
+
+DOMAIN = "anilist.co"
+LINK = "https://anilist.co/anime/{}"
+_LINK_ID = re.compile(r"anilist\.co/anime/(\d+)", re.IGNORECASE)
+
+_KINDS = {"TV": "Series", "TV_SHORT": "Short series", "MOVIE": "Movie", "OVA": "OVA",
+          "ONA": "Web series", "SPECIAL": "Special"}
+# Japanese, Chinese or Korean letters: a title the sites never use. Symbols are
+# fine ("Sousou no Frieren: ●● no Mahou" is that show's only romaji).
+_NATIVE = re.compile("[぀-ヿ㐀-鿿가-힯ｦ-ﾟ]")
+
+
+class SearchError(Exception):
+    """AniList couldn't be reached or answered with something unreadable."""
+
+
+def _request(url, data=None, headers=None, timeout=15):
+    from utils.arabic_subs import _request as request
+    return request(url, data=data, headers=headers, timeout=timeout)
+
+
+def _problem(error):
+    """What went wrong, for the Search tab, from utils.arabic_subs.SubsError's
+    text ("HTTP 429", "URLError")."""
+    text = str(error)
+    if "HTTP 429" in text:
+        return "AniList has had too many searches in the last minute. Wait a minute and try again."
+    if re.search(r"HTTP 5\d\d", text):
+        return "AniList is having trouble right now. Try again in a few minutes."
+    return "Couldn't reach AniList, where the shows are looked up. Check your connection and try again."
+
+
+def names_of(media):
+    """The show's titles a download site might use: romaji, then English. Never
+    the synonyms: they're loose (a Suntory commercial lists "Kimi no Na wa." as
+    one, and matched the film's page on witanime)."""
+    title = media.get("title") or {}
+    out = []
+    for name in (title.get("romaji"), title.get("english")):
+        name = re.sub(r"\s+", " ", str(name or "")).strip()
+        if name and not _NATIVE.search(name) and name.lower() not in (n.lower() for n in out):
+            out.append(name)
+    return out
+
+
+def meta_words(media):
+    """What the show is, in words, short enough for a card: 'Series, 2023, 28
+    episodes', 'Movie, 2016', 'Airing now, 10 of 24 episodes', 'Series, coming soon'."""
+    kind = _KINDS.get(media.get("format"), "")
+    year = media.get("seasonYear")
+    status = media.get("status")
+    total = media.get("episodes")
+    out_now = ((media.get("nextAiringEpisode") or {}).get("episode") or 1) - 1
+    if status == "RELEASING":             # this year's, so no kind or year
+        if out_now and total:
+            return f"Airing now, {out_now} of {total} episodes"
+        if out_now:
+            return f"Airing now, {out_now} episode{'s' if out_now != 1 else ''} out"
+        return "Airing now"
+    if status == "NOT_YET_RELEASED":
+        tail = "coming soon"
+    elif status == "HIATUS":
+        tail = "on hiatus"
+    elif total and media.get("format") != "MOVIE":
+        tail = f"{total} episode{'s' if total != 1 else ''}"
+    else:
+        tail = ""
+    return ", ".join(str(p) for p in (kind, year if status != "NOT_YET_RELEASED" else "", tail) if p)
+
+
+def episodes_out(media):
+    """The last episode out: the aired ones of an airing show, else all of them
+    (1 when AniList doesn't say)."""
+    if media.get("status") == "RELEASING":
+        return max(1, ((media.get("nextAiringEpisode") or {}).get("episode") or 1) - 1)
+    return max(1, media.get("episodes") or 1)
+
+
+def aired_episodes(media):
+    """The episodes out, when AniList knows: the aired ones of an airing show,
+    all of a finished one. None when it doesn't say (airing with no schedule,
+    on hiatus, no episode count) -- episodes_out's 1 would be a guess."""
+    nxt = (media.get("nextAiringEpisode") or {}).get("episode")
+    if isinstance(nxt, int) and nxt > 0:
+        return nxt - 1
+    if media.get("status") in ("FINISHED", "CANCELLED") and isinstance(media.get("episodes"), int):
+        return max(0, media["episodes"])
+    return None
+
+
+def result(media):
+    """One search result in the shape the Search tab's cards use."""
+    names = names_of(media)
+    title = media.get("title") or {}
+    cover = media.get("coverImage") or {}
+    english = (title.get("english") or "").strip()
+    return {"id": media.get("id"), "title": names[0] if names else english or "Anime",
+            "english": english, "names": names, "last_ep": episodes_out(media),
+            "link": LINK.format(media.get("id")),
+            "cover_url": cover.get("extraLarge") or cover.get("large") or "", "cover": "",
+            "movie": media.get("format") == "MOVIE", "meta": meta_words(media)}
+
+
+def search(query, page=1, request=None):
+    """([results], has more pages) for `query` on AniList. Raises SearchError."""
+    body = json.dumps({"query": QUERY, "variables": {"q": query, "page": page}}).encode("utf-8")
+    try:
+        raw = (request or _request)(API_URL, data=body, headers={
+            "Content-Type": "application/json", "Accept": "application/json"})
+        data = json.loads(raw.decode("utf-8"))["data"]["Page"]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise SearchError("AniList answered with something the app can't read. "
+                          "Try again in a few minutes.") from e
+    except Exception as e:                  # utils.arabic_subs.SubsError: unreachable
+        raise SearchError(_problem(e)) from e
+    # Shows not out yet have nothing to download: AniList leaves them out
+    # (status_not), and so does this, should one slip through.
+    media = [m for m in (data.get("media") or []) if isinstance(m, dict) and m.get("id")
+             and m.get("status") != "NOT_YET_RELEASED"]
+    return [result(m) for m in media], bool((data.get("pageInfo") or {}).get("hasNextPage"))
+
+
+def anilist_id_of(url):
+    """The AniList id in a show's AniList page address, or None. A Watchlist or
+    Library entry with such an address is a show no download site has: its
+    episodes come from torrents."""
+    found = _LINK_ID.search(str(url or ""))
+    return int(found.group(1)) if found else None
+
+
+def anilist_of(entry):
+    """The AniList id a Watchlist or Library entry is checked by: the one it was
+    matched to (its "anilist_id", core/anilist_link.py), or the one in its
+    address when it is kept by its AniList page. None when it has neither."""
+    entry = entry or {}
+    try:
+        found = int(entry.get("anilist_id") or 0)
+    except (TypeError, ValueError):
+        found = 0
+    return found or anilist_id_of(entry.get("url"))
+
+
+def media(anilist_id, request=None):
+    """AniList's record of one show (MEDIA_QUERY's fields). Raises SearchError."""
+    body = json.dumps({"query": MEDIA_QUERY, "variables": {"id": int(anilist_id)}}).encode("utf-8")
+    try:
+        raw = (request or _request)(API_URL, data=body, headers={
+            "Content-Type": "application/json", "Accept": "application/json"})
+        found = json.loads(raw.decode("utf-8"))["data"]["Media"]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise SearchError("AniList answered with something the app can't read. "
+                          "Try again in a few minutes.") from e
+    except Exception as e:                  # unreachable, or no such show (HTTP 404)
+        raise SearchError(_problem(e)) from e
+    if not isinstance(found, dict) or not found.get("id"):
+        raise SearchError("AniList doesn't have this show anymore.")
+    return found
+
+
+def release_day(media_):
+    """The weekday the next episode airs, as the Watchlist's day key
+    (core/schedule.DAY_ORDER), in this PC's time; "" when none is coming."""
+    import time
+    from core.schedule import DAY_ORDER
+    at = (media_.get("nextAiringEpisode") or {}).get("airingAt")
+    if not isinstance(at, (int, float)) or at <= 0:
+        return ""
+    # DAY_ORDER starts on Saturday; Python's weekday has Monday as 0.
+    return DAY_ORDER[(time.localtime(at).tm_wday + 2) % 7]
+
+
+def site_queries(names):
+    """What to type in a site's search, best first: each title, then each one cut
+    at its subtitle -- witanime finds nothing for "Kaguya-sama wa Kokurasetai:
+    Tensaitachi no Renai Zunousen", and everything for "Kaguya-sama wa Kokurasetai"."""
+    out = list(names)
+    for name in names:
+        short = re.split(r":|\s[-–]\s", name)[0].strip()
+        if len(short) >= 4 and short not in out:
+            out.append(short)
+    return out
+
+
+# What the sites and AniList write differently for the same show: spaces and
+# word joins ("Tensai-tachi", "Tensaitachi"; "86: Eighty Six", "86 EIGHTY-SIX"),
+# brackets ("[Oshi no Ko]"), "!". Everything else is kept: a "?", "'", "°" or
+# "." is often what makes it another show -- "Kaguya-sama wa Kokurasetai?" is
+# season 2, "Gintama'" and "Gintama." are later series than "Gintama".
+_LOOSE = re.compile(r"[\s\-–—:;,!~_/\[\]()&]+")
+
+
+def _same(a):
+    """A title compared letter for letter, the differences above aside, a long
+    vowel spelled once or twice ("Shippuuden", "Shippuden")."""
+    text = html.unescape(a or "").casefold().replace("×", "x").replace("’", "'")
+    return re.sub(r"([aeiou])\1+", r"\1", _LOOSE.sub("", text))
+
+
+def _exact(title):
+    """A title as written, case and spacing aside, HTML entities decoded (the
+    sites' pages carry "Gintama&#039;")."""
+    return " ".join(html.unescape(title or "").casefold().split())
+
+
+def site_match(names, candidates):
+    """The site search result that is certainly this show, or None.
+
+    First a title written the same way. Then one equal letter for letter
+    (_same) and of the same season, but only when a single result is: two that
+    differ only in how they're written are a guess."""
+    from core.schedule import season_number
+    candidates = [c for c in candidates or () if c.get("title")]
+    for name in names:
+        exact = [c for c in candidates if _exact(c["title"]) == _exact(name)]
+        if len(exact) == 1:
+            return exact[0]
+    for name in names:
+        want = _same(name)
+        if not want:
+            continue
+        same = [c for c in candidates if _same(c["title"]) == want
+                and season_number(html.unescape(c["title"])) == season_number(name)]
+        if len(same) == 1:
+            return same[0]
+    return None

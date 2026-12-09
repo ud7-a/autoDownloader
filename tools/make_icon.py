@@ -1,156 +1,76 @@
-"""Generate the application icon.
+"""Export the app's static icon files from its SVG artwork.
 
-Original artwork, drawn programmatically so it can be regenerated or re-tinted at
-any time. The mark is an industrial graphite tile carrying a bold download arrow
-whose head doubles as a play triangle, flanked by film-strip perforations -- i.e.
-"download" + "video" in one shape, readable all the way down to 16px.
+The artwork is assets/app_icon.svg (and assets/app_icon_small.svg for 32 px
+and under). At run time ui/app_icon.py redraws it in the user's accent and
+background; the files written here are what Windows reads by itself (the
+.exe's icon, Start menu shortcuts), so they carry the default colours.
 
-Run from the repo root:  py tools/make_icon.py
-Outputs: assets/app_icon.png (512px) and assets/app_icon.ico (16-256 multi-size)
+Usage from the repo root:
+  py tools/make_icon.py                     # assets/app_icon.png (512) + assets/app_icon.ico
+  py tools/make_icon.py --accent "#7fc8f8" --ground "#101820" --out-dir somewhere
 """
 
+import argparse
+import io
 import os
 import sys
 
-from PyQt6.QtCore import QRectF, QPointF, Qt
-from PyQt6.QtGui import (QImage, QPainter, QPainterPath, QLinearGradient, QColor,
-                         QPolygonF, QBrush, QPen)
-from PyQt6.QtWidgets import QApplication
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-S = 1024                      # master canvas; everything below is in these units
-ACCENT_TOP = "#5ecbff"
-ACCENT_BOT = "#1f8fd0"
-TILE_TOP = "#2b3745"
-TILE_BOT = "#0e151d"
+from PyQt6.QtCore import QBuffer, QIODevice  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
 
+from ui import app_icon  # noqa: E402
+from ui import theme as t  # noqa: E402
 
-def _tile(p):
-    """Graphite tile with a soft top-light and a hairline rim."""
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, S, S), S * 0.225, S * 0.225)
-
-    g = QLinearGradient(0, 0, 0, S)
-    g.setColorAt(0.0, QColor(TILE_TOP))
-    g.setColorAt(1.0, QColor(TILE_BOT))
-    p.fillPath(path, QBrush(g))
-
-    # Diagonal sheen across the upper half -- reads as brushed metal, stays subtle.
-    p.save()
-    p.setClipPath(path)
-    sheen = QLinearGradient(0, 0, S * 0.85, S * 0.85)
-    sheen.setColorAt(0.0, QColor(255, 255, 255, 26))
-    sheen.setColorAt(0.55, QColor(255, 255, 255, 0))
-    p.fillRect(QRectF(0, 0, S, S), QBrush(sheen))
-    p.restore()
-
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(255, 255, 255, 38), S * 0.012))
-    p.drawPath(path)
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
+PNG_SIZE = 512
 
 
-def _perforations(p):
-    """Film-strip holes down both edges."""
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(255, 255, 255, 30))
-    w, h, r = S * 0.045, S * 0.062, S * 0.016
-    for x in (S * 0.108, S * 0.847):
-        y = S * 0.235
-        while y < S * 0.78:
-            p.drawRoundedRect(QRectF(x, y, w, h), r, r)
-            y += S * 0.132
+def _png_bytes(img):
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
 
 
-def _arrow(p):
-    """Download arrow; its head is a play triangle rotated to point down."""
-    g = QLinearGradient(0, S * 0.26, 0, S * 0.78)
-    g.setColorAt(0.0, QColor(ACCENT_TOP))
-    g.setColorAt(1.0, QColor(ACCENT_BOT))
-    brush = QBrush(g)
+def write_icons(out_dir, accent=t.DEFAULT_ACCENT, ground=t.DEFAULT_GROUND):
+    """Write app_icon.png and a multi-size app_icon.ico into out_dir."""
+    from PIL import Image
 
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(brush)
+    os.makedirs(out_dir, exist_ok=True)
+    png_path = os.path.join(out_dir, "app_icon.png")
+    app_icon.image(PNG_SIZE, accent, ground).save(png_path, "PNG")
 
-    shaft = QPainterPath()
-    shaft.addRoundedRect(QRectF(S * 0.442, S * 0.255, S * 0.116, S * 0.30),
-                         S * 0.058, S * 0.058)
-    p.drawPath(shaft)
-
-    head = QPolygonF([QPointF(S * 0.318, S * 0.500),
-                      QPointF(S * 0.682, S * 0.500),
-                      QPointF(S * 0.500, S * 0.760)])
-    path = QPainterPath()
-    path.addPolygon(head)
-    path.closeSubpath()
-    p.drawPath(path)
+    # Each ico frame is rendered at its own size (the small artwork at 32 px
+    # and under), not scaled down from the 256 px one.
+    frames = [Image.open(io.BytesIO(_png_bytes(app_icon.image(px, accent, ground)))).convert("RGBA")
+              for px in ICO_SIZES]
+    ico_path = os.path.join(out_dir, "app_icon.ico")
+    frames[-1].save(ico_path, format="ICO", sizes=[(px, px) for px in ICO_SIZES],
+                    append_images=frames[:-1])
+    return png_path, ico_path
 
 
-def _tray(p):
-    """The receiving bar under the arrow."""
-    g = QLinearGradient(0, 0, S, 0)
-    g.setColorAt(0.0, QColor(ACCENT_TOP))
-    g.setColorAt(1.0, QColor(ACCENT_BOT))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QBrush(g))
-    p.drawRoundedRect(QRectF(S * 0.300, S * 0.812, S * 0.400, S * 0.070),
-                      S * 0.035, S * 0.035)
+_QAPP = None  # module level so the QApplication outlives main()
 
 
-def render(size):
-    img = QImage(S, S, QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(Qt.GlobalColor.transparent)
-    p = QPainter(img)
-    p.setRenderHints(QPainter.RenderHint.Antialiasing |
-                     QPainter.RenderHint.SmoothPixmapTransform)
-    _tile(p)
-    _perforations(p)
-    _arrow(p)
-    _tray(p)
-    p.end()
-    if size != S:
-        img = img.scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio,
-                         Qt.TransformationMode.SmoothTransformation)
-    return img
-
-
-_QAPP = None    # module-level so the QApplication outlives main()
-
-
-def main():
+def main(argv=None):
     global _QAPP
-    _QAPP = QApplication(sys.argv)   # QPainter/QImage need a running application
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    assets = os.path.join(root, "assets")
-    os.makedirs(assets, exist_ok=True)
+    parser = argparse.ArgumentParser(description="Export the app icon's .png and .ico.")
+    parser.add_argument("--accent", default=t.DEFAULT_ACCENT)
+    parser.add_argument("--ground", default=t.DEFAULT_GROUND, help="page background")
+    parser.add_argument("--out-dir", default=None, help="defaults to assets/")
+    args = parser.parse_args(argv)
 
-    png_path = os.path.join(assets, "app_icon.png")
-    render(512).save(png_path, "PNG")
+    _QAPP = QApplication.instance() or QApplication(sys.argv[:1])
+    out_dir = args.out_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                           "assets")
+    png_path, ico_path = write_icons(out_dir, args.accent, args.ground)
     print("wrote", png_path)
-
-    # Multi-resolution .ico so Windows picks a crisp size everywhere (taskbar,
-    # Explorer, Alt-Tab). Each size is rendered from the master art, not upscaled.
-    sizes = [16, 24, 32, 48, 64, 128, 256]
-    tmp_dir = os.path.join(assets, "_icon_tmp")
-    os.makedirs(tmp_dir, exist_ok=True)
-    frames = []
-    try:
-        from PIL import Image
-        for s in sizes:
-            f = os.path.join(tmp_dir, f"{s}.png")
-            render(s).save(f, "PNG")
-            frames.append(f)
-        ico_path = os.path.join(assets, "app_icon.ico")
-        base = Image.open(frames[-1])
-        base.save(ico_path, format="ICO",
-                  sizes=[(s, s) for s in sizes],
-                  append_images=[Image.open(f) for f in frames[:-1]])
-        print("wrote", ico_path, "sizes:", sizes)
-    finally:
-        for f in frames:
-            try: os.remove(f)
-            except OSError: pass
-        try: os.rmdir(tmp_dir)
-        except OSError: pass
+    print("wrote", ico_path, "sizes:", list(ICO_SIZES))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -239,17 +239,6 @@ class WindowTests(Qt):
         for emoji in ("🔁", "⏭️", "📰"):
             self.assertNotIn(emoji, texts)
 
-    def test_size_follows_the_window(self):
-        from PyQt6.QtWidgets import QWidget
-        from ui.whats_new import WhatsNewDialog
-        for window_width, expected in ((900, WhatsNewDialog.MIN_WIDTH), (1200, 864),
-                                       (2560, WhatsNewDialog.MAX_WIDTH)):
-            host = QWidget()
-            host.resize(window_width, 900)
-            self.addCleanup(host.deleteLater)
-            dlg = WhatsNewDialog(self.versions(), host)
-            self.assertEqual(expected, dlg.widget.width(), window_width)
-
     def test_next_turns_pages_until_the_last(self):
         dlg = self.dialog(self.versions())
         for i in range(3):

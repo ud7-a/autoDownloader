@@ -10,13 +10,14 @@ from collections import defaultdict
 from urllib.parse import urlparse, quote, unquote
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QFont, QIcon
+from PyQt6.QtGui import QFontMetrics, QIcon
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel)
-from qfluentwidgets import (LineEdit, PrimaryPushButton, ComboBox, ToolButton,
-                            SimpleCardWidget, SmoothScrollArea, FluentIcon as FIF,
+from qfluentwidgets import (LineEdit, PrimaryPushButton, PushButton, ToolButton,
+                            SmoothScrollArea, FluentIcon as FIF,
                             InfoBar, InfoBarPosition, IndeterminateProgressRing)
 
 from utils.config import app_settings, sites_data, save_config, config_lock
+from utils.naming import safe_folder_name
 from core.site_health import (site_key, lookup as site_lookup, record_landing,
                               record_detection, broken_sites)
 from ui.styles import rounded_pixmap
@@ -76,8 +77,12 @@ def set_episode_bounds(profile, first, last):
 
 def raise_episode_bound(profiles, template, latest):
     """The Watchlist found `latest` for this anime: let its profile reach it.
-    Returns the profile's name when its upper bound moved, else None."""
-    name = find_profile_for_template(profiles, template)
+    Returns the profile's name when its upper bound moved, else None. A show no
+    site has (`template` its AniList page) is the torrent profile of that show."""
+    from core.anilist_search import anilist_id_of
+    aid = anilist_id_of(template)
+    name = (torrent_profile_for(profiles, aid) if aid
+            else find_profile_for_template(profiles, template))
     if not name:
         return None
     old = episode_bounds(profiles[name])
@@ -128,19 +133,32 @@ def open_existing_profile(template, max_ep, first_ep=1):
     return existing, new_range
 
 
-def create_profile(name, url_template, max_ep, domain, first_ep=1):
+def _free_profile_name(name):
+    """`name` made safe and unique: no profile has it, and no profile's folder is
+    the one it would download into. Windows folder names ignore case and a
+    trailing dot, so "Gintama." went into the "Gintama" profile's folder -- two
+    seasons' episodes mixed, a torrent's Ep 1 replacing the other's (2026-12-09).
+    A name that leaves no folder name at all ("...") would download into the
+    download folder itself: "Anime" then. The caller holds config_lock."""
+    base = re.sub(r'[\\/:*?"<>|]', "", name or "").strip()
+    if not safe_folder_name(base):
+        base = "Anime"
+    folders = {safe_folder_name(n).casefold() for n in sites_data}
+    final, n = base, 2
+    while final in sites_data or safe_folder_name(final).casefold() in folders:
+        final = f"{base} ({n})"
+        n += 1
+    return final
+
+
+def create_profile(name, url_template, max_ep, domain, first_ep=1, anilist_id=None):
     """Create and save a download profile for an anime; returns its final name
     (de-duplicated). The profile inherits a working click-flow for `domain` (the
-    best same-site profile, else the built-in default)."""
+    best same-site profile, else the built-in default). `anilist_id`: the AniList
+    show it was picked as, so picking it again opens this profile."""
     inherited_paths, inherited_next = resolve_site_flow(domain)
     with config_lock:
-        # Sanitize + de-duplicate the profile name.
-        base = re.sub(r'[\\/:*?"<>|]', "", name).strip() or "Anime"
-        final = base
-        n = 2
-        while final in sites_data:
-            final = f"{base} ({n})"
-            n += 1
+        final = _free_profile_name(name)
 
         first = max(1, min(int(first_ep or 1), int(max_ep or 1)))
         sites_data[final] = {
@@ -150,8 +168,62 @@ def create_profile(name, url_template, max_ep, domain, first_ep=1):
             "last_episodes": f"{first}-{max_ep}" if max_ep > first else str(first),
         }
         set_episode_bounds(sites_data[final], first, max_ep)
+        # Picked from AniList: kept, or the next pick of this show from Search
+        # missed this profile and made a torrent profile beside it (2026-12-09).
+        if anilist_id:
+            sites_data[final]["anilist_id"] = int(anilist_id)
     save_config()
     return final
+
+
+def torrent_profile_for(profiles, anilist_id):
+    """The saved torrent profile (no site) of AniList show `anilist_id`, or None."""
+    if not anilist_id:
+        return None
+    return next((n for n, d in profiles.items() if isinstance(d, dict) and not d.get("_transient")
+                 and not (d.get("url") or "").strip() and d.get("anilist_id") == anilist_id), None)
+
+
+def give_site_to_torrent_profile(name, template, domain, max_ep=None, first_ep=1):
+    """A torrent profile's show is on a download site now: the profile gets the
+    site's episode link and click steps, so it downloads like any other (the
+    source setting, the site as backup) into the same folder. Its AniList names
+    stay for the torrent searches. True when it changed."""
+    paths, next_btn = resolve_site_flow(domain)
+    with config_lock:
+        p = sites_data.get(name)
+        # Only a torrent profile: a hand-made one with no link yet is the user's.
+        if (not isinstance(p, dict) or p.get("_transient") or (p.get("url") or "").strip()
+                or not p.get("torrent_names") or not template):
+            return False
+        p.update(url=template, step_paths=paths, next_btn_xpath=next_btn)
+        if max_ep:
+            set_episode_bounds(p, first_ep, max_ep)
+    save_config()
+    return True
+
+
+def open_or_create_torrent_profile(name, names, anilist_id, last_ep):
+    """A profile for a show no download site has: no page, no click steps --
+    the Downloader takes its episodes from torrents (core/torrent_engine.py),
+    searched by `names` (AniList's titles, kept as "torrent_names"). The profile
+    already made for the same AniList show is opened instead, its range widened
+    to the episodes out now. Returns (name, created, new range spec or None)."""
+    last_ep = max(1, int(last_ep or 1))
+    with config_lock:
+        existing = torrent_profile_for(sites_data, anilist_id)
+        if existing:
+            set_episode_bounds(sites_data[existing], 1, last_ep)
+            found = (existing, False, extend_to_new_episodes(sites_data[existing], last_ep))
+        else:
+            final = _free_profile_name(name)
+            sites_data[final] = {"url": "", "next_btn_xpath": "", "step_paths": {},
+                                 "last_episodes": f"1-{last_ep}" if last_ep > 1 else "1",
+                                 "anilist_id": anilist_id, "torrent_names": list(names)}
+            set_episode_bounds(sites_data[final], 1, last_ep)
+            found = (final, True, None)
+    save_config()
+    return found
 
 
 def find_profile_for_template(profiles, template):
@@ -239,6 +311,76 @@ def clean_title(title):
     text = re.sub(r"\s+", " ", html.unescape(title or "")).strip()
     # A stray trailing separator ("... Kashin-tan -") is page noise, not the name.
     return re.sub(r"[\s\-–—:|·,]+$", "", text) or text
+
+
+def followed_links(results, watchlist):
+    """The links of the search `results` already in the Watchlist, for the heart
+    on their cards. An entry matches by its page (a site result's page, or the
+    AniList page a torrent-only show is kept by), or by its title being one of
+    an AniList result's names: a show followed on a site is kept under the
+    site's page, which an AniList result doesn't carry."""
+    from core.anilist_search import anilist_of
+    def norm(s):
+        return re.sub(r"[^0-9a-z]+", "", (s or "").lower())
+    urls = {(w.get("url") or "").rstrip("/") for w in watchlist}
+    titles = {norm(w.get("title")) for w in watchlist} - {""}
+    ids = {anilist_of(w) for w in watchlist} - {None}       # tied to AniList (core/anilist_link)
+    found = set()
+    for r in results:
+        link = r.get("link") or ""
+        names = list(r.get("names") or []) + [r.get("english") or ""]
+        if ((link and link.rstrip("/") in urls) or (r.get("id") and r["id"] in ids)
+                or ("names" in r and any(norm(n) in titles for n in names))):
+            found.add(link)
+    return found
+
+
+def profile_for_anilist(profiles, anilist_id, names=()):
+    """The saved profile that already downloads AniList show `anilist_id`, site
+    or torrent: one that carries the id (made from Search, or tied to AniList
+    by core/anilist_link), else one named exactly as the show -- a profile made
+    from the site before, its folder of that name. None when there is none."""
+    def usable(d):
+        return isinstance(d, dict) and not d.get("_transient")
+    if anilist_id:
+        for name, data in profiles.items():
+            if usable(data) and data.get("anilist_id") == anilist_id:
+                return name
+    wanted = {(n or "").strip().casefold() for n in names} - {""}
+    return next((name for name, data in profiles.items()
+                 if usable(data) and name.strip().casefold() in wanted), None)
+
+
+def kept_on_a_site(anilist_id, action):
+    """True when AniList show `anilist_id` is already followed ("follow") or in
+    the Library (otherwise) under a site page: it has its site, no lookup."""
+    from core.anilist_search import anilist_id_of, anilist_of
+    if not anilist_id:
+        return False
+    if action == "follow":
+        with config_lock:
+            entries = list(app_settings.get("watchlist") or [])
+    else:
+        from utils import watch_later
+        entries = watch_later.entries()
+    return any(anilist_of(e) == anilist_id and not anilist_id_of(e.get("url") or "") for e in entries)
+
+
+def pick_season(entries, names):
+    """Of a site page's detected seasons, the one that is this AniList show: the
+    only one, or the one whose label states the show's season (core/torrent.
+    season_of: 1 when its titles state none). None when that can't be told."""
+    from core import torrent
+    from core.schedule import season_number
+    entries = [e for e in entries or [] if e.get("template")]
+    if len(entries) == 1:
+        return entries[0]
+    if not entries or not names:
+        return None
+    want = torrent.season_of(names[0])
+    same = [e for i, e in enumerate(entries)
+            if (season_number(e.get("label") or "") or (i + 1)) == want]
+    return same[0] if len(same) == 1 else None
 
 
 def is_movie_link(url):
@@ -1147,6 +1289,203 @@ class AnimeSearchThread(QThread):
         finally:
             release_driver()
 
+COVER_TIMEOUT = 8   # seconds for one AniList poster
+
+
+class AniListSearchThread(QThread):
+    """The Search tab's search (core/anilist_search.py): results first, then the
+    posters, each downloaded, decoded and scaled here -- the GUI thread only
+    paints them -- and cached like the sites' covers."""
+    finished = pyqtSignal(list, bool)       # (results, more pages)
+    error = pyqtSignal(str)
+    cover_loaded = pyqtSignal(str, object)  # (link, QImage)
+
+    # Twice the card's 200 x 280, for sharp posters on high-DPI screens.
+    COVER_PX = (400, 560)
+
+    def __init__(self, query, page=1, request=None):
+        super().__init__()
+        self.query, self.page, self.request = query, page, request
+
+    def _cover(self, url, cache_dir):
+        import hashlib
+        from PyQt6.QtGui import QImage
+        path = os.path.join(cache_dir, "al-" + hashlib.md5(url.encode("utf-8")).hexdigest()[:16] + ".img")
+        img = QImage()
+        if os.path.exists(path) and img.load(path) and not img.isNull():
+            return img
+        from core.anilist_search import _request
+        if self.isInterruptionRequested():
+            return None
+        try:
+            # A bounded wait: closing the app waits for the posters being fetched.
+            data = (self.request or _request)(url, timeout=COVER_TIMEOUT)
+        except Exception:
+            return None
+        if not img.loadFromData(data) or img.isNull():
+            return None
+        img = img.scaled(*self.COVER_PX, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                         Qt.TransformationMode.SmoothTransformation)
+        try:
+            img.save(path, "JPEG", 88)
+        except Exception:
+            pass
+        return img
+
+    def run(self):
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from core import anilist_search
+        try:
+            results, more = anilist_search.search(self.query, self.page, self.request)
+        except anilist_search.SearchError as e:
+            self.error.emit(str(e))
+            return
+        if self.isInterruptionRequested():
+            return
+        self.finished.emit(results, more)
+        wanted = [r for r in results if r["cover_url"]]
+        if not wanted:
+            return
+        cache_dir = _covers_cache_dir()
+        _prune_cover_cache(cache_dir)
+        pool = ThreadPoolExecutor(max_workers=6)
+        try:
+            jobs = {pool.submit(self._cover, r["cover_url"], cache_dir): r for r in wanted}
+            for job in as_completed(jobs):
+                if self.isInterruptionRequested():
+                    return
+                img = job.result()
+                if img is not None:
+                    self.cover_loaded.emit(jobs[job]["link"], img)
+        finally:
+            # Leaving a page drops the posters not started yet, and doesn't wait
+            # for the ones under way (they check the interruption themselves).
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+class SiteLookupThread(QThread):
+    """The download site's page for a show picked from AniList: each site in turn
+    (witanime first: one plain request, no browser), searched by the show's
+    titles, the first certain match wins (core/anilist_search.site_match)."""
+    found = pyqtSignal(str, str, str)       # (site's title, anime page, domain)
+    # (domain, query) that returned something, or ("", ""); and whether a site was down
+    missing = pyqtSignal(str, str, bool)
+
+    def __init__(self, names, searcher=None, background=False):
+        super().__init__()
+        self.names = list(names)
+        self.searcher = searcher            # tests: (query, domain) -> results; raises if down
+        # A follow / Library add: not stopped when the grid changes hands (a new
+        # search, another pick), or the heart would silently do nothing.
+        self.background = background
+
+    def _site_results(self, query, domain):
+        if self.searcher is not None:
+            return self.searcher(query, domain)
+        out, errors = [], []
+        th = AnimeSearchThread(query, SUPPORTED_SITES[domain])
+        th.cover_links = set()              # titles and links only
+        th.isInterruptionRequested = self.isInterruptionRequested
+        direct = Qt.ConnectionType.DirectConnection
+        th.finished.connect(out.extend, direct)
+        th.error.connect(errors.append, direct)
+        th.run()                            # on this thread
+        if errors and not out:
+            raise RuntimeError(errors[0])
+        return out
+
+    def run(self):
+        from core.anilist_search import site_match, site_queries
+        fallback, down = ("", ""), False
+        for domain in SUPPORTED_SITES:
+            for query in site_queries(self.names):
+                if self.isInterruptionRequested():
+                    return
+                try:
+                    results = self._site_results(query, domain)
+                except Exception:
+                    down = True
+                    break                   # the site is down: its other queries would wait too
+                if results and not fallback[0]:
+                    fallback = (domain, query)
+                hit = site_match(self.names, results)
+                if hit:
+                    self.found.emit(clean_title(hit["title"]), hit["link"], domain)
+                    return
+        self.missing.emit(*fallback, down)
+
+
+class SiteBackupThread(QThread):
+    """A show taken from the torrents (picked in Search) gets its download site as
+    the backup, in the background: its page (SiteLookupThread's search), then the
+    season's episode link read from it, for episodes no torrent has and for
+    episodes with no Arabic subtitles yet (core/torrent_engine.py)."""
+    # (site's title, anime page, domain, episode link or "", max_ep, first_ep)
+    found = pyqtSignal(str, str, str, str, int, int)
+
+    def __init__(self, names, lookup=None, detect=None):
+        super().__init__()
+        self.names = list(names)
+        self.lookup = lookup                # tests: names -> (title, page, domain) or None
+        self.detect = detect                # tests: page -> detected seasons
+
+    def _find_page(self):
+        if self.lookup is not None:
+            return self.lookup(self.names)
+        hit = []
+        th = SiteLookupThread(self.names, background=True)
+        th.isInterruptionRequested = self.isInterruptionRequested
+        th.found.connect(lambda *a: hit.append(a), Qt.ConnectionType.DirectConnection)
+        th.run()                            # on this thread
+        return hit[0] if hit else None
+
+    def run(self):
+        try:
+            page = self._find_page()
+        except Exception:
+            page = None
+        if not page or self.isInterruptionRequested():
+            return
+        title, link, domain = page
+        try:
+            entries = (self.detect or (lambda url: AnimeDetailsThread("").detect_entries(
+                url, want_covers=False, should_cancel=self.isInterruptionRequested)))(link)
+        except Exception:
+            entries = []
+        season = pick_season(entries, self.names)
+        if self.isInterruptionRequested():
+            return
+        self.found.emit(title, link, domain, (season or {}).get("template", ""),
+                        int((season or {}).get("max_ep") or 0), int((season or {}).get("first_ep") or 1))
+
+
+class TorrentCheckThread(QThread):
+    """Is a show no download site has on torrent? Episode 1 seeded on Nyaa,
+    SeaDex, a season pack or Torrentio (core/torrent.has_releases)."""
+    answered = pyqtSignal(bool, str)        # (seeded, problem: "" or why nobody answered)
+
+    def __init__(self, names, check=None):
+        super().__init__()
+        self.names = list(names)
+        self.check = check                  # tests: (names, season) -> bool, or raises
+
+    def run(self):
+        from core import torrent
+        season = torrent.season_of(self.names[0]) if self.names else 1
+        try:
+            seeded = (self.check or (lambda n, s: torrent.has_releases(n, s, 1)))(self.names, season)
+        except torrent.TorrentError as e:
+            self.answered.emit(False, str(e))
+            return
+        except Exception as e:
+            # Anything else, answered all the same: unanswered, Download's
+            # "Finding…" spun for ever and a heart did nothing (2026-12-09).
+            self.answered.emit(False, f"{type(e).__name__}: {e}")
+            return
+        if not self.isInterruptionRequested():
+            self.answered.emit(bool(seeded), "")
+
+
 class AnimeDetailsThread(QThread):
     """Derive episode-URL template(s) + counts from an anime page.
 
@@ -1547,7 +1886,50 @@ class AnimeDetailsThread(QThread):
         return template, max(nums)
 
 
-class AnimeResultCard(SimpleCardWidget):
+def heart_path(size):
+    """A heart filling a `size` square (the 16-unit icon's shape), for painting."""
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QPainterPath, QTransform
+    p = QPainterPath()
+    p.moveTo(8, 13.5)
+    p.cubicTo(8, 13.5, 2, 10, 2, 6)
+    p.arcTo(QRectF(2, 3, 6, 6), 180, -180)
+    p.arcTo(QRectF(8, 3, 6, 6), 180, -180)
+    p.cubicTo(14, 10, 8, 13.5, 8, 13.5)
+    p.closeSubpath()
+    return QTransform().scale(size / 16, size / 16).map(p)
+
+
+class HeartMark(QWidget):
+    """The small filled heart in a followed show's poster corner."""
+    SIZE = 30
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setToolTip("Following")
+
+    def paintEvent(self, _event):
+        from PyQt6.QtGui import QColor, QPainter
+        from ui import theme as t
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(20, 20, 20, 205))
+        p.drawRoundedRect(self.rect(), 10, 10)
+        p.translate((self.SIZE - 15) / 2, (self.SIZE - 15) / 2 + 0.5)
+        p.setBrush(QColor(t.ACCENT))
+        p.drawPath(heart_path(15))
+        p.end()
+
+
+class AnimeResultCard(QWidget):
+    """One search result (design A's Search grid, "quiet grid"): the poster large
+    and bare, the name and what the show is under it. The actions show on the
+    poster under the pointer (or with keyboard focus): Download across its
+    bottom, follow and Library in its top corner. A followed show keeps a small
+    heart in that corner."""
     # The cover travels as `object`: a decoded QImage (what search delivers) or a
     # path. It used to be a str path only, and once search switched to handing over
     # QImages the path stayed "" -- so Follow saved no poster to the Watchlist and
@@ -1557,88 +1939,193 @@ class AnimeResultCard(SimpleCardWidget):
     follow = pyqtSignal(str, str, object)   # (title, href, cover)
     watch_later = pyqtSignal(str, str, object)   # (title, href, cover)
 
+    COVER_W, COVER_H, RADIUS = 200, 280, 14
+    INSET = 8                      # the overlay's distance from the poster's edges
+    LINE_H = 20                    # one line of the 15 px name
+    META_H = 22
+
     def __init__(self, title, href, cover_path, parent=None, on_load=None,
-                 button_text="Load Anime", followable=False):
+                 button_text="Load Anime", followable=False, meta="", movie=None, followed=False):
         super().__init__(parent)
         from PyQt6.QtGui import QImage
+        from ui import theme as t
         self.title = title
         self.href = href
         self.cover_image = cover_path if isinstance(cover_path, QImage) else None
         self.cover_path = "" if self.cover_image is not None else (cover_path or "")
         self._on_load = on_load
         self._button_text = button_text
-        self.setFixedSize(180, 312)
-        # The whole card is clickable, not just the button.
+        self.followed = False
+        self.setStyleSheet("background: transparent;")
+        self.setFixedWidth(self.COVER_W)
+        # The whole card is clickable, not just the button; Enter loads it too.
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setToolTip(title)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         cover = QLabel()
-        cover.setFixedSize(164, 200)
+        cover.setFixedSize(self.COVER_W, self.COVER_H)
         cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if self.cover_image is not None:
             from ui.styles import rounded_from_image
-            pix = rounded_from_image(self.cover_image, 164, 200, 8)
+            pix = rounded_from_image(self.cover_image, self.COVER_W, self.COVER_H, self.RADIUS)
         else:
-            pix = (rounded_pixmap(self.cover_path, 164, 200, 8)
+            pix = (rounded_pixmap(self.cover_path, self.COVER_W, self.COVER_H, self.RADIUS)
                    if (self.cover_path and os.path.exists(self.cover_path)) else None)
         if pix is None:
             from ui.styles import placeholder_poster
-            pix = placeholder_poster(164, 200, 8)
+            pix = placeholder_poster(self.COVER_W, self.COVER_H, self.RADIUS)
         cover.setStyleSheet("background: transparent;")
         cover.setPixmap(pix)
         self.lbl_cover = cover
         layout.addWidget(cover)
 
-        # Flag movies in the poster's top-left corner. A child of the cover label,
-        # so set_cover() swapping the pixmap later leaves it in place.
-        self.lbl_movie = None
-        if is_movie_link(href):
-            from ui.styles import add_movie_badge
-            self.lbl_movie = add_movie_badge(cover)
+        # What kind of show it is goes in words under the name ("Movie, 2016"),
+        # not as a badge on the poster; a site's own result has no such line, so a
+        # movie link says "Movie" there.
+        self.movie = bool(movie or (movie is None and is_movie_link(href)))
+        if not meta and self.movie:
+            meta = "Movie"
 
-        lbl = QLabel(title)
-        lbl.setWordWrap(True)
-        lbl.setFont(QFont("Segoe UI Variable", 9))
-        lbl.setStyleSheet("color: #ffffff; background: transparent;")
-        lbl.setFixedHeight(42)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        layout.addWidget(lbl)
+        # --- on the poster: dimmed under the pointer, the actions over it ---
+        self.shade = QWidget(cover)
+        self.shade.setGeometry(0, 0, self.COVER_W, self.COVER_H)
+        self.shade.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.shade.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.shade.setStyleSheet(f"background: rgba(0, 0, 0, 46); border-radius: {self.RADIUS}px;")
+        self.shade.hide()
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        # With ♥ and + beside it there is room for one word only ("Load Anime" was
-        # cut to "oad Anim"); the whole card loads on click anyway.
-        btn = PrimaryPushButton("Load" if followable else self._button_text)
-        btn.setFixedHeight(34)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Followable cards download; the season cards say what they load.
+        btn = PrimaryPushButton(FIF.DOWNLOAD, "Download" if followable else self._button_text, cover)
+        t.fluent_button(btn, "primary")
+        btn.setFixedWidth(self.COVER_W - 2 * self.INSET)
+        btn.setToolTip("Open it in the Downloader")
         btn.clicked.connect(self._trigger)
-        btn_row.addWidget(btn, 1)
+        btn.move(self.INSET, self.COVER_H - self.INSET - 40)
+        self.btn_load = btn
 
         self.btn_follow = None
+        self.btn_watch_later = None
+        self.corner = None
+        self.mark = None
         if followable:
-            self.btn_follow = ToolButton(FIF.HEART)
-            self.btn_follow.setFixedSize(34, 34)
-            self.btn_follow.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.btn_follow.setToolTip("Watch for new episodes")
+            def corner_qss():
+                return ("ToolButton { background: rgba(20, 20, 20, 217); border: none; border-radius: 11px; }"
+                        f"ToolButton:hover {{ background: {t.RAISED2}; border: none; }}"
+                        "ToolButton:pressed { background: rgba(20, 20, 20, 217); border: none; }")
+            self.corner = QWidget(cover)
+            row = QHBoxLayout(self.corner)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            self.btn_follow = t.fluent(ToolButton(FIF.HEART), corner_qss)
             self.btn_follow.clicked.connect(
                 lambda: self.follow.emit(self.title, self.href, self.cover()))
-            btn_row.addWidget(self.btn_follow)
-
             # Same cards that can be followed can be saved for later; both are
             # about the anime page, not a downloaded profile.
-            self.btn_watch_later = ToolButton(FIF.LIBRARY)   # the Library tab's icon
-            self.btn_watch_later.setFixedSize(34, 34)
-            self.btn_watch_later.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_watch_later = t.fluent(ToolButton(FIF.LIBRARY), corner_qss)  # the Library's icon
             self.btn_watch_later.setToolTip("Add to Library")
             self.btn_watch_later.clicked.connect(
                 lambda: self.watch_later.emit(self.title, self.href, self.cover()))
-            btn_row.addWidget(self.btn_watch_later)
+            for b in (self.btn_follow, self.btn_watch_later):
+                b.setFixedSize(36, 36)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                row.addWidget(b)
+            self.corner.adjustSize()
+            self.corner.move(self.COVER_W - self.INSET - self.corner.width(), self.INSET)
+            self.mark = HeartMark(cover)
+            self.mark.move(self.COVER_W - self.INSET - HeartMark.SIZE, self.INSET)
+        self.set_followed(followed)
+        self._set_hover(False)
 
-        layout.addLayout(btn_row)
+        layout.addSpacing(10)
+        # Two lines at most, "…" after; the whole name is the card's tooltip.
+        lbl = t.label(title, 15, 700, wrap=True)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        metrics = QFontMetrics(t.font(15, 700))
+        lines, rest = [], title
+        while rest and len(lines) < 2:
+            fit = len(rest)
+            while fit > 1 and metrics.horizontalAdvance(rest[:fit]) > self.COVER_W:
+                fit -= 1
+            cut = rest.rfind(" ", 0, fit + 1) if fit < len(rest) else fit
+            cut = cut if cut > 0 else fit
+            lines.append(rest[:cut].strip())
+            rest = rest[cut:].strip()
+        if rest:
+            lines[-1] = metrics.elidedText(lines[-1] + " " + rest, Qt.TextElideMode.ElideRight,
+                                           self.COVER_W)
+        lbl.setText("\n".join(lines))
+        lbl.setFixedHeight(self.LINE_H * max(1, len(lines)))
+        self.lbl_title = lbl
+        layout.addWidget(lbl)
+        # What the show is ("Series, 2023, 28 episodes"), for results from AniList;
+        # a show airing now says so in green, as the Library does.
+        self.lbl_meta = None
+        if meta:
+            self.lbl_meta = t.label(QFontMetrics(t.font(13, 400)).elidedText(
+                meta, Qt.TextElideMode.ElideRight, self.COVER_W), 13, 400,
+                t.MINT if meta.startswith("Airing now") else t.MUTED)
+            self.lbl_meta.setFixedHeight(self.META_H)
+            self.lbl_meta.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            layout.addSpacing(3)
+            layout.addWidget(self.lbl_meta)
+        self.setFixedHeight(self.COVER_H + 10 + lbl.height() + ((3 + self.META_H) if meta else 0))
+
+    # ---- the actions under the pointer ----
+    def _set_hover(self, on):
+        self.shade.setVisible(on)
+        self.btn_load.setVisible(on)
+        if self.corner is not None:
+            self.corner.setVisible(on)
+            self.mark.setVisible(self.followed and not on)
+
+    def _holds_focus(self):
+        from PyQt6.QtWidgets import QApplication
+        w = QApplication.focusWidget()
+        return w is not None and (w is self or self.isAncestorOf(w))
+
+    def _sync_hover(self):
+        self._set_hover(self.underMouse() or self._holds_focus())
+
+    def enterEvent(self, event):
+        self._set_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._set_hover(self._holds_focus())
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        self._set_hover(True)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        # Focus may have moved onto one of the card's own buttons: look once it has.
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, self._sync_hover)
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self._trigger()
+            return
+        super().keyPressEvent(event)
+
+    def set_followed(self, on):
+        """Mark the show as followed: the heart in the corner, filled."""
+        self.followed = bool(on)
+        if self.btn_follow is None:
+            return
+        from PyQt6.QtGui import QColor
+        from ui import theme as t
+        color = t.ACCENT if self.followed else t.TEXT
+        self.btn_follow.setIcon(FIF.HEART.icon(color=QColor(color)))
+        self.btn_follow.setToolTip("Following" if self.followed else "Watch for new episodes")
+        self.mark.setVisible(self.followed and self.btn_load.isHidden())
 
     def set_cover(self, cover):
         """Show a cover, given either a decoded QImage or a path on disk.
@@ -1655,11 +2142,11 @@ class AnimeResultCard(SimpleCardWidget):
 
         if isinstance(cover, QImage):
             self.cover_image = cover
-            pix = rounded_from_image(cover, 164, 200, 8)
+            pix = rounded_from_image(cover, self.COVER_W, self.COVER_H, self.RADIUS)
         else:
             self.cover_image = None
             self.cover_path = cover
-            pix = (rounded_pixmap(cover, 164, 200, 8)
+            pix = (rounded_pixmap(cover, self.COVER_W, self.COVER_H, self.RADIUS)
                    if (cover and os.path.exists(cover)) else None)
         if pix is not None:
             self.lbl_cover.setStyleSheet("background: transparent;")
@@ -1677,7 +2164,7 @@ class AnimeResultCard(SimpleCardWidget):
             self.selected.emit(self.title, self.href, self.cover())
 
     def mouseReleaseEvent(self, event):
-        # Click anywhere on the card (outside the button) also loads it.
+        # Click anywhere on the card (outside the buttons) also loads it.
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
             self._trigger()
         super().mouseReleaseEvent(event)
@@ -1685,8 +2172,11 @@ class AnimeResultCard(SimpleCardWidget):
 
 class AnimeSearchWidget(QWidget):
     profile_created_signal = pyqtSignal(str)   # new profile name -> Downloader selects it
-    follow_signal = pyqtSignal(str, str, str, object)  # (title, anime_url, domain, cover: QImage|path) -> Watchlist
-    watch_later_signal = pyqtSignal(str, str, str, object)  # same shape -> Watch later tab
+    # (title, anime_url, domain, cover: QImage|path, AniList page it replaces or "") -> Watchlist.
+    # The last: a show followed by its AniList page (no site had it) moves to
+    # the site page it turned up on, rather than being followed twice.
+    follow_signal = pyqtSignal(str, str, str, object, str)
+    watch_later_signal = pyqtSignal(str, str, str, object, str)  # same shape -> Watch later tab
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1694,52 +2184,68 @@ class AnimeSearchWidget(QWidget):
         # live thread's C++ object mid-run (which would crash the app).
         self._threads = []
 
+        # Design A (ui/theme.py): the page on its own ground; the heading, the
+        # search bar, then the results under a line saying what they are.
+        from ui import theme as t
+        t.page_ground(self)
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(14)
+        root.setContentsMargins(28, 4, 28, 20)
+        root.setSpacing(0)
 
-        title = QLabel("Anime Search & Discovery")
-        title.setObjectName("PageTitle")             # the heading size (ui/styles.py)
-        title.setFont(QFont("Segoe UI Variable", 20, QFont.Weight.Bold))
-        title.setStyleSheet("color: #ffffff; background: transparent;")
-        root.addWidget(title)
+        heading = QVBoxLayout()
+        heading.setContentsMargins(0, 16, 0, 18)
+        heading.setSpacing(8)
+        heading.addWidget(t.label("Search", 36, 800))
+        heading.addWidget(t.label("Find a show and download it.", 15, 400, t.MUTED))
+        root.addLayout(heading)
 
-        sub = QLabel("Search a website and load a show straight into a new download profile.")
-        sub.setStyleSheet("color: #aaaaaa; background: transparent;")
-        root.addWidget(sub)
-
-        # --- Search bar row (fixed list of supported websites only) ---
+        # --- Search bar row: shows come from AniList; the download site is found
+        # when one is picked (SiteLookupThread). ---
         bar = QHBoxLayout()
         bar.setSpacing(10)
+        # The site the shown results' pages are on: set once a show is found on
+        # one, or when its own results are listed to pick from.
+        self._site_domain = next(iter(SUPPORTED_SITES))
+        self._looking = set()             # (AniList link, action) being looked up
+        self._query = ""                  # what the shown pages are a search for
 
-        self.combo_domain = ComboBox()
-        self.combo_domain.setFixedWidth(220)
-        self.combo_domain.setFixedHeight(40)
-        self.combo_domain.currentIndexChanged.connect(self._on_domain_changed)
-        bar.addWidget(self.combo_domain)
-
-        self.txt_query = LineEdit()
-        self.txt_query.setPlaceholderText("Enter anime title to search...")
-        self.txt_query.setFixedHeight(40)
+        self.txt_query = t.fluent_field(LineEdit())
+        self.txt_query.setPlaceholderText("Anime title")
         self.txt_query.returnPressed.connect(self.perform_search)
+        t.search_glass(self.txt_query)
         bar.addWidget(self.txt_query, 1)
 
-        self.btn_search = PrimaryPushButton("Search")
-        self.btn_search.setFixedSize(120, 40)
-        self.btn_search.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_search = t.fluent_button(PrimaryPushButton("Search"), "primary")
         self.btn_search.clicked.connect(self.perform_search)
         bar.addWidget(self.btn_search)
 
         root.addLayout(bar)
+        root.addSpacing(28)
 
-        # A small count/instruction line shown above the results grid.
-        self.lbl_status = QLabel("")
-        self.lbl_status.setStyleSheet("color: #aaaaaa; background: transparent; font-size: 12px;")
-        root.addWidget(self.lbl_status)
+        # What the results are ("24 results"), as a heading over the grid; when a
+        # site's own results are listed to pick from, the way out beside it:
+        # the show may not be among them, and a torrent may have it.
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(12)
+        self.lbl_status = t.label("", 18, 700)
+        status_row.addWidget(self.lbl_status, 0, Qt.AlignmentFlag.AlignBaseline)
+        # What the results are a search for ("for “One Piece”"), beside the count.
+        self.lbl_query = t.label("", 14, 500, t.MUTED)
+        status_row.addWidget(self.lbl_query, 1, Qt.AlignmentFlag.AlignBaseline)
+        self.btn_torrent = t.fluent_button(PushButton(FIF.CLOUD_DOWNLOAD, "Not listed? Get it by torrent"))
+        self.btn_torrent.setToolTip("Look for it on torrent sites and download it from there")
+        self.btn_torrent.clicked.connect(self._torrent_instead)
+        self.btn_torrent.hide()
+        status_row.addWidget(self.btn_torrent)
+        root.addLayout(status_row)
+        root.addSpacing(12)
+        self._torrent_for = None          # the AniList show the button would get
 
         # --- Results area ---
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
 
         results_container = QWidget()
@@ -1758,18 +2264,14 @@ class AnimeSearchWidget(QWidget):
         self.spinner = IndeterminateProgressRing()
         self.spinner.setFixedSize(48, 48)
         ph.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignCenter)
-        self.ph_icon = QLabel("")
-        self.ph_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.ph_icon.setStyleSheet("font-size: 40px; background: transparent;")
-        ph.addWidget(self.ph_icon)
-        self.ph_title = QLabel("")
+        from ui import theme as t
+        self.ph_icon = t.IconView(px=40)
+        ph.addWidget(self.ph_icon, 0, Qt.AlignmentFlag.AlignCenter)
+        self.ph_title = t.label("", 18, 700)
         self.ph_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.ph_title.setStyleSheet("color: #dddddd; font-size: 15px; font-weight: bold; background: transparent;")
         ph.addWidget(self.ph_title)
-        self.ph_sub = QLabel("")
+        self.ph_sub = t.label("", 14, 400, t.MUTED, wrap=True)
         self.ph_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.ph_sub.setWordWrap(True)
-        self.ph_sub.setStyleSheet("color: #888888; font-size: 12px; background: transparent;")
         ph.addWidget(self.ph_sub)
         rc.addWidget(self.placeholder, 1)
 
@@ -1777,10 +2279,20 @@ class AnimeSearchWidget(QWidget):
         self.grid_host.setStyleSheet("background: transparent;")
         from qfluentwidgets import FlowLayout
         self.grid = FlowLayout(self.grid_host)
-        self.grid.setSpacing(14)
+        self.grid.setHorizontalSpacing(18)
+        self.grid.setVerticalSpacing(26)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        # FlowLayout handles alignment internally based on flow direction
-        rc.addWidget(self.grid_host)
+        # The grid, then the page buttons right after it (they scroll with the
+        # results, not pinned to the window's bottom), then the rest of the
+        # height. Stretch 0 beside the placeholder's 1: the placeholder fills the
+        # area when it shows, this box when it doesn't.
+        results_box = QWidget()
+        results_box.setStyleSheet("background: transparent;")
+        rb = QVBoxLayout(results_box)
+        rb.setContentsMargins(0, 0, 0, 0)
+        rb.setSpacing(0)
+        rb.addWidget(self.grid_host)
+        rc.addWidget(results_box)
 
         self.scroll.setWidget(results_container)
         root.addWidget(self.scroll, 1)
@@ -1789,22 +2301,18 @@ class AnimeSearchWidget(QWidget):
         self.paginator_container = QWidget()
         self.paginator_container.setStyleSheet("background: transparent;")
         pg_layout = QHBoxLayout(self.paginator_container)
-        pg_layout.setContentsMargins(0, 10, 0, 0)
+        pg_layout.setContentsMargins(0, 30, 0, 8)
+        pg_layout.setSpacing(6)
         pg_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        
-        self.btn_prev_page = PrimaryPushButton("‹ Previous")
-        self.btn_prev_page.setFixedSize(100, 36)
-        self.btn_prev_page.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.btn_prev_page = t.fluent_button(PushButton(FIF.LEFT_ARROW, "Previous"))
         self.btn_prev_page.clicked.connect(self._on_prev_page)
 
-        self.lbl_page = QLabel("Page 1")
-        self.lbl_page.setStyleSheet("color: white; font-weight: bold; font-size: 14px;")
+        self.lbl_page = t.label("Page 1", 14, 600, t.MUTED)
         self.lbl_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_page.setFixedWidth(80)
 
-        self.btn_next_page = PrimaryPushButton("Next ›")
-        self.btn_next_page.setFixedSize(100, 36)
-        self.btn_next_page.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_next_page = t.fluent_button(PushButton("Next"))
         self.btn_next_page.clicked.connect(self._on_next_page)
 
         # Left to right: Previous, page number, Next. The arrows and the order were
@@ -1813,15 +2321,16 @@ class AnimeSearchWidget(QWidget):
         pg_layout.addWidget(self.btn_prev_page)
         pg_layout.addWidget(self.lbl_page)
         pg_layout.addWidget(self.btn_next_page)
-        
+
         self.paginator_container.hide()
-        root.addWidget(self.paginator_container)
+        rb.addWidget(self.paginator_container)
+        rb.addStretch(1)
+        # A show followed from here gets its heart at once.
+        self.follow_signal.connect(self._mark_followed)
 
         self._current_page = 1
 
-        self.refresh_domains()
-        self._show_state("🔍", "Search for an anime",
-                         "Pick a website, type a title, and press Enter.")
+        self._show_state("🔍", "Search for an anime", "Type a title and press Enter.")
 
     def _search_url_for(self, domain):
         return SUPPORTED_SITES.get(domain, f"https://{domain}/?s={{query}}")
@@ -1848,98 +2357,67 @@ class AnimeSearchWidget(QWidget):
         self._threads = kept
         self._threads.append(thread)
 
-    def showEvent(self, event):
-        self.refresh_domains(select=self._current_domain() or None)
-        super().showEvent(event)
-
-    # ---- domains ----
-    def refresh_domains(self, select=None):
-        # Only the fixed supported websites are offered -- users can't add sites.
-        # Each item shows the site's name and favicon, and carries the real domain as
-        # its data: every caller reads the domain back through _current_domain(), so
-        # what is displayed can change without touching the search or profile logic.
-        self.combo_domain.blockSignals(True)
-        self.combo_domain.clear()
-        domains = list(SUPPORTED_SITES.keys())
-        for domain in domains:
-            self.combo_domain.addItem(site_display_name(domain),
-                                      icon=site_icon(domain), userData=domain)
-        if select and select in domains:
-            self.combo_domain.setCurrentIndex(domains.index(select))
-        self.combo_domain.blockSignals(False)
-        self._sync_combo_icon()
-
-    def _sync_combo_icon(self):
-        """Show the selected site's favicon on the closed combo as well.
-
-        ComboBox.setCurrentIndex only pushes the text, so without this the icon
-        appears in the open list and vanishes the moment a site is picked.
-        """
-        self.combo_domain.setIcon(site_icon(self._current_domain()))
-
-    def _current_domain(self):
-        # currentData(), not currentText() -- the text is now the display name.
-        return (self.combo_domain.currentData() or "").strip()
-
-    def _on_domain_changed(self, _index):
-        self._sync_combo_icon()
-        # Switching website clears stale results but keeps the typed query, so the
-        # user can re-run the same search on the other site.
-        self.lbl_status.setText("")
-        self._show_state("🔍", "Search for an anime",
-                         "Pick a website, type a title, and press Enter.")
-
     # ---- search ----
     def search_for(self, query, domain=None):
-        """Search for `query` on `domain` (a supported site), or on the site already
-        picked. Used by Anime news to find a season that has started airing."""
-        if domain in SUPPORTED_SITES:
-            self.refresh_domains(select=domain)
+        """Search for `query`. Used by Anime news to find a season that has
+        started airing (`domain`, the site it came from, is no longer needed:
+        shows come from AniList and their site page is found when picked)."""
         self.txt_query.setText(query)
         self.perform_search()
 
     def perform_search(self):
         self._current_page = 1
+        self._site_search = None          # (domain, query): a site's own results listed
+        self._torrent_for = None
+        # The query the pages belong to: Next and Previous page through it even
+        # after the box is edited (only Search or Enter starts a new one).
+        self._query = " ".join(self.txt_query.text().split())
         self._execute_search()
 
+    def _interrupt_grid(self):
+        """Stop the work that fills the grid. A follow or Library add looking for
+        its site page carries on: it doesn't touch the grid."""
+        for t in self._threads:
+            if not getattr(t, "background", False):
+                t.requestInterruption()
+
     def _execute_search(self):
-        domain = self._current_domain()
-        if not domain:
-            InfoBar.warning("Website Required", "Select a website to search on first.",
-                            position=InfoBarPosition.TOP, duration=4000, parent=self.window())
-            return
-        query = self.txt_query.text().strip()
+        site = getattr(self, "_site_search", None)
+        query = site[1] if site else getattr(self, "_query", "")
         if not query:
             self._show_state("⌨️", "Type an anime title", "Enter a name above, then press Enter.")
             self.txt_query.setFocus()
             self.paginator_container.hide()
             return
 
-        template = self._search_url_for(domain)
-
         self.btn_search.setEnabled(False)
         self.btn_prev_page.setEnabled(False)
         self.btn_next_page.setEnabled(False)
         self.lbl_status.setText("")
-        self._show_state("", f"Searching {site_display_name(domain)}…",
+        where = f" on {site_display_name(site[0])}" if site else ""
+        self._show_state("", f"Searching{where}…",
                          f"Looking for “{query}” (Page {self._current_page}).", busy=True)
 
-        for t in self._threads:
-            t.requestInterruption()
+        self._interrupt_grid()
 
         # Only the newest request may touch the grid. Interruption is only a request
         # -- a worker already past its last check still delivers -- so pressing Enter
         # again (it works while the button is disabled) used to show both queries'
         # results mixed in one grid, whichever finished last appended on top.
         gen = self._next_generation()
-        th = AnimeSearchThread(query, template, page=self._current_page)
-        th.finished.connect(lambda r, g=gen: self._is_current(g) and self.on_search_finished(r))
+        if site:
+            th = AnimeSearchThread(query, self._search_url_for(site[0]), page=self._current_page)
+            th.finished.connect(lambda r, g=gen: self._is_current(g) and self.on_search_finished(r))
+        else:
+            th = AniListSearchThread(query, page=self._current_page)
+            th.finished.connect(lambda r, more, g=gen: self._is_current(g)
+                                and self.on_search_finished(r, more))
         th.error.connect(lambda m, g=gen: self._is_current(g) and self.on_search_error(m))
-        if hasattr(th, 'cover_loaded'):
-            th.cover_loaded.connect(
-                lambda link, c, g=gen: self._is_current(g) and self.on_cover_loaded(link, c))
+        th.cover_loaded.connect(
+            lambda link, c, g=gen: self._is_current(g) and self.on_cover_loaded(link, c))
         self._track(th)
         th.start()
+
 
     def _next_generation(self):
         """Start a new grid owner; anything tagged with an older number is ignored."""
@@ -1959,35 +2437,49 @@ class AnimeSearchWidget(QWidget):
         self._current_page += 1
         self._execute_search()
 
-    def on_search_finished(self, results):
+    def on_search_finished(self, results, more=None):
+        """Show a page of results: AniList's (`more`: whether a next page exists),
+        or a download site's own (more is None), listed when a show picked from
+        AniList had no certain match there."""
+        site = getattr(self, "_site_search", None)
         self.btn_search.setEnabled(True)
         self.btn_prev_page.setEnabled(self._current_page > 1)
         self.lbl_page.setText(f"Page {self._current_page}")
-        
+
         if not results:
             self.lbl_status.setText("")
             if self._current_page > 1:
                 self._show_state("😕", "No more results", "You've reached the end of the results.")
+            elif site:
+                self._show_state("😕", "No results", f"{site_display_name(site[0])} has nothing for "
+                                 f"“{site[1]}”. Search again to go back to all shows.")
             else:
-                self._show_state("😕", "No results", "Try a different title, or switch website above.")
+                self._show_state("😕", "No results", "Try another title, or its English name.")
             self.btn_next_page.setEnabled(False)
             self.paginator_container.show()
+            self.btn_torrent.setVisible(bool(site) and self._torrent_for is not None)
             return
-            
-        domain = self._current_domain()
-        max_per_page = 24 if "witanime" in domain else 20
-        self.btn_next_page.setEnabled(len(results) >= max_per_page)
-        
+
+        if more is None:
+            more = len(results) >= (24 if "witanime" in (site[0] if site else "") else 20)
+        self.btn_next_page.setEnabled(more)
         self.paginator_container.show()
 
         # Completely reveal the grid UI
         self.spinner.setVisible(False)
         self.placeholder.hide()
         self.grid_host.show()
-        
+
         n = len(results)
-        self.lbl_status.setText(f"{n} result{'s' if n != 1 else ''} on this page · click a card to load it.")
-        
+        if site:
+            self._site_domain = site[0]
+            self.lbl_status.setText(f"Pick the show on {site_display_name(site[0])}")
+            self.lbl_query.setText("")
+        else:
+            self.lbl_status.setText(f"{n} result{'s' if n != 1 else ''}")
+            self.lbl_query.setText(f"for “{self._query}”" if self._query else "")
+        self.btn_torrent.setVisible(bool(site) and self._torrent_for is not None)
+
         # Start from an empty grid, whatever was there. Belt and braces with the
         # generation check: results are only ever appended below.
         pending = getattr(self, "_pending_covers", {})
@@ -2000,19 +2492,35 @@ class AnimeSearchWidget(QWidget):
         # grid position map O(N^2) every time a widget is added. By adding them synchronously
         # during one turn of the event loop, FlowLayout calculates ONCE, rather than calculating
         # 24 separate times spread over 5 seconds across timers!
+        from utils.config import get_watchlist
+        followed = followed_links(results, get_watchlist())
         self.grid.setEnabled(False)
         for r in results:
-            card = AnimeResultCard(clean_title(r["title"]), r["link"], r["cover"], followable=True)
+            from_anilist = "names" in r
+            card = AnimeResultCard(clean_title(r["title"]), r["link"], r["cover"], followable=True,
+                                   meta=r.get("meta", ""), movie=r.get("movie"),
+                                   followed=r["link"] in followed)
+            if r.get("english") and r["english"].lower() != r["title"].lower():
+                card.setToolTip(f"{r['title']}\n{r['english']}")
             self._cards[r["link"]] = card
-            
+
             # A cover that arrived before this card was built is waiting for it.
             early = self._pending_covers.pop(r["link"], "")
             if early:
                 card.set_cover(early)
-                
-            card.selected.connect(self.on_result_selected)
-            card.follow.connect(self._on_follow)
-            card.watch_later.connect(self._on_watch_later)
+
+            if from_anilist:
+                card.selected.connect(lambda _t, _h, c, r=r: self._pick(r, "download", c))
+                card.follow.connect(lambda _t, _h, c, r=r: self._pick(r, "follow", c))
+                card.watch_later.connect(lambda _t, _h, c, r=r: self._pick(r, "later", c))
+            else:
+                # A site's own results, listed for a show picked from AniList: the
+                # one picked here is that show (its id was dropped: no torrent
+                # profile took the site, the new profile didn't know its show).
+                aid = (self._torrent_for or {}).get("id") if site else None
+                card.selected.connect(lambda t, h, c, aid=aid: self.on_result_selected(t, h, c, anilist_id=aid))
+                card.follow.connect(self._on_follow)
+                card.watch_later.connect(self._on_watch_later)
             self.grid.addWidget(card)
         self.grid.setEnabled(True)
 
@@ -2034,27 +2542,323 @@ class AnimeSearchWidget(QWidget):
         # (still reading "Page 3") invites paging through results that are not there.
         self.paginator_container.hide()
         self.lbl_status.setText("")
-        self._show_state("⚠️", "Search failed",
-                         friendly_browser_error(msg, self._current_domain()))
+        site = getattr(self, "_site_search", None)
+        # AniList's message already says what to do (core/anilist_search._problem).
+        text = friendly_browser_error(msg, site[0]) if site else msg
+        self._show_state("⚠️", "Search failed", text)
+
+    def _mark_followed(self, _title, url, _domain, _cover, replaces=""):
+        """A show was followed from here: fill its card's heart (its card is
+        keyed by the AniList page it replaces, or by its own page)."""
+        for link in (replaces, url):
+            card = getattr(self, "_cards", {}).get(link) if link else None
+            if card is not None:
+                card.set_followed(True)
 
     def _on_follow(self, title, href, cover):
-        # Hand off to the Watchlist tab (via the main window), using the current site.
-        self.follow_signal.emit(title, href, self._current_domain(), cover)
+        # Hand off to the Watchlist tab (via the main window), with the page's site.
+        self.follow_signal.emit(title, href, self._site_domain, cover, "")
 
     def _on_watch_later(self, title, href, cover):
-        self.watch_later_signal.emit(title, href, self._current_domain(), cover)
+        self.watch_later_signal.emit(title, href, self._site_domain, cover, "")
+
+    # ---- a show picked from AniList ----
+    def _pick(self, result, action, cover):
+        """Download ("download"), follow ("follow") or add to the Library
+        ("later") a show picked from AniList. The torrents come first: seeded,
+        the show is taken from them at once -- its torrent profile, or kept by
+        its AniList page -- and its download site is looked up in the background
+        as the backup (_attach_site). Not on torrent, its site page is found
+        first, as before (_pick_on_sites). Download takes over the grid while it
+        looks; the other two keep the results up."""
+        names = result.get("names") or [result["title"]]
+        key = (result["link"], action)                 # its site lookup (_pick_on_sites)
+        asking = (result["link"], action, "torrent first")
+        looking = self._looking
+        if action != "download" and (key in looking or asking in looking):
+            return                          # the heart pressed twice: one lookup is enough
+        title = result["title"]
+        if action == "download":
+            with config_lock:
+                existing = profile_for_anilist(sites_data, result.get("id"), names)
+            if existing:
+                self._open_profile_for(result, existing)
+                return
+            self.lbl_status.setText("")
+            self._show_state("", f"Finding “{title}”…", "Looking for it on the torrent sites…", busy=True)
+            self.paginator_container.hide()
+            self._interrupt_grid()
+            gen = self._next_generation()
+            ok = lambda g=gen: self._is_current(g)  # noqa: E731
+        else:
+            InfoBar.info("Finding it", f"Looking for “{title}” on the torrent sites…",
+                         position=InfoBarPosition.TOP, duration=2500, parent=self.window())
+            ok = lambda: True  # noqa: E731
+        looking.add(asking)
+        th = TorrentCheckThread(names)
+        th.background = action != "download"
+        th.finished.connect(lambda: looking.discard(asking))
+        th.answered.connect(lambda seeded, problem: ok() and self._torrent_first(result, action, cover,
+                                                                                 seeded, problem))
+        self._track(th)
+        th.start()
+
+    def _torrent_first(self, result, action, cover, seeded, problem):
+        if seeded:
+            if action == "download":
+                self._take_from_torrents(result)
+            else:
+                self._keep_by_anilist(result, action, cover)
+            return
+        # Not on torrent (or nobody answered): its download site, as before.
+        self._pick_on_sites(result, action, cover, torrent=(seeded, problem))
+
+    def _open_profile_for(self, result, name):
+        """The show already has a profile (made from Search, or downloaded from
+        its site before): that one opens, its range widened to what's out."""
+        last = int(result.get("last_ep") or 1)
+        with config_lock:
+            data = sites_data.get(name) or {}
+            set_episode_bounds(data, 1, last)
+            new_range = extend_to_new_episodes(data, last)
+            if result.get("id") and not data.get("anilist_id"):
+                data["anilist_id"] = result["id"]
+        save_config()
+        msg = (f"You already have a profile for this show, so '{name}' was opened."
+               + (f" Its range was set to the new episodes: {new_range}." if new_range else ""))
+        self._go_to_profile(name, msg, created=False)
+
+    def _take_from_torrents(self, result):
+        """Seeded: the show's torrent profile, now; its site in the background."""
+        title = result["title"]
+        name, created, new_range = open_or_create_torrent_profile(
+            title, result.get("names") or [title], result.get("id"), result.get("last_ep"))
+        if created:
+            msg = (f"'{name}' created with {result.get('last_ep') or 1} episode(s). Its episodes come "
+                   f"from torrents; {self._sites()} is the backup once it's found there.")
+        else:
+            msg = (f"You already have a profile for this show, so '{name}' was opened instead of making "
+                   f"a copy. {f'Its range was set to the new episodes: {new_range}.' if new_range else ''}"
+                   ).strip()
+        self._go_to_profile(name, msg, created=created)
+        with config_lock:
+            has_site = bool(((sites_data.get(name) or {}).get("url") or "").strip())
+        if not has_site:                     # an older profile may have its site already
+            self._attach_site(result, profile=name)
+
+    def _keep_by_anilist(self, result, action, cover):
+        """Seeded: followed / saved by its AniList page now (checked there and on
+        the torrents); it moves to its site page once that's found."""
+        from core.anilist_search import DOMAIN
+        signal = self.follow_signal if action == "follow" else self.watch_later_signal
+        signal.emit(result["title"], result["link"], DOMAIN, cover, "")
+        if not kept_on_a_site(result.get("id"), action):
+            self._attach_site(result, action=action, cover=cover)
+
+    def _attach_site(self, result, profile=None, action=None, cover=None):
+        """Look the show's download site up in the background (SiteBackupThread):
+        a torrent profile takes its episode link as the backup; a followed or
+        saved show moves to its page, still checked on AniList first."""
+        names = result.get("names") or [result["title"]]
+        key = (result["link"], action or "download", "site")
+        if key in self._looking:
+            return
+        self._looking.add(key)
+        th = SiteBackupThread(names)
+        th.background = True                 # not stopped by a new search
+        th.finished.connect(lambda: self._looking.discard(key))
+
+        def found(title, link, domain, template, max_ep, first_ep):
+            if profile:
+                if template:
+                    give_site_to_torrent_profile(profile, template, domain, max_ep or None, first_ep)
+                return
+            signal = self.follow_signal if action == "follow" else self.watch_later_signal
+            signal.emit(title, link, domain, cover, result["link"])
+        th.found.connect(found)
+        self._track(th)
+        th.start()
+
+    def _pick_on_sites(self, result, action, cover, torrent=None):
+        """Find `result`'s page on a download site, then download, follow or add
+        it as before. `torrent`: (seeded, problem) when the torrents were asked
+        already, so they aren't asked again when no site has it either."""
+        names = result.get("names") or [result["title"]]
+        key = (result["link"], action)
+        looking = self._looking
+        th = SiteLookupThread(names, background=action != "download")
+        if action == "download":
+            self.lbl_status.setText("")
+            self._show_state("", f"Finding “{result['title']}”…",
+                             "Looking for it on the download sites…", busy=True)
+            self._interrupt_grid()
+            gen = self._next_generation()
+            ok = lambda g=gen: self._is_current(g)  # noqa: E731
+        else:
+            InfoBar.info("Finding it", f"Looking for “{result['title']}” on the download sites…",
+                         position=InfoBarPosition.TOP, duration=2500, parent=self.window())
+            ok = lambda: True  # noqa: E731
+        looking.add(key)
+        th.finished.connect(lambda: looking.discard(key))
+        th.found.connect(lambda title, href, domain: ok() and self._picked(action, title, href, domain, cover,
+                                                                                        result))
+        th.missing.connect(lambda domain, query, down: ok() and self._not_on_sites(result, action, domain,
+                                                                                    query, down, cover, torrent))
+        self._track(th)
+        th.start()
+
+    def _picked(self, action, title, href, domain, cover, result=None):
+        if action == "download":
+            # The grid's site from now on: the season cards and the profile use it.
+            self._site_domain = domain
+            self.on_result_selected(title, href, cover, anilist_id=(result or {}).get("id"))
+        elif action == "follow":
+            # Its own site, not the grid's: a follow finishing in the background
+            # must not switch the site of season cards shown meanwhile.
+            self.follow_signal.emit(title, href, domain, cover, (result or {}).get("link", ""))
+        else:
+            self.watch_later_signal.emit(title, href, domain, cover, (result or {}).get("link", ""))
+
+    @staticmethod
+    def _sites():
+        return " or ".join(site_display_name(d) for d in SUPPORTED_SITES)
+
+    def _not_on_sites(self, result, action, domain, query, down=False, cover=None, torrent=None):
+        """No certain match on any site. A site that returned something lists its
+        own results to pick from, with the torrent way beside them; none at all
+        (or no site answering, `down`) goes to the torrents. A follow or Library
+        add with no site at all is kept by its AniList page, checked and
+        downloaded from torrents (_follow_by_torrent). `torrent`: (seeded,
+        problem) when the torrents were asked already -- their answer stands."""
+        title = result["title"]
+        if torrent is not None and not domain:
+            seeded, problem = torrent
+            if action != "download":
+                if not down:
+                    self._follow_answer(result, action, cover, seeded, problem)
+                    return
+            else:
+                self._torrent_answer(result, seeded, problem, down)
+                return
+        if action != "download":
+            if domain:
+                InfoBar.warning("Pick it first", f"Couldn't tell which show on {site_display_name(domain)} "
+                                f"is “{title}”. Press Download to pick it from that site's results.",
+                                position=InfoBarPosition.TOP, duration=6000, parent=self.window())
+            elif down:
+                # It may well be on a site that's down: kept by torrent, it would
+                # never be read from that site's page.
+                InfoBar.warning("Couldn't reach the download sites",
+                                f"Couldn't reach {self._sites()} to find “{title}”. Check your "
+                                "connection and try again.",
+                                position=InfoBarPosition.TOP, duration=6000, parent=self.window())
+            else:
+                self._follow_by_torrent(result, action, cover)
+            return
+        if not domain:
+            self._by_torrent(result, down)
+            return
+        self._torrent_for = result
+        self._current_page = 1
+        self._site_search = (domain, query)
+        self._execute_search()
+
+    # ---- a show no site has: torrents ----
+    def _follow_by_torrent(self, result, action, cover):
+        """Follow `result` ("follow") or add it to the Library ("later") by its
+        AniList page, once a torrent seeds its first episode. In the background,
+        like the site lookup before it: the results stay up."""
+        key = (result["link"], action, "torrent")
+        if key in self._looking:
+            return
+        self._looking.add(key)
+        th = TorrentCheckThread(result.get("names") or [result["title"]])
+        th.background = True                 # not stopped by a new search
+        th.finished.connect(lambda: self._looking.discard(key))
+        th.answered.connect(lambda seeded, problem: self._follow_answer(result, action, cover,
+                                                                        seeded, problem))
+        self._track(th)
+        th.start()
+
+    def _follow_answer(self, result, action, cover, seeded, problem):
+        from core.anilist_search import DOMAIN
+        title = result["title"]
+        what = "followed" if action == "follow" else "added to the Library"
+        if problem:
+            InfoBar.warning("Couldn't check the torrent sites",
+                            f"“{title}” isn't on {self._sites()}, and Nyaa and Torrentio didn't answer, "
+                            f"so it wasn't {what}. Try again in a few minutes.",
+                            position=InfoBarPosition.TOP, duration=7000, parent=self.window())
+            return
+        if not seeded:
+            InfoBar.warning("Nowhere to download it from",
+                            f"“{title}” isn't on {self._sites()}, and no torrent has its first episode, "
+                            f"so it wasn't {what}.",
+                            position=InfoBarPosition.TOP, duration=7000, parent=self.window())
+            return
+        signal = self.follow_signal if action == "follow" else self.watch_later_signal
+        signal.emit(title, result["link"], DOMAIN, cover, "")
+
+    def _torrent_instead(self):
+        if self._torrent_for is not None:
+            self._by_torrent(self._torrent_for)
+
+    def _by_torrent(self, result, down=False):
+        """Look for `result` on the torrent sites; seeded, it gets a profile that
+        downloads from them (open_or_create_torrent_profile)."""
+        title = result["title"]
+        self.lbl_status.setText("")
+        why = (f"Couldn't reach {self._sites()}, so trying torrents." if down else
+               f"It isn't on {self._sites()}, so torrents are the way to get it.")
+        self._show_state("", f"Looking for “{title}” on torrent sites…", why, busy=True)
+        self.paginator_container.hide()
+        self._interrupt_grid()
+        gen = self._next_generation()
+        th = TorrentCheckThread(result.get("names") or [title])
+        th.answered.connect(lambda seeded, problem, g=gen: self._is_current(g)
+                            and self._torrent_answer(result, seeded, problem, down))
+        self._track(th)
+        th.start()
+
+    def _torrent_answer(self, result, seeded, problem, down=False):
+        title = result["title"]
+        if problem:
+            self._show_state("⚠️", "Couldn't check the torrent sites",
+                             f"Nyaa and Torrentio didn't answer ({problem}). Try again in a few minutes.")
+            return
+        if not seeded:
+            if down:
+                text = (f"Couldn't reach {self._sites()}, and no torrent has “{title}”. "
+                        "Check your connection and try again.")
+            else:
+                text = (f"“{title}” isn't on {self._sites()}, and no torrent has its first episode, "
+                        "so there's nowhere to download it from yet.")
+            self._show_state("⚠️", "Nowhere to download it from", text)
+            return
+        name, created, new_range = open_or_create_torrent_profile(
+            title, result.get("names") or [title], result.get("id"), result.get("last_ep"))
+        if created:
+            msg = (f"'{name}' created with {result.get('last_ep') or 1} episode(s). It isn't on "
+                   f"{self._sites()}, so its episodes come from torrents.")
+        else:
+            msg = (f"You already have a profile for this show, so '{name}' was opened instead of making "
+                   f"a copy. {f'Its range was set to the new episodes: {new_range}.' if new_range else ''}"
+                   ).strip()
+        self._go_to_profile(name, msg, created=created)
 
     # ---- handoff ----
-    def on_result_selected(self, title, href, cover_path=""):
+    def on_result_selected(self, title, href, cover_path="", anilist_id=None):
         self.lbl_status.setText("")
+        # Picked from AniList: the show's torrent profile, if it was got by
+        # torrent before turning up on this site, takes the site (single season).
+        self._pending_anilist = anilist_id
         self._show_state("", f"Loading “{title}”…", "Detecting episodes and seasons…", busy=True)
         self._pending_title = title
         self._pending_cover = cover_path
         self._pending_href = href     # season cards follow the parent anime page
         # Loading an anime takes over the grid too: a search still running must not
         # drop its cards on top of the season list, nor this load on a new search.
-        for t in self._threads:
-            t.requestInterruption()
+        self._interrupt_grid()
         gen = self._next_generation()
         th = AnimeDetailsThread(href)
         th.finished.connect(lambda e, g=gen: self._is_current(g) and self.on_details_finished(e))
@@ -2070,7 +2874,8 @@ class AnimeSearchWidget(QWidget):
         if len(entries) == 1:
             e = entries[0]
             self._open_or_create_profile(title, e["template"], e.get("max_ep", 1),
-                                         e.get("first_ep", 1))
+                                         e.get("first_ep", 1),
+                                         anilist_id=getattr(self, "_pending_anilist", None))
             return
         # Multiple seasons -> show each as its own result card to pick from.
         self._show_season_cards(title, entries)
@@ -2078,7 +2883,8 @@ class AnimeSearchWidget(QWidget):
     def _show_season_cards(self, title, entries):
         self.clear_grid()
         self._show_results()
-        self.lbl_status.setText(f"'{title}' has {len(entries)} seasons — pick one to load.")
+        self.lbl_status.setText(f"{title}: {len(entries)} seasons")
+        self.lbl_query.setText("")
         default_cover = getattr(self, "_pending_cover", "")
         parent_href = getattr(self, "_pending_href", "")
         
@@ -2105,10 +2911,31 @@ class AnimeSearchWidget(QWidget):
     def _load_season(self, name, template, max_ep, first_ep=1):
         self._open_or_create_profile(name, template, max_ep, first_ep)
 
-    def _open_or_create_profile(self, name, template, max_ep, first_ep=1):
-        """Open the profile that already downloads this anime, or create one."""
+    def _open_or_create_profile(self, name, template, max_ep, first_ep=1, anilist_id=None):
+        """Open the profile that already downloads this anime, or create one. A
+        show got by torrent before it was on a site (`anilist_id`): its torrent
+        profile takes the site, and its folder and episodes stay where they are."""
         existing, new_range = open_existing_profile(template, max_ep, first_ep)
+        if not existing and anilist_id:
+            with config_lock:
+                held = torrent_profile_for(sites_data, anilist_id)
+            if held and give_site_to_torrent_profile(held, template, self._site_domain, max_ep, first_ep):
+                with config_lock:
+                    new_range = extend_to_new_episodes(sites_data[held], max_ep)
+                save_config()
+                self._go_to_profile(held, f"'{held}' downloaded it from torrents. It's on "
+                                          f"{site_display_name(self._site_domain)} now, so it downloads "
+                                          "from there too, into the same folder."
+                                          + (f" Its range was set to the new episodes: {new_range}."
+                                             if new_range else ""), created=False)
+                return held
         if existing:
+            if anilist_id:
+                with config_lock:
+                    data = sites_data.get(existing)
+                    if isinstance(data, dict) and not data.get("anilist_id"):
+                        data["anilist_id"] = int(anilist_id)
+                save_config()
             if new_range:
                 note = (f"It now has {max_ep} episodes, so its range was set to the new "
                         f"ones: {new_range}.")
@@ -2119,7 +2946,7 @@ class AnimeSearchWidget(QWidget):
                                           f"{note}".strip(),
                                 created=False)
             return existing
-        created = self._create_profile(name, template, max_ep, first_ep=first_ep)
+        created = self._create_profile(name, template, max_ep, first_ep=first_ep, anilist_id=anilist_id)
         self._go_to_profile(created, f"'{created}' created with {max_ep} episode(s). Head to the Downloader.")
         return created
 
@@ -2140,24 +2967,31 @@ class AnimeSearchWidget(QWidget):
         self.profile_created_signal.emit(name)
 
     def on_details_error(self, msg):
-        friendly = friendly_browser_error(msg, self._current_domain())
+        friendly = friendly_browser_error(msg, self._site_domain)
         self.lbl_status.setText("")
         self._show_state("⚠️", "Couldn't load this title", friendly)
         InfoBar.error("Detection Failed", friendly,
                       position=InfoBarPosition.TOP, duration=5000, parent=self.window())
 
-    def _create_profile(self, name, url_template, max_ep, domain=None, first_ep=1):
+    def _create_profile(self, name, url_template, max_ep, domain=None, first_ep=1, anilist_id=None):
         if domain is None:
-            domain = self._current_domain()
-        return create_profile(name, url_template, max_ep, domain, first_ep)
+            domain = self._site_domain
+        return create_profile(name, url_template, max_ep, domain, first_ep, anilist_id=anilist_id)
 
     def _show_state(self, icon, title, subtitle="", busy=False):
         """Show the centered placeholder (idle/loading/empty/error); hide the grid."""
         self.clear_grid()
+        if hasattr(self, "lbl_query"):
+            self.lbl_query.setText("")
+        if hasattr(self, "btn_torrent"):
+            self.btn_torrent.hide()
         self.grid_host.hide()
         self.spinner.setVisible(busy)
-        self.ph_icon.setText("" if busy else icon)
-        self.ph_icon.setVisible(not busy)
+        # The state's icon, drawn: the callers still name it by its emoji.
+        from ui import theme as t
+        glyph = {"🔍": FIF.SEARCH, "⚠️": FIF.INFO, "✅": FIF.ACCEPT}.get(icon)
+        self.ph_icon.set_icon(t.tinted(glyph) if glyph else None)
+        self.ph_icon.setVisible(not busy and glyph is not None)
         self.ph_title.setText(title)
         self.ph_sub.setText(subtitle)
         self.ph_sub.setVisible(bool(subtitle))
