@@ -8,6 +8,7 @@ workflow stamps the "Unreleased" section with the version before it builds.
     ## 5.2.0 — 2026-11-03            a version section
     ### 📰 New: Anime news tab        a feature: its emoji, its title
     <!-- app: Short and plain. -->    what the window says about it (hidden on GitHub)
+    <!-- picture: news.jpg -->        its picture there, from assets/whats_new (optional)
     - **Bold** and `code` lines,      its points, the details (continuation lines
       wrapped onto more lines.        are indented)
 
@@ -79,6 +80,7 @@ def _split_emoji(title):
 
 
 _SUMMARY = re.compile(r"^<!--\s*app:\s*(.*?)\s*-->$", re.S)
+_PICTURE = re.compile(r"^<!--\s*picture:\s*(.*?)\s*-->$", re.S)
 # A list item: "- ", "* ", "+ ", or numbered, "1. " / "1) ".
 _BULLET = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
 
@@ -92,24 +94,29 @@ def _first_sentence(rich):
 
 
 def features(body):
-    """A version section's features: [{"emoji", "title", "summary", "points"}]
-    (summary and points as rich text). Points before the first '###' become one
-    untitled feature."""
+    """A version section's features: [{"emoji", "title", "summary", "points",
+    "picture"}] (summary and points as rich text; picture a file name or "").
+    Points before the first '###' become one untitled feature."""
     out = []
 
     def add(emoji, title, lines):
-        points, current, summary = [], None, ""
+        points, current, summary, picture = [], None, "", ""
         comment = None            # an HTML comment's lines while it is open
         for line in lines:
             stripped = line.strip()
             # Comments are hidden on GitHub, so never shown here either; an "app:"
-            # one, on one line or several, is the feature's short version.
+            # one, on one line or several, is the feature's short version, and a
+            # "picture:" one names its picture.
             if comment is not None or stripped.startswith("<!--"):
                 comment = (comment or []) + [stripped]
                 if "-->" in stripped:
-                    m = _SUMMARY.match(" ".join(comment))
+                    text = " ".join(comment)
+                    m = _SUMMARY.match(text)
                     if m:
                         summary = _inline(m.group(1))
+                    m = _PICTURE.match(text)
+                    if m:
+                        picture = m.group(1)
                     comment = None
                 continue
             if not stripped:
@@ -126,7 +133,7 @@ def features(body):
                 points.append(current)
         if title or points:
             rich = [_inline(" ".join(p)) for p in points]
-            out.append({"emoji": emoji, "title": title, "points": rich,
+            out.append({"emoji": emoji, "title": title, "points": rich, "picture": picture,
                         "summary": summary or (html.escape(_first_sentence(rich[0]), quote=False)
                                                if rich else "")})
 

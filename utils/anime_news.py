@@ -560,8 +560,67 @@ def move_show(old_url, new_url):
         if old_url not in data["shows"] or new_url in data["shows"]:
             return False
         data["shows"][new_url] = data["shows"].pop(old_url)
+        pins = data.get("pinned") or {}
+        if old_url in pins and new_url not in pins:
+            pins[new_url] = pins.pop(old_url)
         _save(data)
         return True
+
+
+# ------------------------------------------------------------------ pinned
+# A Library anime finished with no next season out yet (ui/next_season.py) is
+# pinned: its row leads the tab under "Waiting for next season" until a later
+# season is out. {"pinned": {library url: {"since": time, "after": AniList id of
+# the season finished, or None}}}
+
+def pinned():
+    """{library url: pin} of the anime waiting for their next season."""
+    pins = load().get("pinned")
+    return {u: p for u, p in pins.items() if isinstance(p, dict)} if isinstance(pins, dict) else {}
+
+
+def pin(url, after=None):
+    """Pin a Library anime until its next season is out. Raises NewsError when
+    the file can't be written. The news it had then is kept ("key"): only news
+    since can end the wait."""
+    with _lock:
+        data = _load()
+        _writable(data)
+        pins = data.get("pinned") if isinstance(data.get("pinned"), dict) else {}
+        state = ((data["shows"].get(url) or {}).get("state") or {})
+        pins[url] = {"since": time.time(), "after": int(after) if after else None,
+                     "key": state.get("key") or ""}
+        data["pinned"] = pins
+        _save(data)
+
+
+def unpin(*urls):
+    """Unpin these; True when any was pinned."""
+    with _lock:
+        data = _load()
+        pins = data.get("pinned") if isinstance(data.get("pinned"), dict) else {}
+        gone = [u for u in urls if pins.pop(u, None) is not None]
+        if gone:
+            data["pinned"] = pins
+            _save(data)
+        return bool(gone)
+
+
+def pin_settled(pin_, record):
+    """Is the wait over: news since the pin says a season after the one finished
+    is out (airing, or already ended)? Announced, not checked yet, or the news
+    it had when pinned: still waiting -- a match that already pointed past the
+    season finished (a sequel AniList doesn't link) never ends it on its own. A
+    pin that doesn't know which season was finished ends when a season airs."""
+    pin_ = pin_ or {}
+    state = (record or {}).get("state") or {}
+    kind = state.get("kind")
+    if kind not in (AIRING, FINISHED, WAITING, PAUSED) or state.get("key") == pin_.get("key"):
+        return False
+    after = pin_.get("after")
+    if after:
+        return bool(state.get("anilist_id")) and state.get("anilist_id") != after
+    return kind == AIRING
 
 
 def check_show(title, record, fetch=post, gap=REQUEST_GAP):

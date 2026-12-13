@@ -1337,9 +1337,23 @@ class OpensMaximizedTests(unittest.TestCase):
         sizes = []
         self._show(w, sizes)
         area = w.screen().availableGeometry()
-        full = QRect(area.topLeft(), area.size().expandedTo(w.minimumSize()))   # offscreen: 800 px wide
-        self.assertEqual([full], sizes)                                   # full size at the first paint
+        full = area.size().expandedTo(w.minimumSize())                    # offscreen: 800 px wide
+        self.assertEqual([full], [s.size() for s in sizes])               # full size at the first paint
+        self.assertEqual(area.topLeft(), w.pos())                         # on the screen it was on
         self.assertEqual(QRect(100, 100, 1000, 700), w.restore_rect())    # close saves the saved size
+
+    def test_maximized_start_moves_and_resizes_not_set_geometry(self):
+        """setGeometry() before the maximize left Qt with the client rect it set
+        (14 px high, 16 tall) once Windows maximized the frameless window: the
+        right edge stopped 8 px short and the desktop showed (2026-12-12). Checked
+        on Windows; offscreen can't maximize, so the call is what's checked."""
+        from unittest import mock
+        from PyQt6.QtCore import QRect
+        w = self._window(True)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        with mock.patch.object(w, "setGeometry") as set_geometry:
+            self._show(w)
+        set_geometry.assert_not_called()
 
     def test_the_first_restore_goes_back_to_the_saved_size(self):
         from PyQt6.QtCore import QEvent, QRect
@@ -1396,6 +1410,27 @@ class OpensMaximizedTests(unittest.TestCase):
         self._mouse(w, "release", *corner)
         self.assertEqual([1], clicked)
         self.assertEqual((None, None), w.edge_target(QPointF_(w.width() / 2, w.height() / 2)))
+
+    def test_an_edge_click_nothing_takes_comes_back_once(self):
+        """The edge pixel's widget doesn't take the click (a page, a label): Qt
+        hands it back up to the window, which forwarded it again, and again,
+        until Python ran out of stack (RecursionError, 2026-12-12)."""
+        import sys
+        from unittest import mock
+        from PyQt6.QtCore import QRect
+        w = self._window(False)
+        w.setGeometry(QRect(100, 100, 1000, 700))
+        self._show(w)
+        edge = (w.width() / 2, w.height() - 0.5)          # the bottom edge, mid-way
+        child = w.edge_target(QPointF_(*edge))[0]
+        self.assertIsNotNone(child)
+        self.assertIsNot(child, w.titleBar.closeBtn)
+        errors = []
+        # Not PyQt's default hook: with it, an error in a Qt callback aborts the run.
+        with mock.patch.object(sys, "excepthook", lambda *e: errors.append(e[1])):
+            for kind in ("press", "release"):
+                self._mouse(w, kind, *edge)
+        self.assertEqual([], [type(e).__name__ for e in errors])
 
     def test_the_corner_pixel_lights_the_close_button(self):
         from PyQt6.QtCore import QEvent, QRect

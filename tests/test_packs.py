@@ -285,6 +285,31 @@ class BorrowedArabicTests(unittest.TestCase):
         self.assertTrue(any("q=" in c for c in calls))
         self.assertFalse(any("id=5" in c for c in calls))                      # One Piece: not the show
 
+    def test_the_release_seen_with_arabic_is_asked_for_by_hash_first(self):
+        """A release picked without Arabic: the one the list showed with it lends
+        its track, looked up by info hash; one AnimeTosho doesn't know (404) is
+        skipped, and a release read by hash isn't read again in the search."""
+        get, calls = self.fake()
+        files = {"id": 9, "files": [
+            {"filename": "[Erai-raws] Kaguya - 05 [1080p].mkv", "size": 9, "attachments": [
+                {"type": "subtitle", "info": {"language_code": "ara", "format": "ASS"}, "url": "https://s/ara.xz"}]}]}
+
+        def by_hash(url, timeout=None):
+            if "btih=" + "aa" * 20 in url:
+                calls.append(url)
+                raise torrent.TorrentError("HTTP 404")
+            if "btih=" + "bb" * 20 in url:
+                calls.append(url)
+                return json.dumps(files).encode()
+            return get(url, timeout)
+        donors = [("AA" * 20, "[Gone] Kaguya - 05 [ARA]"),
+                  ("bb" * 20, "[Erai-raws] Kaguya - 01 ~ 12 [1080p][BATCH][ENG][ARA]")]
+        got = animetosho.arabic_subtitles(["Kaguya-sama wa Kokurasetai"], 1, 5, by_hash, donors=donors)
+        self.assertEqual([(self.ASS, ".ass")], got)
+        asked = list(dict.fromkeys(c.split("&")[-1] for c in calls if "btih=" in c))   # (both mirrors on a 404)
+        self.assertEqual(["btih=" + "aa" * 20, "btih=" + "bb" * 20], asked)
+        self.assertFalse(any("show=torrent&id=9" in c for c in calls))          # not read twice
+
     def test_nothing_reachable_is_no_error(self):
         def down(url, timeout=None):
             raise torrent.TorrentError("offline")

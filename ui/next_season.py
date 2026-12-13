@@ -1,0 +1,244 @@
+"""After a season is finished: offer the next one, or pin the anime on Anime news.
+
+The Library moves an anime to Completed when its last episode is watched and the
+season is over, and marks it to be looked at (utils/watch_later.next_season_due).
+NextSeason, owned by the window, looks every few seconds; when the user isn't
+busy (no download running, mpv.net closed, no dialog open, the window on screen)
+it asks AniList about the oldest one in the background (core/next_season.resolve):
+
+  * the next season is out: "Start watching" puts it in the Downloader, the way
+    Download on its Search result does (torrents first, then the sites); "Not
+    now" leaves it;
+  * no next season out yet: the anime is pinned at the top of Anime news under
+    "Waiting for next season", with a note saying so;
+  * the next season is already in the Downloader or the Library: nothing.
+
+Each finished anime is asked about once. AniList not answering tries again later.
+"""
+import time
+
+from PyQt6.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QImage
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
+
+from qfluentwidgets import InfoBar, InfoBarPosition, MessageBoxBase, PushButton
+
+from ui import theme as t
+
+POLL_MS = 15 * 1000               # how often finished anime are looked for
+RETRY_SECONDS = 30 * 60           # AniList didn't answer: asked again after this
+POSTER_W, POSTER_H = 104, 148
+
+
+def _download(url, timeout=10):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "AutoEpisodesDownloader"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+class LookupThread(QThread):
+    """core/next_season.resolve for one Library entry, and the next season's
+    cover when it is out."""
+    done = pyqtSignal(dict, dict, object)        # entry, answer, cover (QImage or None)
+    failed = pyqtSignal(dict, str)               # entry, why
+
+    def __init__(self, entry, resolve=None, download=_download):
+        super().__init__()
+        self.entry = entry
+        self._resolve = resolve
+        self._download = download
+
+    def run(self):
+        from core import next_season as ns
+        from utils import anime_news, watch_later as wl
+        from utils.config import config_lock, sites_data
+        try:
+            record = anime_news.load()["shows"].get(self.entry.get("url"))
+            with config_lock:
+                profiles = dict(sites_data)
+            answer = (self._resolve or ns.resolve)(self.entry, record, profiles, wl.entries())
+        except Exception as e:
+            self.failed.emit(self.entry, str(e))
+            return
+        cover = None
+        media = answer.get("media") or {}
+        address = (media.get("coverImage") or {}).get("extraLarge") or (media.get("coverImage") or {}).get("large")
+        if answer.get("kind") == ns.OUT and address:
+            try:
+                image = QImage.fromData(self._download(address))
+                cover = None if image.isNull() else image
+            except Exception:
+                cover = None
+        self.done.emit(self.entry, answer, cover)
+
+
+def season_words(entry_title, media, episodes):
+    """(heading, body) for the dialog."""
+    from core.anilist_search import result
+    name = result(media)["title"]
+    if episodes is None:
+        count = "is airing"
+    elif (media or {}).get("status") == "RELEASING":
+        count = f"is airing, {episodes} episode{'s' if episodes != 1 else ''} out so far"
+    else:
+        count = f"is out, all {episodes} episode{'s' if episodes != 1 else ''}"
+    return ("The next season is out",
+            f"You finished {entry_title}. {name} {count}.")
+
+
+class NextSeasonDialog(MessageBoxBase):
+    """The next season of an anime just finished is out: start it?"""
+
+    def __init__(self, entry_title, media, episodes, cover=None, parent=None):
+        super().__init__(parent)
+        heading, body = season_words(entry_title, media, episodes)
+        row = QHBoxLayout()
+        row.setSpacing(22)
+        poster = QLabel()
+        poster.setFixedSize(POSTER_W, POSTER_H)
+        if cover is not None and not cover.isNull():
+            from ui.styles import rounded_from_image
+            poster.setPixmap(rounded_from_image(cover, POSTER_W, POSTER_H, 12))
+        else:
+            from ui.styles import placeholder_poster
+            poster.setPixmap(placeholder_poster(POSTER_W, POSTER_H, 12))
+        poster.setStyleSheet("background: transparent;")
+        row.addWidget(poster, 0, Qt.AlignmentFlag.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(10)
+        self.heading = t.label(heading, 24, 800)
+        text.addWidget(self.heading)
+        self.body = t.label(body, 15, 400, t.TEXT, wrap=True)
+        text.addWidget(self.body)
+        self.how = t.label("Start watching puts it in the Downloader as an anime of its own, "
+                           "in its own folder. Its episodes come from a torrent first, the "
+                           "website as a backup.", 14, 400, t.MUTED, wrap=True)
+        text.addWidget(self.how)
+        text.addStretch(1)
+        row.addLayout(text, 1)
+        self.viewLayout.addLayout(row)
+        self.widget.setMinimumWidth(560)
+        self.yesButton.setText("Start watching")
+        self.cancelButton.setText("Not now")
+
+
+class NextSeason(QObject):
+    """Looks for anime just finished and acts on each (see the module's text).
+    `window`: the AppWindow (its tabs, its busy flags)."""
+
+    def __init__(self, window, resolve=None, is_busy=None):
+        super().__init__(window)
+        self.window = window
+        self._resolve = resolve
+        self._is_busy = is_busy
+        self._thread = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poke)
+
+    def start(self, first_ms=5000):
+        QTimer.singleShot(first_ms, self.poke)
+        self.timer.start(POLL_MS)
+
+    def stop_threads(self):
+        th = self._thread
+        return [th] if th is not None and th.isRunning() else []
+
+    # ---- when
+    def busy(self):
+        """Not now: a download running, a dialog open, mpv.net playing (the last
+        episode's credits), or the window not on screen."""
+        if self._is_busy is not None:
+            return self._is_busy()
+        w = self.window
+        if not w.isVisible() or w.isMinimized():
+            return True
+        if getattr(w, "_download_running", False) or getattr(w, "_update_busy", False) \
+                or getattr(w, "_remote_start", False):
+            return True
+        from PyQt6.QtWidgets import QApplication
+        if QApplication.activeModalWidget() is not None:
+            return True
+        if any(d.isVisible() for d in w.findChildren(MessageBoxBase)):
+            return True
+        from utils import mpvnet
+        return mpvnet.is_running()
+
+    def poke(self):
+        if self._thread is not None:
+            return
+        from utils import watch_later as wl
+        due = wl.next_season_due()
+        if not due or self.busy():
+            return
+        th = LookupThread(due[0], resolve=self._resolve)
+        th.done.connect(self._answered)
+        th.failed.connect(self._failed)
+        th.finished.connect(self._ended)
+        self._thread = th
+        th.start()
+
+    def _ended(self):
+        th, self._thread = self._thread, None
+        if th is not None:
+            th.deleteLater()
+
+    # ---- what
+    def _failed(self, entry, _why):
+        from utils import watch_later as wl
+        wl.next_season_done(entry["url"], retry_at=time.time() + RETRY_SECONDS)
+
+    def _answered(self, entry, answer, cover):
+        from core import next_season as ns
+        from utils import watch_later as wl
+        kind = answer.get("kind")
+        if kind == ns.OUT and self.busy():
+            return               # busy since it was asked: offered on a later look
+        wl.next_season_done(entry["url"])
+        if kind == ns.OUT:
+            self.offer(entry, answer, cover)
+        elif kind == ns.NOT_OUT:
+            self.pin(entry, answer)
+
+    def offer(self, entry, answer, cover=None):
+        dlg = NextSeasonDialog(entry.get("title") or "this anime", answer["media"], answer.get("episodes"),
+                               cover, self.window)
+        start = bool(dlg.exec())
+        dlg.deleteLater()
+        if start:
+            self.start_watching(answer["media"])
+        return start
+
+    def start_watching(self, media):
+        """Into the Downloader, as Download on its Search result: Search shows
+        what it's doing, then opens it in the Downloader."""
+        w = self.window
+        w.open_tab("search_interface")
+        w.search_interface.download_anilist(media)
+
+    def pin(self, entry, answer):
+        from utils import anime_news
+        title = entry.get("title") or "This anime"
+        try:
+            anime_news.pin(entry["url"], answer.get("after"))
+        except anime_news.NewsError:
+            return
+        if getattr(self.window, "news_interface", None) is not None:
+            self.window.news_interface.refresh()
+        coming = answer.get("coming") or {}
+        if coming.get("status") == "NOT_YET_RELEASED":
+            text = (f"Its next season is announced but not out yet. {title} waits at the top of "
+                    "Anime news until it is.")
+        else:
+            text = f"No next season of {title} yet. It waits at the top of Anime news until one is out."
+        bar = InfoBar.info("Finished", text, isClosable=True, position=InfoBarPosition.TOP,
+                           duration=10000, parent=self.window)
+        button = PushButton("Show")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def show():
+            bar.close()
+            self.window.open_tab("news_interface")
+        button.clicked.connect(show)
+        bar.addWidget(button)
+        return bar

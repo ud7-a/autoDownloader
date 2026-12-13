@@ -5,7 +5,9 @@ airing now, a new season coming, waiting for news, or finished. The search bar a
 the top follows an anime that isn't in the Library: it is picked on AniList and
 gets a card like the rest. A filter strip narrows the list; "Not the right anime?"
 fixes a wrong match; an airing season has "Find in Search", which searches the
-anime sites for it. The app checks once a day in the background and posts a
+anime sites for it. A Library anime finished with no next season out yet leads
+the list under "Waiting for next season" until one is (ui/next_season.py).
+The app checks once a day in the background and posts a
 Windows notification when a season is announced, gets a date or starts airing
 (AppWindow._on_news_changes).
 """
@@ -103,6 +105,17 @@ def row_order(entry, rec):
     soon = state.get("next_at") if kind == news.AIRING else None
     return (ORDER.get(kind, len(ORDER)), soon if isinstance(soon, (int, float)) else float("inf"),
             entry["title"].lower())
+
+
+def settle_pins(pins, shows, library_urls, unpin=None):
+    """The pins still waiting. Those whose Library anime is gone, or whose next
+    season is out now (anime_news.pin_settled), are unpinned. No Library at all
+    (its file unreadable for a moment) unpins nothing for being gone."""
+    over = [u for u, p in pins.items()
+            if (library_urls and u not in library_urls) or news.pin_settled(p, shows.get(u))]
+    if over:
+        (unpin or news.unpin)(*over)
+    return {u: p for u, p in pins.items() if u not in over}
 
 
 def library_shows():
@@ -655,13 +668,15 @@ class NewsRow(t.HoverRow):
     recheck = pyqtSignal(str)              # url -- check this show now
     find = pyqtSignal(str)                 # url -- look the airing season up in Search
     unfollow = pyqtSignal(str)             # url -- stop following (followed rows)
+    unpin = pyqtSignal(str)                # url -- stop waiting for its next season
     anilist = pyqtSignal(str)              # url -- open the season on AniList
     menu_opened = pyqtSignal(object)       # the ⋯ menu, open: the page waits to rebuild rows
 
-    def __init__(self, entry, record, also=(), parent=None, followed=False):
+    def __init__(self, entry, record, also=(), parent=None, followed=False, pinned=False):
         super().__init__(parent)
         self.url = entry.get("url", "")
         self.followed = followed           # this row stands for a followed anime
+        self.pinned = pinned               # waiting for its next season (ui/next_season.py)
         self.lead_followed = news.is_followed(self.url)
         state = (record or {}).get("state") or {}
         kind = state.get("kind")
@@ -775,6 +790,8 @@ class NewsRow(t.HoverRow):
         if not self.lead_followed:
             out.append((FIF.EDIT, "Not the right anime?", self.pick))
         out.append((FIF.SYNC, "Check this show", self.recheck))
+        if self.pinned:
+            out.append((FIF.UNPIN, "Stop waiting for the next season", self.unpin))
         if self.followed:
             out.append((FIF.REMOVE_FROM, "Stop following", self.unfollow))
         return out
@@ -800,6 +817,7 @@ class NewsWidget(QWidget):
         self._threads = []
         self._filter = "all"
         self._rows = []
+        self._headings = []       # "Waiting for next season" / "Other anime", when any wait
         self._group = {}          # row's url -> the entries it stands for
         self._manual = False
         self._pending = []        # followed, re-picked or re-checked while a check was running
@@ -952,6 +970,7 @@ class NewsWidget(QWidget):
         entries = tracked_shows()
         data = news.load()
         shows = data.get("shows", {})
+        pins = settle_pins(news.pinned(), shows, {e["url"] for e in entries})
         anime = [(e, others, group_record([e] + others, shows))
                  for e, others in newest_per_anime(entries, shows)]
         # Which entries each row stands for, for "Check this show" and "Stop following".
@@ -969,22 +988,37 @@ class NewsWidget(QWidget):
         when = checked_text(min((t for t in checked if t), default=0))
         self.lead.setText(self.lead_text(anime, when))
 
-        for r in self._rows:
+        for r in self._rows + self._headings:
             self.list_col.removeWidget(r)
             r.deleteLater()
-        self._rows = []
+        self._rows, self._headings = [], []
         shown = [a for a in anime if in_filter(self._filter, a[2])]
-        shown.sort(key=lambda a: row_order(a[0], a[2]))
+        waiting = {e["url"] for e, others, _r in shown if any(x["url"] in pins for x in [e] + others)}
+        # Anime finished and waiting for their next season lead, under a heading
+        # of their own; the rest follow under theirs.
+        shown.sort(key=lambda a: (a[0]["url"] not in waiting, row_order(a[0], a[2])))
+        headings = {}
+        if waiting:
+            headings[shown[0][0]["url"]] = "Waiting for next season"
+            rest = next((e["url"] for e, _o, _r in shown if e["url"] not in waiting), None)
+            if rest:
+                headings[rest] = "Other anime"
         for e, others, rec in shown:
+            if e["url"] in headings:
+                heading = t.label(headings[e["url"]], 15, 700)
+                heading.setContentsMargins(12, 14 if self._rows else 8, 12, 6)
+                self.list_col.addWidget(heading)
+                self._headings.append(heading)
             # "Also in your Library" names only Library seasons; a followed copy of
             # the same anime just makes the row offer "Stop following".
             library_others = [o for o in others if not news.is_followed(o["url"])]
             followed = any(news.is_followed(x["url"]) for x in [e] + others)
-            row = NewsRow(e, rec, library_others, followed=followed)
+            row = NewsRow(e, rec, library_others, followed=followed, pinned=e["url"] in waiting)
             row.pick.connect(self.pick_match)
             row.recheck.connect(self.recheck)
             row.find.connect(self.find_in_search)
             row.unfollow.connect(self.unfollow)
+            row.unpin.connect(self.unpin)
             row.menu_opened.connect(self._menu_opened)
             self.list_col.addWidget(row)
             self._rows.append(row)
@@ -1166,6 +1200,11 @@ class NewsWidget(QWidget):
         self.refresh()
         InfoBar.info("Stopped following", gone[0]["title"],
                      position=InfoBarPosition.TOP, duration=4000, parent=self)
+
+    def unpin(self, url):
+        """Stop waiting for the next season of the anime this row stands for."""
+        if news.unpin(*[e["url"] for e in self._group.get(url, [{"url": url}])]):
+            self.refresh()
 
     def _on_notify_toggled(self, on):
         with config_lock:

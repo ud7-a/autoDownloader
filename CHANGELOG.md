@@ -14,6 +14,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🖼️ New: preview frames on mpv.net's seek bar
 <!-- app: Hover over mpv.net's seek bar to see a preview of that moment. Arabic subtitle files in the old Windows encoding now show correctly. -->
+<!-- picture: seek-preview.jpg -->
 - Hover the mouse over **mpv.net**'s seek bar and a small preview of that
   moment appears above it, with the chapter's name. The app installs it with
   its other mpv.net scripts (thumbfast and mpv's standard controls with
@@ -23,6 +24,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### ⏭️ New: openings on the seek bar, and Play next episode
 <!-- app: The opening and ending are marked on mpv.net's seek bar. As the ending starts, "Play next episode" shows: K plays it. -->
+<!-- picture: play-next.jpg -->
 - An episode's opening and ending show as marks on **mpv.net**'s seek bar, and
   hovering over them says **Opening** or **Ending** over the preview. A
   release's own named chapters are kept.
@@ -35,6 +37,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### ⚙️ New: a simpler Downloader, and one place for settings
 <!-- app: The Downloader now only asks what to download. Folder, sounds, notifications and the rest moved to the new Settings page. -->
+<!-- picture: downloader.jpg -->
 - The **Downloader** asks only what to download: the anime, where from, and
   which episodes. It shows the anime as your Library knows it (cover, episodes
   downloaded and watched) with one click to select the episodes not downloaded
@@ -46,24 +49,9 @@ See [the release guide](docs/RELEASING.md).
 - The **Profile Manager** left the sidebar. Open it from Settings, under
   **Websites**, or with **Create Profile** in the Downloader.
 
-### 🎞️ New: wait for FHD, or download HD now
-<!-- app: A new episode that's only out in HD so far? Watchlist and Discord downloads now ask whether to take HD or wait for FHD. -->
-- Sites often put a new episode up in HD first and FHD a few minutes later.
-  When a **Watchlist** or **Discord** download finds an episode with no FHD yet,
-  the app asks: **Download HD now**, or **Wait for FHD**. Waiting looks at the
-  page every 2 minutes for up to 10, then downloads HD if FHD still isn't there.
-  The other episodes keep downloading meanwhile, also while the question is
-  open.
-- **Do this every time** at the bottom of the question applies the same answer
-  from then on. Change it in **Settings**, under **New Episode Not in FHD Yet**.
-- Nobody at the PC? After 10 minutes without an answer, the app takes FHD if
-  it's out by then, and HD if not. A Windows notification says the download is
-  waiting for an answer.
-- Downloads you start yourself in the Downloader or the Library take HD without
-  asking, as before.
-
 ### 🧲 New: download from torrents, with Arabic subtitles
 <!-- app: The Downloader can now take episodes from Nyaa torrents, with Arabic subtitles: Crunchyroll's own when the release has them. -->
+<!-- picture: torrent-releases.jpg -->
 - **Torrent first, the website as a backup:** episodes come from a torrent
   when there is one, and from the profile's website for any episode no
   torrent has, in the same run. The Downloader no longer asks; change it
@@ -120,6 +108,10 @@ See [the release guide](docs/RELEASING.md).
   inside the anime's folder and loaded by mpv.net on its own: from
   [SubDL](https://subdl.com), lined up with the release's timing. SubDL needs
   a free API key, entered in **Settings**.
+- **Pick any release, keep the Arabic:** when you choose a release without
+  Arabic subtitles and another one in the list has them, the episode gets that
+  release's Arabic track, lined up with yours. Only the subtitles are fetched,
+  not the other video. The release list says so under the release.
 - **Free up space** deletes an episode's subtitle files with it, and the
   **Subtitles** folder once it's empty.
 - Sharing stops as soon as an episode is complete. While a torrent downloads,
@@ -127,6 +119,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🔒 Safer downloads
 <!-- app: The app now checks its helper programs before running them, and tells you when a newer mpv.net is out. -->
+<!-- picture: mpvnet-update.jpg -->
 - **mpv.net update reminder:** once a week the app checks for a newer mpv.net
   and, when there is one, says so with a notification. The **Update** button
   in **Video Player** installs it. Newer versions fix playback and security
@@ -140,6 +133,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### ⏭️ Skip opening from the first episode
 <!-- app: "Skip opening" now works from a season's first episode: until there are 3 to compare, the times come from AniSkip. -->
+<!-- picture: skip-opening.jpg -->
 - Finding an opening from the audio needs 3 episodes in the folder, so the
   first two of a new season had no **Skip opening**. For those, the app now
   asks [AniSkip](https://aniskip.com), a shared database of skip times. Once
@@ -148,14 +142,9 @@ See [the release guide](docs/RELEASING.md).
   different cut never skips part of the episode.
 - The Library's **Find openings to skip** works with 1 or 2 episodes too.
 
-### 🖱️ Smoother scrolling
-<!-- app: Scrolling now moves at your monitor's refresh rate instead of 60 Hz, so it no longer stutters on fast screens. -->
-- Pages and lists scroll at your monitor's refresh rate instead of a fixed
-  60 frames a second, so scrolling no longer stutters on 144 Hz, 165 Hz or
-  faster screens.
-
 ### 🔤 New: your own subtitle style
 <!-- app: Pick the font, size and look of English and Arabic subtitles in Video Player, with a preview. -->
+<!-- picture: subtitle-style.jpg -->
 - **Video Player → Subtitles & audio:** pick any font installed on your PC
   (each one shown in its own letters, with an Arabic sample when it has
   Arabic), and the size, bold, text colour and opacity, and an outline, a
@@ -164,6 +153,18 @@ See [the release guide](docs/RELEASING.md).
 - Works for English and Arabic subtitles alike, including the styled ones
   that come with torrent episodes: lines and signs keep their place.
   **Try in mpv.net** opens your latest download to check it.
+
+### ⏩ New: the next season, when you finish one
+<!-- app: Finish a season and the app offers the next one when it's out, or keeps the anime at the top of Anime news until it is. -->
+- When you watch the last episode of a season in your **Library**, the app
+  looks for the next season on AniList.
+- **Out already:** a window asks if you want to start watching it. **Start
+  watching** puts it in the Downloader as an anime of its own, from a torrent
+  first and the website as a backup.
+- **Not out yet:** the anime moves to the top of **Anime news**, under
+  "Waiting for next season", until a new season starts airing. **⋯ → Stop
+  waiting for the next season** takes it off.
+- A season you already have in the Downloader or the Library isn't offered.
 
 ## 5.2.0 — 2026-11-04
 

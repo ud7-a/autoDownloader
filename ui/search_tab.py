@@ -2603,6 +2603,15 @@ class AnimeSearchWidget(QWidget):
         self._track(th)
         th.start()
 
+    def download_anilist(self, media):
+        """Download the show AniList record `media` is, as Download on its result
+        does: its profile opens in the Downloader (the next season of an anime
+        just finished, ui/next_season.py)."""
+        from core.anilist_search import result
+        found = result(media)
+        self.txt_query.setText(found["title"])
+        self._pick(found, "download", "")
+
     def _torrent_first(self, result, action, cover, seeded, problem):
         if seeded:
             if action == "download":

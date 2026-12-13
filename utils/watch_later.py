@@ -12,7 +12,9 @@ Entry:
                 "cleaned": [eps deleted after watching (utils/storage.py)]}],
      "history": [{"date", "profile", "episodes", "status", "notes"}],
      "last_played": {"profile", "ep", "ts"},
-     "keep_all": true when its episodes are never deleted after watching}
+     "keep_all": true when its episodes are never deleted after watching,
+     "next_season_due": when it moved to Completed, until its next season is
+                        looked for (next_season_due()); "next_season_retry"}
 
 One entry per anime. A show with several seasons keeps them as parts; a flat show
 has a single part.
@@ -834,12 +836,65 @@ def _on_activity(entry):
         entry["status"] = WATCHING
 
 
+def _complete(entry):
+    """The season is over and every episode is watched: Completed. Moving there
+    (not being there) asks the app to look for the next season (ui/next_season.py),
+    once; anime already in Completed before never ask."""
+    if entry.get("status") != COMPLETED:
+        entry["next_season_due"] = time.time()
+    entry["status"] = COMPLETED
+
+
+def _reopened(entry):
+    """Back to Watching: there is more of this season, nothing to look for yet."""
+    entry["status"] = WATCHING
+    entry.pop("next_season_due", None)
+    entry.pop("next_season_retry", None)
+
+
 def _on_watched(entry):
     if is_finished(entry):
-        entry["status"] = COMPLETED
+        _complete(entry)
         entry.pop("status_by_user", None)
     else:
         _on_activity(entry)
+
+
+# A finish older than this is no longer news: it isn't asked about any more.
+NEXT_SEASON_FOR = 7 * 24 * 3600
+
+
+def next_season_due(now=None):
+    """Library anime just finished whose next season is still to be looked for:
+    oldest finish first, none waiting to retry (AniList unreachable last time)."""
+    now = time.time() if now is None else now
+    out = []
+    for e in entries():
+        try:
+            due = float(e.get("next_season_due") or 0)
+            retry = float(e.get("next_season_retry") or 0)
+        except (TypeError, ValueError):
+            continue
+        if due and e.get("status") == COMPLETED and now - due < NEXT_SEASON_FOR and retry <= now:
+            out.append((due, e))
+    return [e for _due, e in sorted(out, key=lambda d: d[0])]
+
+
+def next_season_done(url, retry_at=None):
+    """The next season was looked for: asked no more -- or, `retry_at`, asked
+    again from then (AniList couldn't be reached)."""
+    with _lock:
+        data = _load()
+        e = _find(data, url)
+        if e is None:
+            return False
+        if retry_at:
+            e["next_season_retry"] = retry_at
+        else:
+            e.pop("next_season_due", None)
+            e.pop("next_season_retry", None)
+        _save(data)
+        return True
 
 
 def reconcile_statuses(shows=None):
@@ -868,10 +923,10 @@ def reconcile_statuses(shows=None):
             # left as it is (it may well be over).
             if e.get("status") == COMPLETED and not finished and (
                     news["ended"] is False or not all_watched(e) or _short_of_anilist(e, news["episodes"])):
-                e["status"] = WATCHING
+                _reopened(e)
                 moved.append(e["url"])
             elif e.get("status") == WATCHING and finished:
-                e["status"] = COMPLETED
+                _complete(e)                # finished: watched it all, and now it's known to be over
                 moved.append(e["url"])
         if moved or grown:
             _save(data)

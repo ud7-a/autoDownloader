@@ -155,6 +155,23 @@ class ChangelogTests(unittest.TestCase):
                 self.assertLess(len(f["summary"]), 160, f["title"])
         self.assertTrue(self.c.changes_since(text, "0", APP_VERSION))
 
+    def test_the_picture_line(self):
+        """A "picture:" comment names the feature's picture; it is no point, no
+        summary, and a feature without one has none."""
+        f = self.c.features("### X\n<!-- app: Short. -->\n<!-- picture: x.jpg -->\n- Point.")[0]
+        self.assertEqual(("x.jpg", "Short.", ["Point."]), (f["picture"], f["summary"], f["points"]))
+        two = self.c.features("### Y\n<!-- picture:\n  y.jpg -->\n- P.")[0]
+        self.assertEqual("y.jpg", two["picture"])                    # over two lines
+        self.assertEqual("", self.c.features("### Z\n- P.")[0]["picture"])
+
+    def test_every_picture_named_is_shipped(self):
+        """A misspelt "picture:" line would quietly show the icon instead."""
+        from ui.whats_new import picture_path
+        named = [f["picture"] for _t, body in self.c.sections(self.c.read_bundled())
+                 for f in self.c.features(body) if f["picture"]]
+        self.assertTrue(named)
+        self.assertEqual([], [n for n in named if picture_path(n) is None])
+
     def test_the_release_tool_reads_sections_the_same_way(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
         import release_notes
@@ -225,6 +242,37 @@ class WindowTests(Qt):
         page.details_button.click()
         self.assertFalse(page.details.isVisibleTo(page))
 
+    def test_picture_or_icon_and_details_take_its_place(self):
+        from ui.whats_new import picture_path
+        self.assertIsNone(picture_path(""))
+        self.assertIsNone(picture_path("no-such.jpg"))
+        shipped = sorted(os.listdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                 "assets", "whats_new")))[0]
+        self.assertTrue(picture_path(shipped))
+        self.assertTrue(picture_path(os.path.join("..", "..", shipped)))   # a path: only its name counts
+        self.assertIsNone(picture_path(os.path.join("..", "CHANGELOG.md")))
+        with mock.patch("ui.whats_new.picture_path", side_effect=lambda n: picture_path(shipped) if n else None):
+            log = LOG.replace("<!-- app: Downloads try **Google** first. -->",
+                              "<!-- app: Downloads try **Google** first. -->\n<!-- picture: x.jpg -->")
+            from utils import changelog
+            dlg = self.dialog(changelog.whats_new(log, "5.0.0", "5.2.0"))
+        self.assertTrue(dlg.pages[0].picture.has_image)
+        self.assertFalse(dlg.pages[1].picture.has_image)               # its icon instead
+        page = dlg.pages[0]
+        page.details_button.click()
+        self.assertFalse(page.picture.isVisibleTo(page))                # the notes take its place
+        page.details_button.click()
+        self.assertTrue(page.picture.isVisibleTo(page))
+
+    def test_close_first_then_back(self):
+        dlg = self.dialog(self.versions())
+        self.assertTrue(dlg.cancelButton.isVisibleTo(dlg))
+        self.assertFalse(dlg.backButton.isVisibleTo(dlg))
+        dlg.go(2)
+        self.assertEqual((False, True), (dlg.cancelButton.isVisibleTo(dlg), dlg.backButton.isVisibleTo(dlg)))
+        dlg.backButton.click()
+        self.assertEqual(1, dlg.current)
+
     def test_fluent_icons_not_emoji(self):
         from qfluentwidgets import FluentIcon as FIF
         from ui.whats_new import icon_for
@@ -289,7 +337,7 @@ class WindowTests(Qt):
         from PyQt6.QtWidgets import QLabel
         texts = [w.text() for w in dlg.findChildren(QLabel)]
         self.assertIn("What's new since version 5.0.0", texts)
-        self.assertIn("Version 5.1.0 · 30 October 2026", texts)
+        self.assertIn("Version 5.1.0, 30 October 2026", texts)
 
 
 class ShowAndSeenTests(Qt):

@@ -93,6 +93,7 @@ BUNDLE_DATA = [
     ("tools/alass-LICENSE.txt", "tools"),             # ... its license, shipped with it
     ("tools/THIRD_PARTY.txt", "tools"),               # ... and where its source is
     ("CHANGELOG.md", "."),                            # "What's new" after an update
+    ("assets/whats_new", "assets/whats_new"),         # ... and its pictures
 ]
 
 

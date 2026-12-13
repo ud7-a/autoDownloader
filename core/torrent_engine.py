@@ -313,7 +313,10 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 subs_from[ep] = arabic_subs.ensure_arabic(
                     target, names, season, ep, subdl_key, deepl_key, release["group"],
                     status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key, machine=machine,
-                    borrow=lambda: animetosho.arabic_subtitles(names, season, ep, get))
+                    # The releases seen with Arabic beside this one first (one
+                    # picked by hand without it, say), by hash; then the show's.
+                    borrow=lambda: animetosho.arabic_subtitles(names, season, ep, get,
+                                                               donors=torrent.arabic_donors(release)))
             except Exception:
                 traceback.print_exc()
                 subs_from[ep] = None

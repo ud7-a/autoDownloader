@@ -10,6 +10,10 @@ release (utils/arabic_subs.ensure_arabic: one shift, else alass).
     GET https://feed.animetosho.xyz/json?aid=<AniDB id>            the show's releases
     GET https://feed.animetosho.xyz/json?q=<name>                  (no AniDB id: by name)
     GET https://feed.animetosho.xyz/json?show=torrent&id=<id>      one release's files
+    GET https://feed.animetosho.xyz/json?show=torrent&btih=<hash>  (by info hash; 404 when unknown)
+
+A release the release list showed with Arabic, beside the one downloaded (one
+picked by hand, say), is asked for by its info hash first (arabic_donors).
 
 Each file lists its "attachments": subtitle tracks with a language code and an
 .xz-compressed download.
@@ -122,40 +126,65 @@ def show_releases(names, season, get):
     return out
 
 
-def arabic_subtitles(names, season, ep, get=torrent._get):
+def _tracks(files, title, season, ep, get, out):
+    """Add the Arabic tracks of episode `ep`'s file among a release's `files` to
+    `out`; True once it holds MAX_TRACKS."""
+    from utils.arabic_subs import decode_text
+    single = bool(torrent.parse_title(title)) and not re.search(r"\bbatch\b", title, re.IGNORECASE)
+    video = episode_video(files, season, ep, single)
+    for url, ext in arabic_tracks(video or {}):
+        raw = get(url)
+        try:
+            raw = lzma.decompress(raw)
+        except lzma.LZMAError:
+            pass                                        # served plain
+        text = decode_text(raw)
+        if "-->" in text or "Dialogue:" in text:
+            out.append((text, ext))
+        if len(out) >= MAX_TRACKS:
+            return True
+    return False
+
+
+def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
     """[(text, ext)]: Arabic subtitles of this episode taken from other releases,
     the likeliest first; [] when there are none or AnimeTosho / Kitsu can't be
-    reached. Never raises."""
-    from utils.arabic_subs import decode_text
+    reached. Never raises.
+
+    donors: [(info hash, title)] of releases of this episode known to carry
+    Arabic (core/torrent.arabic_donors: the ones the release list showed beside
+    the one downloaded). Asked for by hash first, so the very release seen with
+    Arabic is the one its subtitles come from; then the show's releases."""
+    out, read = [], set()
     try:
         keep = get is torrent._get                      # (a test's fake answers are never kept)
         shows, files = (_SHOWS, _FILES) if keep else ({}, {})
+        for info_hash, title in list(donors)[:MAX_RELEASES]:
+            try:
+                key = "btih:" + info_hash.lower()
+                if key not in files:
+                    detail = _feed(f"show=torrent&btih={info_hash.lower()}", get)
+                    detail = detail if isinstance(detail, dict) else {}
+                    files[key] = (detail.get("id"), detail.get("files") or [])
+                rid, listed = files[key]
+                read.add(rid)
+                if _tracks(listed, title, season, ep, get, out):
+                    return out
+            except Exception:                           # not on AnimeTosho (404), or unreadable
+                continue
         key = (tuple(names), season)
         if key not in shows:
             shows[key] = show_releases(names, season, get)
         picks = sorted((r for r in shows[key] if holds(str(r.get("title") or ""), ep)),
                        key=lambda r: (arabic_first(r.get("title")), -(r.get("seeders") or 0)))
-        picks = [r for r in picks if arabic_first(r.get("title")) < 2][:MAX_RELEASES]
-        out = []
+        picks = [r for r in picks if arabic_first(r.get("title")) < 2 and r.get("id") not in read][:MAX_RELEASES]
         for r in picks:
             rid = r.get("id")
             if rid not in files:
                 detail = _feed(f"show=torrent&id={rid}", get)
                 files[rid] = (detail.get("files") or []) if isinstance(detail, dict) else []
-            title = str(r.get("title") or "")
-            single = bool(torrent.parse_title(title)) and not re.search(r"\bbatch\b", title, re.IGNORECASE)
-            video = episode_video(files[rid], season, ep, single)
-            for url, ext in arabic_tracks(video or {}):
-                raw = get(url)
-                try:
-                    raw = lzma.decompress(raw)
-                except lzma.LZMAError:
-                    pass                                # served plain
-                text = decode_text(raw)
-                if "-->" in text or "Dialogue:" in text:
-                    out.append((text, ext))
-                if len(out) >= MAX_TRACKS:
-                    return out
+            if _tracks(files[rid], str(r.get("title") or ""), season, ep, get, out):
+                return out
         return out
     except Exception:                                   # a borrowed subtitle is a bonus, never a failure
-        return []
+        return out                                      # what was found before it failed

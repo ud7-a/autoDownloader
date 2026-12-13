@@ -358,13 +358,17 @@ def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=N
     if prefer and prefer.get("res"):
         quality = prefer["res"]
     skip = {h.lower() for h in skip if h}
-    best = [r for r in candidates(_all_releases(names, season, ep, get, gap), names, season, ep,
-                                  quality, prefer)
-            if (r.get("hash") or "").lower() not in skip]
+    every = candidates(_all_releases(names, season, ep, get, gap), names, season, ep, quality, prefer)
+    best = [r for r in every if (r.get("hash") or "").lower() not in skip]
     if not best:
         return None
+
+    def without_arabic(r):
+        # The episode's other releases go along: one with Arabic lends its
+        # track after the download (arabic_donors, core/animetosho.py).
+        return dict(r, arabic=False, others=[o for o in every if o is not r])
     if prefer:
-        return dict(best[0], arabic=best[0]["arabic_title"])
+        return dict(best[0], arabic=True) if best[0]["arabic_title"] else without_arabic(best[0])
     # At the best resolution, a release with an Arabic track wins: named in its
     # title, or else listed on its Nyaa page (the best few MultiSub ones are read).
     # Not a thinly seeded one over a well-seeded one: that one's Arabic comes
@@ -377,7 +381,33 @@ def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=N
     for r in [r for r in top if r["multisub"]][:ARABIC_CHECKS]:
         if page_has_arabic(r["page"], get):
             return dict(r, arabic=True)
-    return dict(best[0], arabic=False)
+    return without_arabic(best[0])
+
+
+def arabic_donors(release):
+    """[(info hash, title)]: the releases beside `release` (find_release's
+    "others") likeliest to carry an Arabic track, to borrow it from after the
+    download -- named in the title (or shown with Arabic in the release list)
+    first, then MultiSub ones (Erai-raws' carry Crunchyroll's Arabic); the most
+    seeded first. Its own hash never; none without a hash (AnimeTosho is asked
+    by hash)."""
+    def tier(r):
+        if r.get("arabic_title") or r.get("arabic") is True:
+            return 0
+        return 1 if r.get("multisub") else 2
+    def other_season(r):
+        # Torrentio lists some under the wrong season ("Frieren ... S01E01" as
+        # season 2's Ep 1): another episode's subtitles, never fitting.
+        info = parse_title(r.get("title") or "")
+        return bool(info) and release.get("season") is not None and info["season"] != release["season"]
+    seen = {(release.get("hash") or "").lower()}
+    out = []
+    for r in sorted(release.get("others") or [], key=lambda r: (tier(r), -(r.get("seeders") or 0))):
+        h = (r.get("hash") or "").lower()
+        if tier(r) < 2 and h and h not in seen and not other_season(r):
+            seen.add(h)
+            out.append((h, r.get("title") or ""))
+    return out
 
 
 def episode_out(names, season, ep, get=_get, gap=1.0):

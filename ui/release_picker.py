@@ -72,12 +72,16 @@ def seadex_line(r):
     return f"{where}. Only this episode is downloaded."
 
 
-def arabic_line(r):
-    """(text, has Arabic) for a row's subtitle line."""
+def arabic_line(r, lender=False):
+    """(text, has Arabic) for a row's subtitle line. lender: another release in
+    the list has Arabic: a release without it takes that one's track after the
+    download (core/torrent.arabic_donors)."""
     if r.get("arabic") is True:
         return "Arabic subtitles inside", True
     if r.get("arabic") is None:
         return "Several subtitle languages inside; Arabic not checked", False
+    if lender:
+        return "No Arabic subtitles inside. They're taken from a release that has them.", False
     return "No Arabic subtitles inside. They're added after the download.", False
 
 
@@ -106,7 +110,7 @@ class ReleaseRow(QFrame):
     picked = pyqtSignal(object)
     confirmed = pyqtSignal(object)
 
-    def __init__(self, release, parent=None):
+    def __init__(self, release, parent=None, lender=False):
         super().__init__(parent)
         self.release = release
         self.setObjectName("releaseRow")
@@ -140,7 +144,7 @@ class ReleaseRow(QFrame):
             colour = t.ACCENT if release.get("seadex") == "best" else MUTED
             pick.setStyleSheet(f"font-size: 12px; color: {colour}; background: transparent;")
             lay.addWidget(pick)
-        text, arabic = arabic_line(release)
+        text, arabic = arabic_line(release, lender)
         row = QHBoxLayout()
         row.setSpacing(6)
         if arabic:
@@ -330,6 +334,8 @@ class ReleasePickerDialog(MessageBoxBase):
         from core.torrent import seadex_tier
         recommended = [r for r in shown if r.get("arabic") is True or seadex_tier(r) < 2]
         others = [r for r in shown if r not in recommended]
+        # Filtered out or not, a release with Arabic lends it to the one picked.
+        lender = any(r.get("arabic") is True and r.get("hash") for r in self.releases)
         for heading, group in (("Recommended", recommended), ("All releases", others)):
             if not group:
                 continue
@@ -339,7 +345,7 @@ class ReleasePickerDialog(MessageBoxBase):
                                     f" margin-top: {0 if heading == 'Recommended' else 8}px;")
                 self.list_layout.addWidget(label)
             for r in group:
-                row = ReleaseRow(r, self.list)
+                row = ReleaseRow(r, self.list, lender)
                 row.picked.connect(self._pick)
                 row.confirmed.connect(self._confirm)
                 self.list_layout.addWidget(row)

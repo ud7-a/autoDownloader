@@ -972,14 +972,24 @@ class AppWindow(FluentWindow):
         return child, child.mapFrom(self, inside)
 
     def _forward_edge(self, event):
+        """Hand an edge click to the widget just inside. One the widget doesn't
+        take (a page, a label) comes back up to the window: then it's the
+        window's own. Forwarded again, it came back again, until Python ran out
+        of stack (RecursionError, 2026-12-12)."""
         from PyQt6.QtCore import QPointF
         from PyQt6.QtGui import QMouseEvent
+        if getattr(self, "_forwarding_edge", False):
+            return False
         child, local = self.edge_target(event.position())
         if child is None:
             return False
         sent = QMouseEvent(event.type(), QPointF(local), event.globalPosition(),
                            event.button(), event.buttons(), event.modifiers())
-        QApplication.sendEvent(child, sent)
+        self._forwarding_edge = True
+        try:
+            QApplication.sendEvent(child, sent)
+        finally:
+            self._forwarding_edge = False
         return True
 
     def _edge_hover(self, child):
@@ -1031,9 +1041,17 @@ class AppWindow(FluentWindow):
             # build and holds the event loop -- so the first frame was drawn at
             # the saved size inside the maximized window and stayed for most of
             # a second before the layout jumped to full size.
+            # move() + resize(), not setGeometry(): setGeometry places this
+            # frameless window's client area, and Qt then kept that rect after
+            # Windows maximized it (14 px too high, 16 too tall), so the right
+            # edge stopped 8 px short of the screen and the desktop showed
+            # through (2026-12-12). Moved first, so the window maximizes on the
+            # screen it was on, not one a saved spot overlaps.
             self._restore_rect = QRect(self.geometry())
             screen = QApplication.screenAt(self._restore_rect.center()) or self.screen()
-            self.setGeometry(screen.availableGeometry())
+            area = screen.availableGeometry()
+            self.move(area.topLeft())
+            self.resize(area.size())
             self.showMaximized()
         else:
             self.showNormal()
@@ -1279,6 +1297,12 @@ class AppWindow(FluentWindow):
         # What's new: once, on the first launch after an update.
         self._later(self.WHATS_NEW_DELAY_MS, self._maybe_show_whats_new)
 
+        # A Library anime just finished: its next season offered, or the anime
+        # pinned on Anime news until there is one (ui/next_season.py).
+        from ui.next_season import NextSeason
+        self.next_season = NextSeason(self)
+        self.next_season.start()
+
         hook = getattr(self, "tabs_built_hook", None)     # main.py's startup log
         if hook:
             hook()
@@ -1423,6 +1447,11 @@ class AppWindow(FluentWindow):
             pass
         try:
             threads += self.news_interface.stop_threads()          # AniList checks
+        except Exception:
+            pass
+        try:
+            self.next_season.timer.stop()
+            threads += self.next_season.stop_threads()             # next-season look-up
         except Exception:
             pass
         for obj, attr in ((self.watchlist_interface, "_check_thread"),

@@ -179,6 +179,24 @@ class FindReleaseTests(unittest.TestCase):
         self.assertIn("(720p)", torrent.find_release(self.NAMES, 2, 10, get=get, gap=0, prefer=pick)["title"])
         self.assertEqual(pick, torrent.preference({"res": "720p", "group": "SubsPlease", "codec": ""}))
 
+    def test_a_picked_release_without_arabic_names_the_ones_with_it(self):
+        """Picked by hand without Arabic: the episode's releases with Arabic go
+        along (arabic_donors), to borrow their track after the download."""
+        ara = "[Erai-raws] Sousou no Frieren 2nd Season - 10 [720p][ARA]"
+        get, _ = self.fake(rss((SP_10, 2000, 1), (FRIEREN_10, 900, 2), (ara, 40, 3)))
+        pick = {"res": "1080p", "group": "SubsPlease", "codec": ""}
+        r = torrent.find_release(self.NAMES, 2, 10, get=get, gap=0, prefer=pick)
+        self.assertEqual((SP_10, False), (r["title"], r["arabic"]))
+        # Named [ARA] first, then MultiSub; never itself.
+        self.assertEqual([(f"{3:040x}", ara), (f"{2:040x}", FRIEREN_10)], torrent.arabic_donors(r))
+        picked_ara = torrent.find_release(self.NAMES, 2, 10, get=get, gap=0,
+                                          prefer={"res": "720p", "group": "Erai-raws", "codec": ""})
+        self.assertEqual((ara, True), (picked_ara["title"], picked_ara["arabic"]))
+        self.assertEqual([], torrent.arabic_donors(picked_ara))             # its own track: nothing to borrow
+        wrong = {"title": "Frieren Beyond Journeys End S01E01 1080p-VARYG (Multi-Subs)", "multisub": True,
+                 "hash": "cc" * 20, "seeders": 999}
+        self.assertNotIn("cc" * 20, [h for h, _ in torrent.arabic_donors(dict(r, others=r["others"] + [wrong]))])
+
     def test_the_list_to_choose_from(self):
         page = b'<div id="torrent-description">**Arabic** (CR), ASS</div>'
         get, _ = self.fake(rss((SP_10, 2000, 1), (FRIEREN_10, 900, 2),
@@ -1495,6 +1513,11 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(["[Judas] ... 2160p"], [r.release["title"] for r in d.rows])
         self.assertEqual(("Several subtitle languages inside; Arabic not checked", False),
                          rp.arabic_line(d.rows[0].release))
+        # One without Arabic, when another in the list has it, takes that one's.
+        self.assertEqual(("No Arabic subtitles inside. They're taken from a release that has them.", False),
+                         rp.arabic_line({"arabic": False}, lender=True))
+        self.assertEqual(("No Arabic subtitles inside. They're added after the download.", False),
+                         rp.arabic_line({"arabic": False}))
         d.combo_res.setCurrentIndex(1 + rp.RESOLUTIONS.index("720p"))      # none
         self.assertEqual([], d.rows)
         self.assertIsNone(d.chosen)
