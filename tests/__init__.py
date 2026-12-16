@@ -23,6 +23,10 @@ os.environ["AED_SHORTCUT_DIR"] = _SHORTCUT_DIR
 _MPV_STATE_DIR = os.path.join(_ISOLATED_DIR, "mpv-state")
 os.makedirs(_MPV_STATE_DIR, exist_ok=True)
 os.environ["AED_MPV_STATE_DIR"] = _MPV_STATE_DIR
+# The next-season check finds mpv.net on its own timer (ui/next_season.py), which
+# would read the user's progress log and put the app's scripts in their mpv.net
+# folder: a window a test leaves running never looks.
+os.environ["AED_NO_MPVNET_LOOKUP"] = "1"
 
 
 # No test reaches the internet. A connection or name lookup for anything but this

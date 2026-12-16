@@ -308,8 +308,8 @@ class CardTitle(ElidedLabel):
 
     def __init__(self, text, parent=None, px=15):
         super().__init__(text, f"color: {t.TEXT}; background: transparent; font-family: {t.css_family()};"
-                               f" font-size: {px}px; font-weight: 700;", parent)
-        self.setFont(t.font(px, 700))
+                               f" font-size: {px}px; font-weight: 600;", parent)
+        self.setFont(t.font(px, 600))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
     def sizeHint(self):
@@ -709,9 +709,11 @@ class NewsRow(t.HoverRow):
             tags.addWidget(new)
         tags.addStretch(1)
         info.addLayout(tags)
-        # It names the season: plain text.
-        info.addWidget(t.label(state.get("headline") or "Waiting for the first check.", 14, 400,
-                               t.MUTED, wrap=True))
+        # It names the season: plain text. Not matched: the tag above already
+        # says so, and a second line saying it again was on every such row.
+        if kind != news.UNKNOWN:
+            info.addWidget(t.label(state.get("headline") or "Waiting for the first check.", 14, 400,
+                                   t.MUTED, wrap=True))
         info.addStretch(1)
         # The rest is there on hover, not as more lines on every row: the
         # detail, which AniList entry it matched, and the other seasons in the
@@ -738,7 +740,7 @@ class NewsRow(t.HoverRow):
         self.when_caption = None
         self.when = None
         if state.get("when"):
-            self.when_caption = t.label(WHEN_CAPTIONS.get(kind, ""), 13, 600, t.FAINT)
+            self.when_caption = t.label(WHEN_CAPTIONS.get(kind, ""), 13, 600, t.MUTED)
             when_lay.addWidget(self.when_caption)
             self.when = t.label(state["when"], 20, 700)
             when_lay.addWidget(self.when)
@@ -884,12 +886,17 @@ class NewsWidget(QWidget):
 
         # The filter. A filter with nothing in it is hidden (refresh), so the
         # strip only offers what there is.
-        page.addSpacing(34)
+        # With nothing but All to offer it is hidden, and its room with it.
+        page.addSpacing(20)
+        self.seg_box = QWidget()
+        seg_lay = QVBoxLayout(self.seg_box)
+        seg_lay.setContentsMargins(0, 14, 0, 0)
         self.seg = t.Segments()
         for key, label, _kinds in FILTERS:
             self.seg.addItem(key, label, onClick=lambda _checked=False, k=key: self._switch(k))
         self.seg.setCurrentItem(self._filter)
-        page.addWidget(self.seg)
+        seg_lay.addWidget(self.seg, 0, Qt.AlignmentFlag.AlignLeft)
+        page.addWidget(self.seg_box)
         page.addSpacing(12)
 
         sheet = QFrame()
@@ -975,12 +982,17 @@ class NewsWidget(QWidget):
                  for e, others in newest_per_anime(entries, shows)]
         # Which entries each row stands for, for "Check this show" and "Stop following".
         self._group = {e["url"]: [e] + others for e, others, _r in anime}
+        offered = 0
         for key, label, _kinds in FILTERS:
             n = sum(1 for _e, _o, rec in anime if in_filter(key, rec))
             item = self.seg.widget(key)
             item.setText(f"{label}  {n}")
             # Nothing in it: not offered (All and the one shown stay).
-            item.setVisible(bool(n) or key in ("all", self._filter))
+            on = bool(n) or key in ("all", self._filter)
+            item.setVisible(on)
+            offered += on
+        # All alone filters nothing: the lead already says how many there are.
+        t.set_shown(self.seg_box, offered > 1)
         # When the whole list was last checked: its least recently checked row. The
         # newest check of any one show (Check this show, a show just followed) would
         # say every show was checked then.

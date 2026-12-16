@@ -520,14 +520,19 @@ MACHINE_NOTE = MACHINE_MARK + "Gemini): replaced when SubDL has a human one."
 # translated knowing the scene, not word for word.
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 # Tried in order; the next when one is busy (503, a timeout) or out of free quota (429).
-# 2.5 Flash with a small thinking budget first: enough to keep track of who is
-# speaking (Fran's lines in the feminine) without the newest Flash's open-ended
-# thinking, which under load took 73 s or didn't answer within 5 min (2026-11-26).
+# Each with a small thinking budget: enough to keep track of who is speaking
+# (Fran's lines in the feminine) without open-ended thinking, which under load
+# took 73 s or didn't answer within 5 min (2026-11-26).
+# Exact model names, never "-latest" or a retired one: by 2026-12-16 Google
+# answered "gemini-2.5-flash" and "gemini-flash-lite-latest" with 3.5 Flash-Lite,
+# overloaded all day, and "gemini-flash-latest" with a model that never answered
+# within 120 s -- every episode failed. Tensei Shitara Ken Deshita II Ep12 that
+# day: 3.8 Flash 54 s, 3.5 Flash 32 s, 3.7 Flash 89 s, every line translated.
 # Numbered lines keep a dropped line from shifting the rest.
 GEMINI_THINKING = 1024       # tokens; 0 measured ~35 s an episode but lost speakers' gender
-GEMINI_MODELS = (("gemini-2.5-flash", {"thinkingBudget": GEMINI_THINKING}),
-                 ("gemini-flash-latest", None),
-                 ("gemini-flash-lite-latest", None))
+GEMINI_MODELS = (("gemini-3.8-flash", {"thinkingBudget": GEMINI_THINKING}),
+                 ("gemini-3.5-flash", {"thinkingBudget": GEMINI_THINKING}),
+                 ("gemini-3.7-flash", {"thinkingBudget": GEMINI_THINKING}))
 GEMINI_BUSY = ("HTTP 429", "HTTP 500", "HTTP 503", "HTTP 504", "TimeoutError", "URLError")
 # Every model busy (503 "high demand", 500/504, too slow): asked again after
 # each of these waits, in seconds. Not for 429 (the day's free quota is used up)

@@ -30,7 +30,7 @@ from utils.config import ARIA2C_PATH, app_settings, config_lock
 from utils.naming import safe_folder_name
 
 CREATE_NO_WINDOW = 0x08000000
-STALL_SECONDS = 240          # no progress at all for this long: give up on the release
+STALL_SECONDS = 60           # no progress at all for this long: give up on the release
 RELEASE_TRIES = 3            # releases tried per episode before it counts as failed
 TEMP_DIR = ".aed-torrents"   # inside the download folder: the move is a rename
 # A crawling download (an old torrent with a seeder or two) gives way to a
@@ -382,7 +382,8 @@ def _set_aside(download_dir, site_key, ep, video, release):
     False when it can't be moved: it is kept as it is then."""
     from utils import awaiting_subs
     try:
-        awaiting_subs.park(download_dir, site_key, ep, video, (release or {}).get("group", ""))
+        awaiting_subs.park(download_dir, site_key, ep, video, (release or {}).get("group", ""),
+                           donors=torrent.arabic_donors(release or {}))
     except OSError:
         traceback.print_exc()
         return False

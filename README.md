@@ -70,7 +70,7 @@ The **Video Player** tab can install mpv.net, apply shader presets, and help con
 
 | mpv.net shortcut | Action |
 | --- | --- |
-| `F1` | Anime shader profile: Anime4K's largest (UL) models with the soft restore, no colour fringes beside lines. Needs a high-end GPU |
+| `F1` | Anime shader profile: Anime4K's soft restore (UL) and 2× upscale (VL), plus a colour de-halo that removes red and cyan edges beside lines. Needs a high-end GPU. Videos taller than the screen (4K) get only the de-halo |
 | `F2` | Series and movie shader profile: FSRCNNX with light adaptive sharpening |
 | `Ctrl+1` | Toggle shaders |
 | `P` | Show active shaders |

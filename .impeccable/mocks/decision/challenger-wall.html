@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Title wall</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#141518;--tile:#1f2126;--ink:#e9e9e9;--muted:#9c9ea5;--acc:#6cb6ff}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;background:var(--bg);color:var(--ink);font:400 14px/1.45 Figtree,sans-serif}
+header{height:64px;display:flex;align-items:center;gap:30px;padding:0 48px}
+header b{font-weight:800;font-size:17px;margin-right:20px}
+header a{color:var(--muted);font-weight:500;font-size:15px}
+header a.on{color:var(--ink)}
+header .s{margin-left:auto;background:var(--tile);border-radius:10px;padding:9px 16px;width:300px;color:var(--muted)}
+h2{font-weight:700;font-size:19px;margin:0 0 12px}
+.row{padding:0 48px;margin-top:22px}
+.rail{display:flex;gap:14px}
+.t{width:150px;height:212px;border-radius:10px;flex:none;background:#2f3a44}
+.dim .t{opacity:.45}
+.dim h2{color:var(--muted)}
+.focus{display:flex;width:760px;height:212px;background:var(--tile);border-radius:12px;overflow:hidden;outline:2px solid var(--acc);flex:none}
+.focus .art{width:150px;background:#5a3b31;flex:none}
+.focus .body{padding:18px 22px;flex:1;display:flex;flex-direction:column}
+.focus .ti{font-weight:800;font-size:24px;letter-spacing:-.01em}
+.focus .me{color:var(--muted);font-size:14px;margin-top:2px}
+.eps{display:flex;gap:6px;margin-top:16px}
+.ep{width:38px;height:38px;border-radius:8px;background:#2b2e35;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;color:var(--muted)}
+.ep.w{background:#3b4048;color:var(--ink)}
+.ep.n{outline:2px solid var(--acc);color:var(--ink)}
+.acts{margin-top:auto;display:flex;gap:12px;align-items:center}
+.btn{background:var(--acc);color:#08243d;font-weight:800;padding:11px 22px;border-radius:10px}
+.sec{color:var(--ink);font-weight:500;padding:11px 14px}
+.range{color:var(--muted);margin-left:auto}
+.wide{width:300px;height:170px;border-radius:12px;flex:none;position:relative;background:#2f3a44}
+.wide i{position:absolute;left:14px;right:14px;bottom:12px;height:4px;border-radius:2px;background:#ffffff33}
+.wide i::after{content:"";position:absolute;inset:0 60% 0 0;background:var(--acc);border-radius:2px}
+.wide p{position:absolute;left:14px;bottom:24px;font-weight:700}
+</style></head><body>
+<header><b>Episodes</b><a>Home</a><a class="on">Downloads</a><a>Library</a><a>Watchlist</a><a>News</a><a>Settings</a><div class="s">Search anime</div></header>
+<div class="row dim"><h2>Continue watching</h2>
+  <div class="rail"><div class="wide"><p>Frieren, Ep 28</p><i></i></div><div class="wide" style="background:#3d3346"><p>Ken Deshita II, Ep 10</p><i></i></div><div class="wide" style="background:#44392c"><p>Hyouken II, Ep 8</p><i></i></div><div class="wide" style="background:#2c3e3a"><p>Dandadan 2, Ep 3</p><i></i></div></div>
+</div>
+<div class="row"><h2>New episodes this week</h2>
+  <div class="rail">
+    <div class="focus"><div class="art"></div><div class="body">
+      <div class="ti">Black Clover Season 2</div>
+      <div class="me">8 of 12 downloaded, 5 watched. Episode 9 is downloading (42%).</div>
+      <div class="eps"><div class="ep w">5</div><div class="ep w">6</div><div class="ep w">7</div><div class="ep w">8</div><div class="ep n">9</div><div class="ep n">10</div><div class="ep n">11</div><div class="ep n">12</div></div>
+      <div class="acts"><div class="btn">Download 9 to 12</div><div class="sec">Choose episodes</div><div class="range">Skip filler episodes</div></div>
+    </div></div>
+    <div class="t" style="background:#3d3346"></div><div class="t" style="background:#30343f"></div><div class="t" style="background:#3e2e33"></div>
+  </div>
+</div>
+<div class="row dim"><h2>Library</h2>
+  <div class="rail"><div class="t"></div><div class="t" style="background:#44392c"></div><div class="t" style="background:#2c3e3a"></div><div class="t" style="background:#3d3346"></div><div class="t"></div><div class="t" style="background:#3e2e33"></div><div class="t" style="background:#30343f"></div><div class="t"></div></div>
+</div>
+</body></html>

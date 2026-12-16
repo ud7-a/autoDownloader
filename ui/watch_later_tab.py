@@ -1259,15 +1259,15 @@ class EntryDialog(MessageBoxBase):
 
 def continue_words(entry, part_index, ep, file, percent):
     """(where you are, the button) on the Continue sheet:
-    ("Episode 6, 40% watched", "Continue watching, Ep 6")."""
+    ("Episode 6, 40% watched", "Resume episode 6")."""
     parts = entry.get("parts") or []
     season = parts[part_index].get("label") if len(parts) > 1 and part_index < len(parts) else ""
     name = f"{season}, episode {ep}" if season else f"Episode {ep}"
     if not file:
         return f"{name} isn't downloaded yet", f"Download Ep {ep}"
     if percent:
-        return f"{name}, {int(percent)}% watched", f"Continue watching, Ep {ep}"
-    return f"{name} is next", f"Continue watching, Ep {ep}"
+        return f"{name}, {int(percent)}% watched", f"Resume episode {ep}"
+    return f"{name} is next", f"Resume episode {ep}"
 
 
 class ContinueCard(QFrame):
@@ -1312,7 +1312,7 @@ class ContinueCard(QFrame):
         info.addWidget(self.strip)
         info.addSpacing(16)
         self.button = PrimaryPushButton(FIF.PLAY if file else FIF.DOWNLOAD, action)
-        t.fluent_button(self.button, "primary", height=42, weight=800)
+        t.fluent_button(self.button, "primary", height=42, weight=700)
         if not file:
             self.button.setToolTip(f"Download Ep {ep} and the rest of its season")
         self.button.clicked.connect(lambda: self.play.emit(self.url, self.part_index, self.ep))
@@ -1405,9 +1405,9 @@ class ListHeader(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 0, 12, 0)
         row.setSpacing(COLUMN_GAP)
-        self.anime = t.label("Anime", 13, 600, t.FAINT)
-        self.progress = t.label("Progress", 13, 600, t.FAINT)
-        self.status = t.label("Status", 13, 600, t.FAINT)
+        self.anime = t.label("Anime", 13, 600, t.MUTED)
+        self.progress = t.label("Progress", 13, 600, t.MUTED)
+        self.status = t.label("Status", 13, 600, t.MUTED)
         for lbl in (self.anime, self.status):
             lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.progress.setFixedWidth(PROGRESS_W)
@@ -1487,7 +1487,7 @@ class EntryRow(t.HoverRow):
         names.setSpacing(2)
         a.addLayout(names, 1)
         names.addStretch(1)
-        self.title = t.Elided(entry.get("title", "Anime"), 17, 700)
+        self.title = t.Elided(entry.get("title", "Anime"), 17, 600)
         names.addWidget(self.title)
         watched, total, downloaded = wl.summary(entry, _download_dir())
         text = progress_words(entry, watched, total)

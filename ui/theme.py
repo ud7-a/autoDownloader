@@ -32,6 +32,10 @@ RAISED3 = "#3b3b3b"
 # are surfaces(DEFAULT_GROUND)).
 _LADDER = (("SHEET", .03), ("RAISED", .07), ("RAISED2", .115), ("RAISED3", .165))
 
+# Two levels of text: TEXT, and MUTED for everything secondary (6.5:1 on RAISED).
+# FAINT is not for text: 3.2:1 on RAISED. It is for disabled controls and
+# decoration only (icons, dots) -- a third text level that passes 4.5:1 would be
+# hardly different from MUTED.
 TEXT = "#eceef2"
 MUTED = "#a3a8b3"
 FAINT = "#6d727d"
@@ -368,7 +372,7 @@ def button_style(kind="normal"):
     if kind == "primary":       # .w-btn.pri: the page's one action
         return (f"QPushButton {{ background: {ACCENT}; color: {ON_ACCENT}; border: none;"
                 f" border-radius: 16px; padding: 0 28px; min-height: 54px;"
-                f" font-family: {f}; font-size: 16px; font-weight: 800; }}"
+                f" font-family: {f}; font-size: 16px; font-weight: 700; }}"
                 f"QPushButton:hover {{ background: {ACCENT_HOVER}; }}"
                 f"QPushButton:pressed {{ background: {ACCENT}; }}"
                 f"QPushButton:disabled {{ background: {RAISED2}; color: {FAINT}; }}")
@@ -641,7 +645,7 @@ def fluent_field(edit, weight=400):
     return fluent(edit, qss)
 
 
-def fluent_combo(combo, weight=600):
+def fluent_combo(combo, weight=400):
     """A qfluentwidgets ComboBox as the preview's .select: 40 high, filled,
     12 round, its arrow where qfluentwidgets draws it."""
     combo.setFixedHeight(40)
@@ -937,15 +941,16 @@ class SegmentItem(QAbstractButton):
             p.setPen(QColor(ACCENT))
             p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 9, 9)
         label, count = self.parts()
-        fm = self.fontMetrics()
-        p.setFont(self.font())
+        # The chosen filter at 600, the rest at 400 (sized for 600: nothing shifts).
+        p.setFont(self.font() if self.selected else font(self.font().pixelSize(), 400))
+        fm = p.fontMetrics()
         x = self.PAD
         p.setPen(QColor(TEXT if self.selected or self.underMouse() else MUTED))
         p.drawText(QRectF(x, 0, rect.width(), rect.height()),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
         if count:
             x += fm.horizontalAdvance(label) + self.GAP
-            p.setPen(QColor(MUTED if self.selected else FAINT))
+            p.setPen(QColor(MUTED))
             p.drawText(QRectF(x, 0, rect.width(), rect.height()),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, count)
         p.end()
@@ -1151,10 +1156,14 @@ class TabStrip(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(self.font())
+        # The chosen tab at the strip's weight, the others lighter: every name
+        # at 650 asked for the same attention. Widths stay those of the heavier
+        # face, so nothing moves when another tab is picked.
+        light = font(self.font().pixelSize(), 400)
         fm = self.fontMetrics()
         for key, r in self._rects().items():
             on = key == self.current
+            p.setFont(self.font() if on else light)
             p.setPen(QColor(TEXT if on or key == self._hover else MUTED))
             text_rect = QRectF(r.x() + self.PAD, 0, r.width(), self.HEIGHT - 6)
             p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.names[key])

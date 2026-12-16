@@ -72,6 +72,25 @@ class EpisodeSpecTests(unittest.TestCase):
     def test_overlapping_ranges_collapse(self):
         self.assertEqual(compact_episode_spec(self.spec_to_episodes("1-5, 4-9")), "1-9")
 
+    def test_opening_selects_the_first_missing_episode(self):
+        """Opening an anime chose episode 1 of a show watched to 5 and downloaded
+        to 8: with nothing remembered, or only what is downloaded already, the
+        first episode the Library says is missing is chosen instead."""
+        from ui.downloader_tab import opening_spec
+        missing = [9, 10, 11, 12]
+        self.assertEqual("9", opening_spec(None, missing))
+        self.assertEqual("9", opening_spec("", missing))
+        self.assertEqual("9", opening_spec("8", missing))        # last time's, now downloaded
+        self.assertEqual("9", opening_spec("1-8", missing))
+        # Something still to download in what was remembered: kept as it was.
+        self.assertEqual("10-12", opening_spec("10-12", missing))
+        self.assertEqual("5-9", opening_spec("5-9", missing))
+        # Nothing missing (or not in the Library): as before.
+        self.assertEqual("8", opening_spec("8", []))
+        self.assertEqual("1", opening_spec(None, []))
+        # A huge remembered range can't make it build a huge set.
+        self.assertEqual("9", opening_spec("1-8, 100000000-100000001", missing))
+
 
 class EtaFormatTests(unittest.TestCase):
     """aria2c reports ETA as XhYmZs; the card shows MM:SS with minutes never rolled

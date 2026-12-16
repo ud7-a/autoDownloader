@@ -22,23 +22,19 @@ SHADER_INFO = {
     "Anime4K_Clamp_Highlights": ("Clamp highlights", "stops halos around edges"),
     "Anime4K_Restore_CNN_Soft_UL": ("Restore Soft UL",
                                     "removes blur and compression, no over-sharpening"),
-    "Anime4K_Upscale_CNN_x2_UL": ("Upscale 2× UL", "largest model, crispest lines"),
+    "Anime_Chroma_Dehalo": ("Colour de-halo", "removes red and cyan edges beside lines"),
+    "Anime4K_Upscale_CNN_x2_VL": ("Upscale 2× VL", "crisp lines, rebuilt from low-bitrate video"),
     "FSRCNNX_x2_8-0-4-1": ("FSRCNNX 2×", "detail-preserving upscale"),
     "adaptive-sharpen": ("Adaptive sharpen", "light, restores the original's detail"),
 }
-PROFILE_TITLES = {"anime": "Anime", "series": "Series & movies"}
+PROFILE_TITLES = {"anime": "Anime", "anime-large": "Anime above screen size",
+                  "series": "Series & movies"}
 SHORTCUTS = (("F1", "Anime profile"), ("F2", "Series profile"),
              ("Ctrl+1", "Shaders off / on"), ("P", "Show active shaders"),
              ("K", "Skip opening / ending (when offered)"))
 SKIP_MODES = (("off", "Off"), ("ask", "Ask (press K)"), ("auto", "Skip automatically"))
 
 MUTED = (QColor(96, 96, 96), QColor(160, 160, 160))   # (light, dark) theme text
-PILL_COLORS = {
-    "ok": ("#6ccb5f", "rgba(108,203,95,0.14)"),
-    "off": ("#c5c5c5", "rgba(255,255,255,0.08)"),
-    "busy": ("#4cc2ff", "rgba(76,194,255,0.14)"),
-    "bad": ("#ff99a4", "rgba(255,153,164,0.14)"),
-}
 
 
 def muted(label):
@@ -260,8 +256,8 @@ class PlayerWidget(QWidget):
         self.switch_play.checkedChanged.connect(self._on_play_switch)
         self.play_row = t.SettingRow(
             "Play downloads in mpv.net",
-            "\"Start Watching\" and History open mpv.net directly, with the whole session queued, "
-            "whatever your Windows default is.", self.switch_play)
+            "\"Start Watching\" and History open the full playlist in mpv.net, "
+            "regardless of your Windows default.", self.switch_play)
 
         # Default player for Explorer: register with Windows, then the user
         # confirms in Settings (Windows allows no other way).
@@ -287,7 +283,7 @@ class PlayerWidget(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state)
-        return ("The free player your episodes open in.",
+        return ("",
                 t.SettingsGroup(status, self.play_row, self.default_row))
 
     def _on_app_state(self, state):
@@ -515,7 +511,9 @@ class PlayerWidget(QWidget):
         self._refresh_default()
 
         folder = mpvnet.anime_folder_name(app_settings.get("download_dir"))
-        when = {"anime": f'Files inside a "{folder}" folder', "series": "Everything else"}
+        when = {"anime": f'Files inside a "{folder}" folder',
+                "anime-large": "Those files when the video is bigger than the screen, like 4K",
+                "series": "Everything else"}
         for name, label in self._profile_when.items():
             # A profile with no rule of its own (a hand-edited mpv.conf) is only
             # ever picked by hand.

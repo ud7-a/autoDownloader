@@ -88,7 +88,7 @@ class AnimeOverview(QWidget):
         text = QVBoxLayout()
         text.setSpacing(8)
         text.addStretch(1)
-        self.count = _label(size=14, color=t.FAINT, weight=600)
+        self.count = _label(size=14, color=t.MUTED, weight=600)
         self.count.hide()
         text.addWidget(self.count)
         # One line, ending in "…" if it must (the whole name on hover): a name that
@@ -127,7 +127,7 @@ class AnimeOverview(QWidget):
         if self._missing:
             from ui.downloader_tab import compact_episode_spec
             spec = compact_episode_spec(self._missing)
-            self.btn_missing.setText(f"Select the episodes not downloaded yet ({spec})")
+            self.btn_missing.setText(f"Select missing episodes ({spec})")
             self.btn_missing.show()
         else:
             self.btn_missing.hide()

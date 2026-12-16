@@ -901,10 +901,10 @@ class SubtitleCheckTests(Tmp):
             if len(calls) == 1:
                 self.assertEqual({"thinkingBudget": subs.GEMINI_THINKING}, body["generationConfig"]["thinkingConfig"])
                 raise subs.SubsError("TimeoutError")                                # too slow: the next
-            self.assertNotIn("thinkingConfig", body["generationConfig"])
+            self.assertEqual({"thinkingBudget": subs.GEMINI_THINKING}, body["generationConfig"]["thinkingConfig"])
             return gemini_reply(data, lambda text: f"ع {text}")
         self.assertEqual(["ع a", "ع b"], subs.gemini_translate("k", ["a", "b"], "Show II", request))
-        self.assertEqual([("gemini-2.5-flash", subs.GEMINI_TIMEOUT), ("gemini-flash-latest", subs.GEMINI_TIMEOUT)],
+        self.assertEqual([(subs.GEMINI_MODELS[0][0], subs.GEMINI_TIMEOUT), (subs.GEMINI_MODELS[1][0], subs.GEMINI_TIMEOUT)],
                          calls)
         # Every model out of quota: a clear error (the episode then has no translation yet).
         with self.assertRaises(subs.SubsError) as e:
@@ -912,6 +912,15 @@ class SubtitleCheckTests(Tmp):
         self.assertIn("free daily limit", str(e.exception))
         with self.assertRaises(subs.SubsError):                                     # a refused key: no retry
             subs.gemini_translate("k", ["a"], "", lambda *a, **k: (_ for _ in ()).throw(subs.SubsError("HTTP 400")))
+
+    def test_gemini_models_are_named_exactly(self):
+        """Google answered "gemini-2.5-flash" and the "-latest" names with other,
+        overloaded models and every episode failed (2026-12-16): only exact,
+        current names, each with the small thinking budget."""
+        for model, thinking in subs.GEMINI_MODELS:
+            self.assertFalse(model.endswith("-latest"), model)
+            self.assertNotIn("2.5", model)
+            self.assertEqual({"thinkingBudget": subs.GEMINI_THINKING}, thinking)
 
     def test_a_line_gemini_skips_is_filled_in_its_place(self):
         """Without thinking, Gemini once returned 355 of 356 lines (2026-11-26): by
@@ -973,7 +982,7 @@ class SubtitleCheckTests(Tmp):
             calls.append(url.split("/models/")[1].split(":")[0])
             return gemini_reply(data, lambda text: f"ع {text}", drop={5} if len(calls) == 1 else ())
         self.assertEqual([f"ع line {n}" for n in range(1, 6)], subs.gemini_translate("k", lines, "", request))
-        self.assertEqual(["gemini-2.5-flash", "gemini-flash-latest"], calls)
+        self.assertEqual([m for m, _ in subs.GEMINI_MODELS[:2]], calls)
         with self.assertRaises(subs.SubsError) as e:                       # never in step: not trusted
             subs.gemini_translate("k", lines, "", lambda *a, data=None, **k: gemini_reply(data, drop={5}))
         self.assertIn("out of step", str(e.exception))

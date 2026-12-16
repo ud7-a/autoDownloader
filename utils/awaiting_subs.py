@@ -12,7 +12,9 @@ to the Recycle Bin and the site episode stays.
 The files wait in "<download folder>/.aed-awaiting-subs/<show folder>/", beside
 the torrent engine's own ".aed-torrents": out of the show's folder, so the
 Library and the player never count an episode twice. "awaiting.json" there
-lists them: {"<show folder>/<file>": {"profile", "ep", "group", "since"}}.
+lists them: {"<show folder>/<file>": {"profile", "ep", "group", "since",
+"donors"}}; donors (optional): [[info hash, title]] of the releases seen with
+Arabic beside it, asked for first on each check.
 
 Standard library only at import (the Continue shortcut has no Qt).
 """
@@ -79,9 +81,12 @@ def _show_folder(download_dir, profile):
     return os.path.join(download_dir, safe_folder_name(profile))
 
 
-def park(download_dir, profile, ep, video, group="", now=None):
+def park(download_dir, profile, ep, video, group="", now=None, donors=()):
     """Set torrent episode `video` aside until it has Arabic subtitles. Returns
-    where it went. Raises OSError when it can't be moved (it stays put)."""
+    where it went. Raises OSError when it can't be moved (it stays put).
+    donors: [(info hash, title)] of the episode's releases likeliest to carry
+    Arabic (core/torrent.arabic_donors), asked for first on each later check:
+    a new episode's often isn't on AnimeTosho yet when it downloads."""
     from utils.naming import safe_folder_name
     sub = safe_folder_name(profile)
     name = os.path.basename(video)
@@ -90,10 +95,23 @@ def park(download_dir, profile, ep, video, group="", now=None):
     os.replace(video, target)
     with _lock:
         data = load(download_dir)
-        data[f"{sub}/{name}"] = {"profile": profile, "ep": int(ep), "group": group or "",
-                                 "since": int(now if now is not None else time.time())}
+        record = {"profile": profile, "ep": int(ep), "group": group or "",
+                  "since": int(now if now is not None else time.time())}
+        if donors:
+            record["donors"] = [[h, title] for h, title in donors]
+        data[f"{sub}/{name}"] = record
         _save(download_dir, data)
     return target
+
+
+def donors_of(record):
+    """The record's donors as [(info hash, title)]; [] for one saved before them
+    or written oddly."""
+    out = []
+    for d in record.get("donors") or []:
+        if isinstance(d, (list, tuple)) and len(d) == 2 and isinstance(d[0], str) and d[0]:
+            out.append((d[0], str(d[1] or "")))
+    return out
 
 
 def _path(download_dir, key):
@@ -176,9 +194,11 @@ def _default_find(video, record):
         gemini_key, machine = arabic_subs.translation_choice(app_settings)
     names, season = torrent.show_names(record["profile"])
     ep = record["ep"]
+    donors = donors_of(record)
     got = arabic_subs.ensure_arabic(video, names, season, ep, subdl_key, deepl_key, record.get("group", ""),
                                     gemini_key=gemini_key, machine=machine,
-                                    borrow=lambda: animetosho.arabic_subtitles(names, season, ep, torrent._get))
+                                    borrow=lambda: animetosho.arabic_subtitles(names, season, ep, torrent._get,
+                                                                               donors=donors))
     return bool(got)
 
 

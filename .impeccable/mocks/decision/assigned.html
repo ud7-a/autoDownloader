@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Screentone</title>
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+1:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#1b1d23;--rail:#14161b;--panel:#24272e;--panel2:#2c3038;--paper:#ebe5d8;--muted:#a3a5ad;--spot:#e0574b;--spotink:#2a0f0c}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;background:var(--ink);color:var(--paper);font:400 14px/1.45 "M PLUS 1",sans-serif;display:grid;grid-template-columns:232px 1fr}
+.tone{background-color:transparent;background-image:radial-gradient(circle,var(--paper) 1.1px,transparent 1.3px);background-size:6px 6px}
+.tone.d60{background-image:radial-gradient(circle,var(--paper) 1.9px,transparent 2.1px);background-size:5px 5px}
+.tone.d30{background-image:radial-gradient(circle,var(--paper) 1.2px,transparent 1.4px);background-size:6px 6px}
+nav{background:var(--rail);padding:22px 14px;display:flex;flex-direction:column;gap:4px}
+.brand{font-weight:800;font-size:16px;padding:6px 12px 22px;letter-spacing:-.01em}
+nav a{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;color:var(--muted);text-decoration:none;font-weight:500;font-size:15px}
+nav a svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8}
+nav a.on{color:var(--paper);background:var(--panel)}
+nav a.on::after{content:"";margin-left:auto;width:14px;height:14px;border-radius:4px}
+nav a.on::after{background-image:radial-gradient(circle,var(--spot) 1.4px,transparent 1.6px);background-size:4px 4px}
+nav .low{margin-top:auto}
+main{padding:36px 0 0 56px;width:1016px}
+h1{font-weight:800;font-size:15px;color:var(--muted);margin-bottom:18px}
+.vol{display:grid;grid-template-columns:150px 1fr;gap:28px;align-items:end}
+.cover{height:212px;border-radius:12px;background:#3a2f2b;position:relative;overflow:hidden}
+.cover::before{content:"";position:absolute;inset:0;background-image:radial-gradient(circle,#c9573f 2px,transparent 2.3px);background-size:7px 7px;opacity:.55}
+.cover::after{content:"";position:absolute;left:0;right:0;bottom:0;height:70px;background:#1d1a19}
+.title{font-weight:800;font-size:48px;line-height:1.02;letter-spacing:-.025em}
+.sub{color:var(--muted);font-size:15px;margin-top:10px}
+.facts{display:flex;gap:28px;margin-top:18px;font-size:15px}
+.facts b{font-weight:700;font-size:22px;display:block;font-variant-numeric:tabular-nums}
+.strip{margin-top:34px;display:grid;grid-template-columns:repeat(12,1fr);gap:8px}
+.ep{height:74px;border-radius:10px;border:2px solid #474b55;display:flex;flex-direction:column;justify-content:space-between;padding:8px 10px;font-weight:700;font-size:18px;position:relative;overflow:hidden}
+.ep small{font-weight:500;font-size:12px;color:var(--muted)}
+.ep.w{background:var(--paper);border-color:var(--paper);color:var(--ink)}
+.ep.w small{color:#555a63}
+.ep.d{border-color:#6b6f7a}
+.ep.d .t,.ep.g .t{position:absolute;inset:0;opacity:.32}
+.ep.g{border-color:var(--paper)}
+.ep.g .t{opacity:.22;width:42%}
+.ep.f{border-style:dashed;color:var(--muted)}
+.ep.f::after{content:"";position:absolute;left:-6px;right:-6px;top:50%;height:2px;background:var(--muted);transform:rotate(-24deg)}
+.ep span,.ep small{position:relative}
+.sel{outline:2px solid var(--spot);outline-offset:3px}
+.legend{display:flex;gap:22px;margin-top:14px;color:var(--muted);font-size:13px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;border:2px solid #6b6f7a;vertical-align:-2px;margin-right:7px}
+.form{margin-top:32px;display:flex;align-items:center;gap:14px;font-size:15px}
+.field{background:var(--panel);border-radius:10px;padding:11px 16px;width:96px;font-weight:700;font-variant-numeric:tabular-nums}
+.check{display:flex;align-items:center;gap:10px;margin-left:18px;color:var(--muted)}
+.check i{width:18px;height:18px;border-radius:5px;border:2px solid #6b6f7a}
+.go{margin-top:26px;display:flex;align-items:center;gap:22px}
+.btn{background:var(--spot);color:#fff;font-weight:700;font-size:16px;padding:14px 30px;border-radius:12px}
+.quiet{color:var(--paper);font-weight:500;font-size:15px}
+.path{color:var(--muted);font-size:13px}
+h2{font-weight:800;font-size:20px;margin:44px 0 12px}
+.row{display:grid;grid-template-columns:44px 1fr 120px 130px;align-items:center;padding:11px 0;font-size:15px;gap:16px}
+.row+.row{margin-top:2px}
+.row .mini{height:44px;border-radius:8px;background:#2f3a44}
+.row .mini.b{background:#3d3346}
+.row .mini.c{background:#44392c}
+.row em{font-style:normal;color:var(--muted);font-size:13px;display:block}
+.row .r{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+</style></head><body>
+<nav>
+  <div class="brand">Episodes</div>
+  <a><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>News</a>
+  <a><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>Search</a>
+  <a class="on"><svg viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>Downloader</a>
+  <a><svg viewBox="0 0 24 24"><path d="M5 4v16M10 4v16M15 5l4 15"/></svg>Library</a>
+  <a><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>Watchlist</a>
+  <a><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>Player</a>
+  <a class="low"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/></svg>Settings</a>
+</nav>
+<main>
+  <h1>Downloader</h1>
+  <section class="vol">
+    <div class="cover"></div>
+    <div>
+      <div class="title">Black Clover<br>Season 2</div>
+      <div class="sub">Airing, new episode every Sunday, from witanime</div>
+      <div class="facts"><div><b>8 of 12</b>downloaded</div><div><b>5</b>watched</div><div><b>Ep 9</b>downloading now</div></div>
+    </div>
+  </section>
+  <div class="strip">
+    <div class="ep w"><span>1</span><small>watched</small></div>
+    <div class="ep w"><span>2</span><small>watched</small></div>
+    <div class="ep w"><span>3</span><small>watched</small></div>
+    <div class="ep w"><span>4</span><small>watched</small></div>
+    <div class="ep w"><span>5</span><small>watched</small></div>
+    <div class="ep d"><div class="t tone d60"></div><span>6</span><small>ready</small></div>
+    <div class="ep d"><div class="t tone d60"></div><span>7</span><small>ready</small></div>
+    <div class="ep d"><div class="t tone d60"></div><span>8</span><small>ready</small></div>
+    <div class="ep g sel"><div class="t tone d30"></div><span>9</span><small>42%</small></div>
+    <div class="ep f sel"><span>10</span><small>no FHD yet</small></div>
+    <div class="ep sel"><span>11</span><small>not yet</small></div>
+    <div class="ep sel"><span>12</span><small>not yet</small></div>
+  </div>
+  <div class="legend"><span><i style="background:var(--paper);border-color:var(--paper)"></i>Watched</span><span><i class="tone d60"></i>Downloaded</span><span><i class="tone d30" style="border-color:var(--paper)"></i>Downloading</span><span><i></i>Not downloaded</span><span><i style="border-style:dashed"></i>Failed</span></div>
+  <div class="form">Episodes <div class="field">9</div> to <div class="field">12</div><div class="check"><i></i>Skip filler episodes</div></div>
+  <div class="go"><div class="btn">Start download</div><div class="quiet">Change folder</div><div class="path">Saving to D:\Anime\Black Clover, torrent first, website as a backup</div></div>
+  <h2>Recent downloads</h2>
+  <div class="row"><div class="mini"></div><div>Frieren: Beyond Journey's End<em>Episode 28</em></div><div class="r">1.4 GB</div><div class="r">Today, 21:40</div></div>
+  <div class="row"><div class="mini b"></div><div>Tensei Shitara Ken Deshita II<em>Episode 9, Arabic subtitles translated</em></div><div class="r">812 MB</div><div class="r">Yesterday</div></div>
+  <div class="row"><div class="mini c"></div><div>Hyouken no Majutsushi ga Sekai wo Suberu II<em>Episode 7</em></div><div class="r">1.1 GB</div><div class="r">Sat 30 Nov</div></div>
+</main>
+</body></html>

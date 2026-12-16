@@ -51,7 +51,7 @@ AIRING, COMING, WAITING, FINISHED, PAUSED, UNKNOWN = (
     "airing", "coming", "waiting", "finished", "paused", "unknown")
 KINDS = (AIRING, COMING, WAITING, FINISHED, PAUSED, UNKNOWN)
 KIND_LABELS = {AIRING: "Airing now", COMING: "New season coming", WAITING: "Waiting for news",
-               FINISHED: "Finished", PAUSED: "On hold", UNKNOWN: "Not matched"}
+               FINISHED: "Finished", PAUSED: "On hold", UNKNOWN: "No match found on AniList"}
 
 # Seasons proper. Films and specials are left out: "a new season" means a series.
 SERIES_FORMATS = ("TV", "TV_SHORT", "ONA")

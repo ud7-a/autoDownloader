@@ -310,6 +310,24 @@ class BorrowedArabicTests(unittest.TestCase):
         self.assertEqual(["btih=" + "aa" * 20, "btih=" + "bb" * 20], asked)
         self.assertFalse(any("show=torrent&id=9" in c for c in calls))          # not read twice
 
+    def test_answers_are_reused_for_an_hour_and_unextracted_ones_never(self):
+        """Episodes waiting for Arabic are checked again in the same run: a
+        release whose tracks AnimeTosho hasn't pulled out yet isn't kept, and
+        anything kept is asked again after FRESH_SECONDS."""
+        cache, made = {}, []
+
+        def make(value):
+            return lambda: made.append(value) or value
+        bare = (1, [{"filename": "a.mkv", "attachments": []}])
+        done = (1, [{"filename": "a.mkv", "attachments": [{"type": "subtitle"}]}])
+        keep = lambda v: animetosho._extracted(v[1])                       # noqa: E731
+        animetosho._cached(cache, "k", make(bare), keep, now=0)
+        self.assertEqual(done, animetosho._cached(cache, "k", make(done), keep, now=1))   # asked again
+        self.assertEqual(done, animetosho._cached(cache, "k", make(bare), keep, now=2))   # kept
+        self.assertEqual(bare, animetosho._cached(cache, "k", make(bare), keep,
+                                                  now=1 + animetosho.FRESH_SECONDS))      # stale: asked again
+        self.assertEqual([bare, done, bare], made)
+
     def test_nothing_reachable_is_no_error(self):
         def down(url, timeout=None):
             raise torrent.TorrentError("offline")

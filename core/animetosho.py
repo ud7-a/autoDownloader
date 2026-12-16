@@ -22,6 +22,7 @@ Each file lists its "attachments": subtitle tracks with a language code and an
 import json
 import lzma
 import re
+import time
 import urllib.parse
 
 from core import torrent
@@ -32,8 +33,10 @@ MAX_TRACKS = 3         # Arabic tracks fetched per episode
 VIDEO = (".mkv", ".mp4")
 ARABIC = ("ara", "ar")
 
-_SHOWS = {}            # (names, season) -> the season's releases, for this run of the app
-_FILES = {}            # release id -> its files
+FRESH_SECONDS = 3600   # how long an answer is reused
+
+_SHOWS = {}            # (names, season) -> (when, the season's releases)
+_FILES = {}            # release id or "btih:<hash>" -> (when, (id, its files))
 
 
 def _feed(query, get):
@@ -146,6 +149,34 @@ def _tracks(files, title, season, ep, get, out):
     return False
 
 
+def _cached(cache, key, make, keep_if=lambda value: True, now=None):
+    """cache[key] when fresh (FRESH_SECONDS), else make() -- kept when keep_if
+    says so. Episodes waiting for Arabic (utils/awaiting_subs) are checked
+    again in the same run: a release posted, or its subtitles pulled out, since
+    the last look must be seen."""
+    now = time.time() if now is None else now
+    hit = cache.get(key)
+    if hit is not None and now - hit[0] < FRESH_SECONDS:
+        return hit[1]
+    value = make()
+    if keep_if(value):
+        cache[key] = (now, value)
+    return value
+
+
+def _release_files(query, get):
+    """(AnimeTosho id, files) of one release: query "id=<id>" or "btih=<hash>"."""
+    detail = _feed(f"show=torrent&{query}", get)
+    detail = detail if isinstance(detail, dict) else {}
+    return detail.get("id"), detail.get("files") or []
+
+
+def _extracted(files):
+    """Has AnimeTosho pulled the tracks out yet? A release just posted lists its
+    files without attachments for a while: not kept, so the next look sees them."""
+    return any(f.get("attachments") for f in files or [])
+
+
 def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
     """[(text, ext)]: Arabic subtitles of this episode taken from other releases,
     the likeliest first; [] when there are none or AnimeTosho / Kitsu can't be
@@ -161,29 +192,23 @@ def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
         shows, files = (_SHOWS, _FILES) if keep else ({}, {})
         for info_hash, title in list(donors)[:MAX_RELEASES]:
             try:
-                key = "btih:" + info_hash.lower()
-                if key not in files:
-                    detail = _feed(f"show=torrent&btih={info_hash.lower()}", get)
-                    detail = detail if isinstance(detail, dict) else {}
-                    files[key] = (detail.get("id"), detail.get("files") or [])
-                rid, listed = files[key]
+                h = info_hash.lower()
+                rid, listed = _cached(files, "btih:" + h, lambda: _release_files(f"btih={h}", get),
+                                      keep_if=lambda v: _extracted(v[1]))
                 read.add(rid)
                 if _tracks(listed, title, season, ep, get, out):
                     return out
             except Exception:                           # not on AnimeTosho (404), or unreadable
                 continue
-        key = (tuple(names), season)
-        if key not in shows:
-            shows[key] = show_releases(names, season, get)
-        picks = sorted((r for r in shows[key] if holds(str(r.get("title") or ""), ep)),
+        releases = _cached(shows, (tuple(names), season), lambda: show_releases(names, season, get))
+        picks = sorted((r for r in releases if holds(str(r.get("title") or ""), ep)),
                        key=lambda r: (arabic_first(r.get("title")), -(r.get("seeders") or 0)))
         picks = [r for r in picks if arabic_first(r.get("title")) < 2 and r.get("id") not in read][:MAX_RELEASES]
         for r in picks:
             rid = r.get("id")
-            if rid not in files:
-                detail = _feed(f"show=torrent&id={rid}", get)
-                files[rid] = (detail.get("files") or []) if isinstance(detail, dict) else []
-            if _tracks(files[rid], str(r.get("title") or ""), season, ep, get, out):
+            _id, listed = _cached(files, rid, lambda: _release_files(f"id={rid}", get),
+                                  keep_if=lambda v: _extracted(v[1]))
+            if _tracks(listed, str(r.get("title") or ""), season, ep, get, out):
                 return out
         return out
     except Exception:                                   # a borrowed subtitle is a bonus, never a failure

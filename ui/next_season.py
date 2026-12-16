@@ -14,7 +14,13 @@ it asks AniList about the oldest one in the background (core/next_season.resolve
   * the next season is already in the Downloader or the Library: nothing.
 
 Each finished anime is asked about once. AniList not answering tries again later.
+
+The Library reads mpv.net's progress log only while it is on screen, so each
+look first reads whatever mpv.net added to it (read_progress): a season finished
+with another tab open is noticed as mpv.net closes, not at the next visit to
+the Library.
 """
+import os
 import time
 
 from PyQt6.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
@@ -127,11 +133,14 @@ class NextSeason(QObject):
     """Looks for anime just finished and acts on each (see the module's text).
     `window`: the AppWindow (its tabs, its busy flags)."""
 
-    def __init__(self, window, resolve=None, is_busy=None):
+    def __init__(self, window, resolve=None, is_busy=None, progress_log=None):
         super().__init__(window)
         self.window = window
         self._resolve = resolve
         self._is_busy = is_busy
+        self._progress_log = progress_log    # () -> mpv.net's progress log path, "" when none
+        self._found_log = None               # the path found by the default look-up
+        self._log_size = None                # its size when last read
         self._thread = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poke)
@@ -164,9 +173,62 @@ class NextSeason(QObject):
         from utils import mpvnet
         return mpvnet.is_running()
 
+    def log_path(self):
+        """mpv.net's progress log: the Library's once it has looked, else found
+        here once per run (a registry walk: never on every tick); "" without
+        mpv.net."""
+        if self._progress_log is not None:
+            return self._progress_log()
+        lib = getattr(self.window, "watch_later_interface", None)
+        if getattr(lib, "_log_path", ""):
+            return lib._log_path
+        if self._found_log is None:
+            self._found_log = ""
+            if os.environ.get("AED_NO_MPVNET_LOOKUP"):        # tests: never the real mpv.net
+                return ""
+            try:
+                if lib is not None:
+                    # The Library's own look-up: it also puts the progress
+                    # script in, as a visit to the tab does.
+                    lib._mpv_config_dir()
+                    self._found_log = lib._log_path
+                else:
+                    from utils.mpvnet import PROGRESS_LOG, config_dir, find_mpvnet
+                    exe = find_mpvnet()[0]
+                    if exe:
+                        self._found_log = os.path.join(config_dir(exe), PROGRESS_LOG)
+            except Exception:
+                pass
+        return self._found_log
+
+    def read_progress(self):
+        """Fold in what mpv.net logged since the last look, when the log grew:
+        through the Library (which also runs its automatic clean-up and, when on
+        screen, redraws), or straight into the Library's file before it exists."""
+        path = self.log_path()
+        if not path:
+            return
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return
+        if size == self._log_size:
+            return
+        self._log_size = size
+        lib = getattr(self.window, "watch_later_interface", None)
+        try:
+            if lib is not None and getattr(lib, "_log_path", "") == path:
+                lib._poll_progress(refresh=lib.isVisible())
+            else:
+                from utils import watch_later as wl
+                wl.ingest_log(path)
+        except Exception:
+            pass
+
     def poke(self):
         if self._thread is not None:
             return
+        self.read_progress()
         from utils import watch_later as wl
         due = wl.next_season_due()
         if not due or self.busy():

@@ -2196,7 +2196,8 @@ class AnimeSearchWidget(QWidget):
         heading.setContentsMargins(0, 16, 0, 18)
         heading.setSpacing(8)
         heading.addWidget(t.label("Search", 36, 800))
-        heading.addWidget(t.label("Find a show and download it.", 15, 400, t.MUTED))
+
+
         root.addLayout(heading)
 
         # --- Search bar row: shows come from AniList; the download site is found
@@ -2272,6 +2273,9 @@ class AnimeSearchWidget(QWidget):
         ph.addWidget(self.ph_title)
         self.ph_sub = t.label("", 14, 400, t.MUTED, wrap=True)
         self.ph_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # Room for a line: it took the title's width and broke "Type a title and
+        # press Enter." before its last word.
+        self.ph_sub.setMinimumWidth(320)
         ph.addWidget(self.ph_sub)
         rc.addWidget(self.placeholder, 1)
 

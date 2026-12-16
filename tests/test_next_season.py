@@ -179,6 +179,37 @@ class LibraryTriggerTests(unittest.TestCase):
         self.wl.set_status("https://site/show/", self.wl.COMPLETED)
         self.assertEqual([], self.wl.next_season_due())
 
+    def test_noticed_as_mpvnet_closes_without_the_library_open(self):
+        """The Library reads mpv.net's log only while on screen: each look for
+        finished anime reads what mpv.net added first, once per growth."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication, QWidget
+        QApplication.instance() or QApplication([])
+        from ui.next_season import NextSeason
+        log = os.path.join(self.tmp, "progress.log")
+        line = json.dumps({"path": "C:\\anime\\Show\\Show Ep2.mp4", "percent": 100.0, "eof": True})
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(line + "\n")
+        window = QWidget()
+        self.addCleanup(window.deleteLater)
+        window.watch_later_interface = None                    # the Library not built yet
+        ns = NextSeason(window, is_busy=lambda: True, progress_log=lambda: log)
+        with mock.patch("ui.next_season.LookupThread") as thread:
+            ns.poke()
+        thread.assert_not_called()                             # mpv.net still open: later
+        self.assertEqual(["https://site/show/"], [e["url"] for e in self.wl.next_season_due()])
+        with mock.patch.object(self.wl, "ingest_log") as ingest:
+            ns.poke()
+        ingest.assert_not_called()                             # the log didn't grow
+        # Built, the Library reads it (its automatic clean-up runs with it), and
+        # redraws only when on screen.
+        lib = mock.Mock(_log_path=log)
+        lib.isVisible.return_value = False
+        window.watch_later_interface = lib
+        ns = NextSeason(window, is_busy=lambda: True)
+        ns.poke()
+        lib._poll_progress.assert_called_once_with(refresh=False)
+
     def test_reopened_forgets_it(self):
         self.play(2)
         self.assertTrue(self.wl.next_season_due())
@@ -258,7 +289,7 @@ class AppActsOnTheAnswerTests(unittest.TestCase):
         self.window.search_interface = mock.Mock()
         self.window.news_interface = None
         from ui.next_season import NextSeason
-        self.ns = NextSeason(self.window, is_busy=lambda: False)
+        self.ns = NextSeason(self.window, is_busy=lambda: False, progress_log=lambda: "")
         self.entry = {"url": "u", "title": "Show"}
 
     def test_out_is_offered_and_started(self):

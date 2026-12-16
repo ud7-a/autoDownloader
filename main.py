@@ -301,12 +301,20 @@ if __name__ == "__main__":
     popups.install()
 
     # Load and apply the modern WinUI 3 custom stylesheet to standard controls
-    from ui.styles import WIN11_QSS, generate_ui_icons
+    from ui.styles import app_qss, generate_ui_icons
     check_icon, arrow_icon = generate_ui_icons()
-    qss = WIN11_QSS.replace("ICON_CHECK", check_icon).replace("ICON_ARROW", arrow_icon)
-    # Its text in the design's font, so it gets the screen weight like the rest.
-    qss = qss.replace('"Segoe UI Variable", "Segoe UI", sans-serif', design.css_family())
-    app.setStyleSheet(qss)
+    # Its text in the design's font, so it gets the screen weight like the rest;
+    # its checkboxes, focus lines and progress bars in the accent, again when the
+    # accent changes (Settings > Appearance).
+    _qss_now = []
+
+    def _apply_app_qss():
+        qss = app_qss(design.ACCENT, check_icon, arrow_icon, design.css_family())
+        if _qss_now != [qss]:
+            _qss_now[:] = [qss]
+            app.setStyleSheet(qss)
+    _apply_app_qss()
+    design.on_change(_apply_app_qss)
 
     # The default font for text no stylesheet sets: the design's, at the size the
     # old Segoe UI Variable Text default had (it got no screen weight).

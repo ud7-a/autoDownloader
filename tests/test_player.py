@@ -33,7 +33,7 @@ class MpvnetTests(unittest.TestCase):
         for name in self.mpvnet.BUNDLE_FILES:
             self.assertTrue(os.path.isfile(os.path.join(base, name)), name)
         shaders = self.mpvnet.bundled_shaders()
-        self.assertIn("Anime4K_Upscale_CNN_x2_UL.glsl", shaders)
+        self.assertIn("Anime4K_Upscale_CNN_x2_VL.glsl", shaders)
         # Every shader the bundled mpv.conf loads is actually shipped.
         with open(os.path.join(base, "mpv.conf"), encoding="utf-8") as f:
             conf = f.read()
@@ -56,7 +56,7 @@ class MpvnetTests(unittest.TestCase):
         self.assertEqual(conf, self.mpvnet.render_mpv_conf(conf, r"C:\x\animes"))
         out = self.mpvnet.render_mpv_conf(conf, r"C:\x\Anime-Downloads (1)")
         conds = [l for l in out.splitlines() if l.startswith("profile-cond=")]
-        self.assertEqual(2, len(conds))
+        self.assertEqual(3, len(conds))
         for line in conds:
             # Lua pattern magic characters are escaped with %.
             self.assertIn(r'"[\\/]anime%-downloads %(1%)[\\/]"', line)
@@ -101,13 +101,18 @@ class MpvnetTests(unittest.TestCase):
     def test_profiles_parsed_and_described(self):
         from ui.player_tab import SHADER_INFO, PROFILE_TITLES
         profiles = dict(self.mpvnet.bundled_profiles())
-        # Two profiles: the former F3 "best" chain became the anime profile.
-        self.assertEqual(["anime", "series"], list(profiles))
-        # The largest Anime4K models, Soft Restore (no over-sharpened outlines), no
-        # Thin, no SSimDownscaler -- and no KrigBilateral: it painted colour
-        # fringes beside black line art.
+        # The former F3 "best" chain became the anime profile; anime-large swaps
+        # its shaders for files taller than the screen.
+        self.assertEqual(["anime", "anime-large", "series"], list(profiles))
+        # Soft Restore UL (no over-sharpened outlines), no Thin, no SSimDownscaler
+        # -- and no KrigBilateral: it painted colour fringes beside black line art.
+        # The de-halo comes last, so it also removes the upscaler's own fringe
+        # (Frieren 11.16 -> 10.85). Upscale VL, not UL: the same sharpness, and
+        # UL (40 ms) dropped frames even with audio sync.
         self.assertEqual(["Anime4K_Clamp_Highlights", "Anime4K_Restore_CNN_Soft_UL",
-                          "Anime4K_Upscale_CNN_x2_UL"], profiles["anime"])
+                          "Anime4K_Upscale_CNN_x2_VL", "Anime_Chroma_Dehalo"], profiles["anime"])
+        # 4K on a 1440p screen: Restore (no //!WHEN) ran on the 4K frame, 85 ms.
+        self.assertEqual(["Anime_Chroma_Dehalo"], profiles["anime-large"])
         # Nothing shipped that no profile loads (shaders_applied checks them all).
         used = {s for stems in profiles.values() for s in stems}
         self.assertEqual(used, {os.path.splitext(s)[0] for s in self.mpvnet.bundled_shaders()})
@@ -131,7 +136,17 @@ class MpvnetTests(unittest.TestCase):
         with open(os.path.join(base, "mpv.conf"), encoding="utf-8") as f:
             conf = f.read()
         blocks = dict(re.findall(r"^\[([^\]]+)\]\n(.*?)(?=^\[|\Z)", conf, re.M | re.S))
-        self.assertEqual(["anime", "series"], sorted(blocks))
+        self.assertEqual(["anime", "anime-large", "series"], sorted(blocks))
+        # anime-large rides on top of anime (same folder rule plus the size test)
+        # and only swaps the shaders; profile-restore hands the anime chain back
+        # when the next file is smaller.
+        large = blocks.pop("anime-large")
+        self.assertEqual({"profile-desc", "profile-cond", "profile-restore", "glsl-shaders"},
+                         {line.split("=", 1)[0] for line in large.splitlines()
+                          if "=" in line and not line.startswith("#")})
+        self.assertIn("profile-restore=copy-equal\n", large)
+        anime_cond = re.search(r"(?m)^profile-cond=(.*)$", blocks["anime"]).group(1)
+        self.assertTrue(re.search(r"(?m)^profile-cond=(.*)$", large).group(1).startswith(anime_cond + " and "))
 
         def keys(block):
             return {line.split("=", 1)[0] for line in block.splitlines()
@@ -142,13 +157,16 @@ class MpvnetTests(unittest.TestCase):
         # for chroma too (KrigBilateral fringed lines); downscaled in gamma light.
         for line in ("dscale=ewa_lanczos", "cscale=ewa_lanczos", "linear-downscaling=no"):
             self.assertIn(line + "\n", anime)
-        # Even pacing (display sync + oversample, no invented frames) for every
-        # profile: set once globally, never overridden, so F12's manual switch to
-        # audio sync survives F1/F2.
+        # Even pacing (display sync + oversample, no invented frames) by default,
+        # but the anime chain can't hold display sync on a mid-range GPU (~240
+        # dropped frames in 30 s at 300 Hz), so anime sets audio sync and series
+        # sets display sync back. Interpolation settings stay global.
         for key in ("video-sync=display-resample", "interpolation=yes", "tscale=oversample"):
             self.assertRegex(conf, rf"(?m)^{key}$")
+        self.assertIn("video-sync=audio\n", anime)
+        self.assertIn("video-sync=display-resample\n", blocks["series"])
         for name, block in blocks.items():
-            self.assertNotRegex(block, r"(?m)^(video-sync|interpolation|tscale)=", name)
+            self.assertNotRegex(block, r"(?m)^(interpolation|tscale)=", name)
         with open(os.path.join(base, "input.conf"), encoding="utf-8") as f:
             keys_conf = f.read()
         self.assertRegex(keys_conf, r"(?m)^F1\s+apply-profile anime\s")

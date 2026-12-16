@@ -57,7 +57,7 @@ class ColourPicker(t.SettingRow):
         self.btn_reset.clicked.connect(lambda: self.apply(self.DEFAULT))
         self.add(self.btn_reset)
         # The colour's code, under the hint: "#141414".
-        self.lbl_hex = t.label("", 13, 600, t.FAINT)
+        self.lbl_hex = t.label("", 13, 600, t.MUTED)
         self.add_below(self.lbl_hex)
         self.lbl_warn = t.label(self.WARNING, 13, 400, t.CORAL, wrap=True)
         self.add_below(self.lbl_warn)
@@ -256,25 +256,25 @@ class SettingsWidget(QWidget):
         if browse is not None:
             folder.add(_button(browse))
 
-        d.chk_auto_concurrency.setText("Choose from my connection speed")
+        d.chk_auto_concurrency.setText("Use my connection speed")
         t.fluent_spin(d.spin_concurrency, 96)
-        at_once = t.SettingRow("Episodes downloading at once", "", d.chk_auto_concurrency,
+        at_once = t.SettingRow("Downloads at once", "", d.chk_auto_concurrency,
                                d.spin_concurrency, info=d.lbl_concurrency_hint)
 
         headless_tip = d.chk_headless.toolTip()
-        d.chk_headless.setText("")
-        d.chk_headless.setFixedWidth(24)          # the box alone, at the row's right edge
+        d.chk_headless.setText("")                # the switch alone, at the row's right edge
+        d.chk_headless.setAccessibleName("Hide the browser while downloading")
         headless = t.SettingRow("Hide the browser while downloading", "", d.chk_headless,
                                 info=HintIcon(headless_tip))
 
         t.fluent_combo(d.combo_episode_source)
         d.combo_episode_source.setMinimumWidth(320)
-        source = t.SettingRow("Where episodes come from", "", d.combo_episode_source,
-                              info=hint_icon(d.torrent_settings_box, "Where episodes come from"))
+        source = t.SettingRow("Download source", "", d.combo_episode_source,
+                              info=hint_icon(d.torrent_settings_box, "Download source"))
 
         t.fluent_combo(d.combo_hd)
         d.combo_hd.setMinimumWidth(320)
-        name = "When a new episode isn't in FHD (1080p) yet"
+        name = "When 1080p isn't available yet"
         hd = t.SettingRow(name, "", d.combo_hd, info=hint_icon(d.download_settings, name))
         return t.SettingsGroup(folder, at_once, headless, source, hd)
 

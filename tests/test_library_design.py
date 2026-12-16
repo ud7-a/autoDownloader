@@ -48,9 +48,9 @@ class Words(unittest.TestCase):
     def test_the_continue_sheet(self):
         from ui.watch_later_tab import continue_words
         one = {"parts": [{"max_ep": 12}]}
-        self.assertEqual(("Episode 6, 40% watched", "Continue watching, Ep 6"),
+        self.assertEqual(("Episode 6, 40% watched", "Resume episode 6"),
                          continue_words(one, 0, 6, "ep6.mp4", 40.0))
-        self.assertEqual(("Episode 6 is next", "Continue watching, Ep 6"),
+        self.assertEqual(("Episode 6 is next", "Resume episode 6"),
                          continue_words(one, 0, 6, "ep6.mp4", 0))
         self.assertEqual(("Episode 6 isn't downloaded yet", "Download Ep 6"),
                          continue_words(one, 0, 6, None, 0))

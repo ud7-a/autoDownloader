@@ -15,7 +15,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, SimpleCardWidget, Smo
 from utils.config import (get_watchlist, remove_watch, update_watch, app_settings, APP_DIR,
                           cloud_register_and_sync, cloud_unsubscribe, save_config)
 from ui import theme as t
-from ui.styles import apply_tinted_style, rounded_pixmap, show_undo
+from ui.styles import rounded_pixmap, show_undo
 from ui.search_tab import extract_domain, site_display_name, site_icon, is_movie_link
 
 
@@ -779,15 +779,10 @@ class EpisodeSelectDialog(MessageBoxBase):
         tools.setSpacing(8)
         btn_all = PushButton("Select all")
         btn_none = PushButton("Clear")
+        # Both plain buttons: "Download selected" is the dialog's one primary
+        # action (this was Windows' blue, whatever the accent).
         for b in (btn_all, btn_none):
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setMinimumHeight(32)
-        # WinUI 3 dark theme: the primary action uses AccentFillColorDefault
-        # (SystemAccentColorLight2 = #4CC2FF, the Windows default blue) with black
-        # text, dimming on hover/press. The secondary action uses the neutral
-        # ControlFillColor ramp with white text.
-        apply_tinted_style(btn_all, "#4CC2FF", "#48B2E9", "#43A2D2", text="#000000")
-        apply_tinted_style(btn_none, "#2D2D2D", "#353535", "#272727", text="#FFFFFF")
+            t.fluent_button(b, "normal", level=2)
         btn_all.clicked.connect(lambda: self._set_all(True))
         btn_none.clicked.connect(lambda: self._set_all(False))
         tools.addWidget(btn_all)
@@ -915,7 +910,7 @@ class WatchCard(t.HoverRow):
         info.setSpacing(5)
         root.addLayout(info, 1)
         info.addStretch(1)
-        info.addWidget(t.Elided(display_title(entry.get("title", "Anime")), 17, 700))
+        info.addWidget(t.Elided(display_title(entry.get("title", "Anime")), 17, 600))
         self.lbl_status = t.label("", 14, 600, t.MUTED)
         self.lbl_status.setMinimumWidth(1)
         info.addWidget(self.lbl_status)
@@ -937,7 +932,7 @@ class WatchCard(t.HoverRow):
         where = "Torrent" if torrent_only else site_display_name(domain)
         if day:
             where += "  ·  " + ("Airs today" if day == _today_key() else f"{DAY_LABELS.get(day, day)}s")
-        self.lbl_site = t.label(where, 13, 400, t.FAINT)
+        self.lbl_site = t.label(where, 13, 400, t.MUTED)
         self.lbl_site.setMinimumWidth(1)
         site.addWidget(self.lbl_site)
         site.addStretch(1)
@@ -1060,7 +1055,8 @@ class WatchlistWidget(QWidget):
         self.spinner.setFixedSize(24, 24)
         self.spinner.hide()
         header.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignBottom)
-        self.btn_check_all = t.fluent_button(PushButton(FIF.SYNC, "Check all now"), level=0)
+        # Filled, as Anime news' "Check now": the same kind of button on both pages.
+        self.btn_check_all = t.fluent_button(PushButton(FIF.SYNC, "Check all now"))
         self.btn_check_all.setToolTip("Check every followed anime, not just the ones airing today")
         self.btn_check_all.clicked.connect(self.check_all)
         header.addWidget(self.btn_check_all, 0, Qt.AlignmentFlag.AlignBottom)
@@ -1071,9 +1067,16 @@ class WatchlistWidget(QWidget):
         header.addWidget(self.btn_download_all, 0, Qt.AlignmentFlag.AlignBottom)
         page.addLayout(header)
 
-        # Two groups: what has something to download, and the rest.
+        # Two groups: what has something to download, and the rest. Each in a
+        # box of its own, hidden whole when empty: their fixed gaps stayed on the
+        # page and pushed "not following any anime yet" 80 px down.
         self._groups = {}
+        self._group_boxes = {}
         for key, title in (("new", "New episodes"), ("rest", "Up to date")):
+            box = QWidget()
+            box_lay = QVBoxLayout(box)
+            box_lay.setContentsMargins(0, 0, 0, 28)
+            box_lay.setSpacing(12)
             heading = t.label(title, 18, 700)
             sheet = QFrame()
             sheet.setObjectName("WatchlistSheet")
@@ -1081,11 +1084,12 @@ class WatchlistWidget(QWidget):
             rows = QVBoxLayout(sheet)
             rows.setContentsMargins(8, 8, 8, 10)
             rows.setSpacing(0)
-            page.addWidget(heading)
-            page.addSpacing(12)
-            page.addWidget(sheet)
-            page.addSpacing(28)
+            box_lay.addWidget(heading)
+            box_lay.addWidget(sheet)
+            page.addWidget(box)
+            box.hide()
             self._groups[key] = (heading, sheet, rows)
+            self._group_boxes[key] = box
 
         self.empty = t.label("You're not following any anime yet.\n\n"
                              "Open Search, load an anime, and press the heart to follow it.",
@@ -1173,9 +1177,8 @@ class WatchlistWidget(QWidget):
             self._groups[key][2].addWidget(card)
             self._cards[e.get("url", "")] = card
             counts[key] += 1
-        for key, (heading, sheet, _rows) in self._groups.items():
-            heading.setVisible(bool(counts[key]))
-            sheet.setVisible(bool(counts[key]))
+        for key, box in self._group_boxes.items():
+            box.setVisible(bool(counts[key]))
         # Everything up to date: the group says "Following" rather than nothing new.
         self._groups["rest"][0].setText("Up to date" if counts["new"] else "Following")
 

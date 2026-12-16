@@ -29,9 +29,12 @@ It runs side by side with the installed app: its own single-instance lock, and a
 "[SANDBOX]" window title the real app's shortcuts never hand over to.
 
 Still real: Search and the Watchlist check (they read the sites), playing an
-episode (the installed mpv.net, with its own config -- so playback in the sandbox
-isn't ticked off in its Library), Windows notifications, and cloud notifications
-if you turn them on in the sandbox.
+episode (the installed mpv.net, started with MPVNET_HOME at the sandbox's
+mpv.net folder: its config, scripts and progress log are the sandbox's, so
+watching ticks episodes off in the sandbox's Library and your own mpv.net config
+is never touched -- keep your own mpv.net closed meanwhile, or it may take the
+file instead), Windows notifications, and cloud notifications if you turn them
+on in the sandbox.
 """
 import argparse
 import json
@@ -269,6 +272,10 @@ def stub_outside_effects(root, real_downloads):
     config.start_background_watcher = lambda: False
     # mpv.net: its config folder is the sandbox's; Windows-wide changes are refused.
     mpvnet.config_dir = lambda exe_path=None: p["mpv.net"]
+    # ...and mpv.net, started from here, uses it too (libmpvnet reads MPVNET_HOME):
+    # the progress script installed there logs what is watched where the sandbox
+    # reads it.
+    os.environ["MPVNET_HOME"] = p["mpv.net"]
     refused = 1223                      # ERROR_CANCELLED, as if the UAC prompt was declined
 
     def refuse(what):

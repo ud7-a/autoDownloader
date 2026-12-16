@@ -228,25 +228,6 @@ def show_undo(parent, text, on_undo, seconds=8):
     return bar
 
 
-def apply_tinted_style(btn, base, hover, pressed, text="#ffffff"):
-    """Give a qfluentwidgets button a solid coloured background.
-
-    Same reasoning as apply_danger_style: qfluentwidgets ships its own per-widget
-    stylesheet, so a plain setStyleSheet gets overridden and the button stays grey.
-    """
-    from qfluentwidgets import setCustomStyleSheet
-    cls = type(btn).__name__
-    qss = f"""
-    {cls} {{
-        background-color: {base}; color: {text};
-        border: 1px solid {base}; border-radius: 6px;
-    }}
-    {cls}:hover {{ background-color: {hover}; border: 1px solid {hover}; color: {text}; }}
-    {cls}:pressed {{ background-color: {pressed}; border: 1px solid {pressed}; color: {text}; }}
-    """
-    setCustomStyleSheet(btn, qss, qss)
-
-
 def generate_ui_icons():
     os.makedirs(APP_DIR, exist_ok=True)
     check_path = os.path.join(APP_DIR, "ui_check.png")
@@ -297,16 +278,16 @@ TitleLabel { font-size: 28px; font-weight: 600; }
 
 /* 3. Your custom volume controls */
 QPushButton#MuteButton { background-color: transparent; border: none; font-size: 20px; padding: 0px; color: #ffffff; }
-QPushButton#MuteButton:hover { color: #4cc2ff; }
+QPushButton#MuteButton:hover { color: ACCENT_COLOR; }
 QLineEdit#VolumeText { background-color: transparent; border: none; border-radius: 4px; padding: 0px 4px; color: #aaaaaa; font-weight: bold; font-size: 14px; }
 QLineEdit#VolumeText:hover { background-color: #2b2b2b; color: #ffffff; }
-QLineEdit#VolumeText:focus { background-color: #1e1e1e; border: 1px solid #4cc2ff; color: #4cc2ff; }
+QLineEdit#VolumeText:focus { background-color: #1e1e1e; border: 1px solid ACCENT_COLOR; color: ACCENT_COLOR; }
 
 /* 4. Your Checkboxes */
-QCheckBox { spacing: 10px; color: #ffffff; font-weight: 500; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 14px; }
+QCheckBox { spacing: 10px; color: #ffffff; font-weight: 400; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 14px; }
 QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px; border: 1px solid #888888; background-color: rgba(255, 255, 255, 0.05); }
 QCheckBox::indicator:hover { border: 1px solid #aaaaaa; background-color: rgba(255, 255, 255, 0.1); }
-QCheckBox::indicator:checked { background-color: #4cc2ff; border: 1px solid #4cc2ff; image: url("ICON_CHECK"); }
+QCheckBox::indicator:checked { background-color: ACCENT_COLOR; border: 1px solid ACCENT_COLOR; image: url("ICON_CHECK"); }
 
 /* 5. Your History Tab Tables */
 QTableWidget { background-color: #202020; color: #ffffff; border: 1px solid #333333; gridline-color: #333333; border-radius: 6px; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 14px; }
@@ -355,11 +336,11 @@ QFrame#Card { background-color: rgba(255, 255, 255, 0.04); border: 1px solid rgb
 
 /* 8. Text Input Fields */
 QLineEdit { background-color: #2b2b2b; border: 1px solid #444444; border-bottom: 2px solid #888888; border-radius: 5px; padding: 8px; color: white; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 14px; }
-QLineEdit:focus { background-color: #1e1e1e; border: 1px solid #4cc2ff; border-bottom: 2px solid #4cc2ff; }
+QLineEdit:focus { background-color: #1e1e1e; border: 1px solid ACCENT_COLOR; border-bottom: 2px solid ACCENT_COLOR; }
 
 /* 9. Progress Bars */
 QProgressBar { border: 1px solid #444444; border-radius: 4px; background-color: #2b2b2b; text-align: center; color: transparent; height: 6px; }
-QProgressBar::chunk { background-color: #4cc2ff; border-radius: 3px; }
+QProgressBar::chunk { background-color: ACCENT_COLOR; border-radius: 3px; }
 
 /* 10. Scrollbars - Set to transparent so they don't break Fluent's Dark Mode background */
 QScrollArea#StepScroll, QWidget#StepScrollContent { border: none; background-color: transparent; }
@@ -373,17 +354,26 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { border: none;
 /* 11. Custom Standard ComboBox */
 QComboBox { background-color: #2b2b2b; border: 1px solid #444444; border-bottom: 2px solid #888888; border-radius: 5px; padding: 8px 12px; min-height: 20px; color: #ffffff; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 14px; }
 QComboBox:hover { background-color: #333333; }
-QComboBox:on { border-bottom: 2px solid #4cc2ff; }
+QComboBox:on { border-bottom: 2px solid ACCENT_COLOR; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 30px; border-left: 1px solid #3a3a3a; }
 QComboBox::down-arrow { image: url("ICON_ARROW"); width: 14px; height: 14px; }
 QComboBox QAbstractItemView { background-color: #2c2c2c; border: 1px solid #444444; border-radius: 8px; outline: none; padding: 4px; }
-QComboBox QAbstractItemView::item { background-color: transparent; padding: 8px 12px; border-radius: 4px; min-height: 24px; color: #ffffff; border-left: 3px solid transparent; }
+QComboBox QAbstractItemView::item { background-color: transparent; padding: 8px 12px; border-radius: 4px; min-height: 24px; color: #ffffff; }
 QComboBox QAbstractItemView::item:hover { background-color: #3a3a3a; }
-QComboBox QAbstractItemView::item:selected { background-color: #444444; border-left: 3px solid #4cc2ff; color: #ffffff; }
+QComboBox QAbstractItemView::item:selected { background-color: rgba(ACCENT_RGB, 0.16); color: #ffffff; }
 
 /* 12. Pill Badges */
 QLabel.BadgeSuccess { background: rgba(81, 207, 102, 0.15); color: #51cf66; border: 1px solid rgba(81, 207, 102, 0.3); border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: bold; }
 QLabel.BadgeWarning { background: rgba(243, 156, 18, 0.15); color: #f39c12; border: 1px solid rgba(243, 156, 18, 0.3); border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: bold; }
-QLabel.BadgeInfo { background: rgba(76, 194, 255, 0.15); color: #4cc2ff; border: 1px solid rgba(76, 194, 255, 0.3); border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: bold; }
+QLabel.BadgeInfo { background: rgba(ACCENT_RGB, 0.15); color: ACCENT_COLOR; border: 1px solid rgba(ACCENT_RGB, 0.3); border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: bold; }
 QLabel.BadgeNeutral { background: rgba(255, 255, 255, 0.08); color: #aaaaaa; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: bold; }
 """
+
+
+def app_qss(accent, check_icon, arrow_icon, font_family):
+    """WIN11_QSS for the app, in the chosen accent (it was Windows' blue,
+    #4cc2ff, whatever the accent) and the design's font."""
+    c = QColor(accent)
+    return (WIN11_QSS.replace("ICON_CHECK", check_icon).replace("ICON_ARROW", arrow_icon)
+            .replace("ACCENT_COLOR", c.name()).replace("ACCENT_RGB", f"{c.red()}, {c.green()}, {c.blue()}")
+            .replace('"Segoe UI Variable", "Segoe UI", sans-serif', font_family))

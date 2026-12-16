@@ -292,6 +292,30 @@ def spec_to_ranges(text):
     return ranges
 
 
+def opening_spec(stored, missing):
+    """The episodes shown chosen when an anime is opened in the Downloader: the
+    ones remembered from last time -- unless nothing is remembered, or all of it
+    is downloaded already while the Library knows of episodes that aren't. Then
+    the first of those (it offered episode 1 of a show watched up to 5 and
+    downloaded up to 8)."""
+    if missing:
+        remembered = {ep for a, b in spec_to_ranges(stored) for ep in range(a, min(b, a + 5000) + 1)}
+        if not remembered & set(missing):
+            return str(min(missing))
+    return stored or "1"
+
+
+def library_missing(profile, download_dir):
+    """The episodes of `profile`'s season the Library knows of but that aren't
+    downloaded; [] when it isn't in the Library (or the Library can't be read)."""
+    from ui.downloader_overview import describe, library_part
+    try:
+        entry, part = library_part(profile)
+        return describe(entry, part, download_dir)[2] if entry is not None else []
+    except Exception:
+        return []
+
+
 class EpisodeRangePicker(QWidget):
     """Pick episodes as one or more inclusive From/To ranges.
 
@@ -336,7 +360,7 @@ class EpisodeRangePicker(QWidget):
         h.setSpacing(self.ROW_SPACING)
 
         # "Episodes [− 9 +] to [− 12 +]", and "and [..] to [..]" for each extra range.
-        lbl_from = t.label("Episodes", 14, 700)
+        lbl_from = t.label("Episodes", 14, 600)
         lbl_from.setFixedWidth(self.LABEL_W)
         sp_from = t.Stepper()
         sp_to = t.Stepper()
@@ -778,7 +802,7 @@ class DownloaderWidget(QWidget):
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
 
-        concurrency_label = setting_label("Episodes downloading at once", hint="")
+        concurrency_label = setting_label("Downloads at once", hint="")
         settings_layout.addWidget(concurrency_label)
         self.chk_auto_concurrency = CheckBox("Choose automatically from my connection speed")
         self.chk_auto_concurrency.setChecked(app_settings.get("concurrency_auto", True))
@@ -796,10 +820,11 @@ class DownloaderWidget(QWidget):
 
         self.lbl_concurrency_hint = concurrency_label.info      # its text changes with the mode
 
-        self.chk_headless = CheckBox("Hide the browser while downloading")
+        # A switch, like the app's other on/off preferences (a checkbox is for a
+        # choice inside a form, such as "Use my connection speed" beside its number).
+        self.chk_headless = t.SwitchRow("Hide the browser while downloading")
         self.chk_headless.setToolTip("Website downloads load the site in a hidden browser window. Turn "
                                      "this off to watch what it does, for example when a site changes.")
-        self.chk_headless.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_headless.setChecked(app_settings.get("headless", True))
         self.chk_headless.toggled.connect(self.save_settings)
         settings_layout.addWidget(self.chk_headless)
@@ -809,7 +834,7 @@ class DownloaderWidget(QWidget):
         from core import hd_choice
         settings_layout.addWidget(self.torrent_settings_box)
         settings_layout.addWidget(setting_label(
-            "When a new episode isn't in FHD (1080p) yet",
+            "When 1080p isn't available yet",
             hint="For website episodes the Watchlist and Discord download. Sites often post HD first and "
                  "FHD a few minutes later; downloads you start yourself take HD when FHD isn't there."))
         self._hd_choices = [hd_choice.ASK, hd_choice.HD, hd_choice.WAIT]
@@ -932,7 +957,7 @@ class DownloaderWidget(QWidget):
         # folder itself is a setting: Settings > Downloads). Shortened in the
         # middle when it must, the whole path on hover, so a long folder name
         # can't widen the page or wrap.
-        lbl_where = t.label("Save to", 14, 700)
+        lbl_where = t.label("Save to", 14, 600)
         lbl_where.setFixedWidth(EpisodeRangePicker.LABEL_W)
         self.folder_field = QFrame()
         self.folder_field.setObjectName("AFolderField")
@@ -950,7 +975,7 @@ class DownloaderWidget(QWidget):
         field.setContentsMargins(16, 0, 16, 0)
         self.lbl_saving_to = t.Elided("", 14, 500, t.TEXT, mode=Qt.TextElideMode.ElideMiddle)
         field.addWidget(self.lbl_saving_to)
-        btn_change_dir = t.make_button("Change", "normal", FIF.FOLDER)
+        btn_change_dir = t.make_button("Browse", "normal", FIF.FOLDER)
         btn_change_dir.setToolTip("Choose another download folder")
         btn_change_dir.clicked.connect(self.browse_folder)
         where_row = QHBoxLayout()
@@ -964,7 +989,7 @@ class DownloaderWidget(QWidget):
 
         # The page's one action, with what it will do beside it: which episodes
         # (or what's wrong with the choice) and where from.
-        self.btn_start = t.make_button("Start Download", "primary", FIF.DOWNLOAD)
+        self.btn_start = t.make_button("Start download", "primary", FIF.DOWNLOAD)
         self.btn_start.clicked.connect(lambda: self.start_task())   # not clicked's `checked`
         self.lbl_ep_feedback = QLabel("")
         self.lbl_ep_feedback.setWordWrap(True)
@@ -1195,8 +1220,8 @@ class DownloaderWidget(QWidget):
             self.week.set_selected(self._current_profile())
         self.lbl_title.setText("This week" if followed else "Downloader")
         self.lbl_subtitle.setText("Pick a show to download its episodes." if followed else
-                                  "Pick an anime and the episodes to download. Anime you follow "
-                                  "show here by the day their new episode comes out.")
+                                  "Choose episodes to download. Shows you follow are grouped "
+                                  "by release day.")
 
     def _choose_profile(self, profile):
         """A show on the week board was clicked: open it below."""
@@ -1884,6 +1909,8 @@ class DownloaderWidget(QWidget):
                     e = sites_data[text].get("last_end")
                     if s and e:
                         spec = s if s == e else f"{s}-{e}"
+                if hasattr(self, 'txt_dir'):
+                    spec = opening_spec(spec, library_missing(text, self.txt_dir.text()))
                 spec = spec or "1"
                 if hasattr(self, 'ep_picker'):
                     self.ep_picker.blockSignals(True)
@@ -2298,7 +2325,7 @@ class DownloaderWidget(QWidget):
 
     def _on_connection_checked(self, ok, err, params):
         self._checking = False
-        self.btn_start.setText("Start Download")
+        self.btn_start.setText("Start download")
         self.btn_start.setEnabled(True)
         if not ok:
             # Pressing Start again while the previous failure is still on screen used
@@ -2358,7 +2385,7 @@ class DownloaderWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         layout.addWidget(setting_label(
-            "Where episodes come from",
+            "Download source",
             hint="Torrents are the release groups' own files, often the sharpest picture; the app adds "
                  "Arabic subtitles. Website episodes have the Arabic in the picture. For the Downloader, "
                  "the Watchlist and Discord."))

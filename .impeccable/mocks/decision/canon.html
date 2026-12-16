@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Category standard</title>
+<style>
+:root{--bg:#1c1c1f;--side:#18181b;--card:#2a2a2e;--ink:#f2f2f2;--muted:#a1a1a8;--acc:#5aa9ff}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;background:var(--bg);color:var(--ink);font:400 14px/1.45 "Segoe UI Variable","Segoe UI",sans-serif;display:grid;grid-template-columns:240px 1fr}
+aside{background:var(--side);padding:20px 12px;display:flex;flex-direction:column;gap:2px}
+aside b{font-weight:600;font-size:15px;padding:4px 12px 20px}
+aside a{padding:9px 12px;border-radius:8px;color:var(--muted);font-size:14px}
+aside a.on{background:var(--card);color:var(--ink)}
+aside .low{margin-top:auto}
+main{padding:32px 0 0 48px;width:1000px}
+h1{font-weight:600;font-size:28px}
+.card{background:var(--card);border-radius:12px;padding:20px;margin-top:20px}
+.show{display:flex;gap:20px;align-items:center}
+.poster{width:96px;height:136px;border-radius:8px;background:#5a3b31}
+.show .t{font-weight:600;font-size:22px}
+.show .m{color:var(--muted);margin-top:4px}
+.sel{background:#202024;border-radius:8px;padding:10px 14px;color:var(--muted);margin-bottom:18px}
+.lab{font-weight:600;margin-bottom:10px}
+.range{display:flex;gap:12px;align-items:center}
+.f{background:#202024;border-radius:8px;padding:10px 14px;width:200px}
+.chk{margin-top:14px;color:var(--muted)}
+.btn{margin-top:20px;background:var(--acc);color:#04203d;font-weight:600;border-radius:8px;padding:12px;text-align:center}
+.path{color:var(--muted);font-size:12px;margin-top:8px}
+h2{font-weight:600;font-size:18px;margin:28px 0 10px}
+.r{display:flex;justify-content:space-between;padding:12px 0;color:var(--ink)}
+.r span{color:var(--muted)}
+</style></head><body>
+<aside><b>Auto Episodes Downloader</b><a>News</a><a>Search</a><a class="on">Downloader</a><a>Library</a><a>Watchlist</a><a>Video Player</a><a>Profile Manager</a><a class="low">Settings</a></aside>
+<main>
+  <h1>Downloader</h1>
+  <div class="card">
+    <div class="sel">Black Clover Season 2</div>
+    <div class="show"><div class="poster"></div><div><div class="t">Black Clover Season 2</div><div class="m">8 of 12 episodes downloaded, 5 watched</div></div></div>
+  </div>
+  <div class="card">
+    <div class="lab">Episodes</div>
+    <div class="range">From <div class="f">9</div> to <div class="f">12</div></div>
+    <div class="chk">Skip filler episodes</div>
+  </div>
+  <div class="btn">Start Download</div>
+  <div class="path">Saving to D:\Anime\Black Clover, torrent first, the website as a backup</div>
+  <h2>Recent downloads</h2>
+  <div class="card" style="padding:4px 20px">
+    <div class="r">Frieren: Beyond Journey's End, Episode 28<span>Today, 21:40</span></div>
+    <div class="r">Tensei Shitara Ken Deshita II, Episode 9<span>Yesterday</span></div>
+    <div class="r">Hyouken no Majutsushi ga Sekai wo Suberu II, Episode 7<span>Sat 30 Nov</span></div>
+  </div>
+</main>
+</body></html>

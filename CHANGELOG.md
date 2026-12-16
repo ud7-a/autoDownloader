@@ -111,7 +111,10 @@ See [the release guide](docs/RELEASING.md).
 - **Pick any release, keep the Arabic:** when you choose a release without
   Arabic subtitles and another one in the list has them, the episode gets that
   release's Arabic track, lined up with yours. Only the subtitles are fetched,
-  not the other video. The release list says so under the release.
+  not the other video. The release list says so under the release. An
+  episode still waiting for Arabic asks those releases first each time it's
+  checked again, as a new episode's subtitles reach AnimeTosho a while
+  after it comes out.
 - **Free up space** deletes an episode's subtitle files with it, and the
   **Subtitles** folder once it's empty.
 - Sharing stops as soon as an episode is complete. While a torrent downloads,
@@ -157,7 +160,8 @@ See [the release guide](docs/RELEASING.md).
 ### ⏩ New: the next season, when you finish one
 <!-- app: Finish a season and the app offers the next one when it's out, or keeps the anime at the top of Anime news until it is. -->
 - When you watch the last episode of a season in your **Library**, the app
-  looks for the next season on AniList.
+  looks for the next season on AniList, a few seconds after you close
+  mpv.net, whichever tab is open.
 - **Out already:** a window asks if you want to start watching it. **Start
   watching** puts it in the Downloader as an anime of its own, from a torrent
   first and the website as a backup.
@@ -165,6 +169,50 @@ See [the release guide](docs/RELEASING.md).
   "Waiting for next season", until a new season starts airing. **⋯ → Stop
   waiting for the next season** takes it off.
 - A season you already have in the Downloader or the Library isn't offered.
+
+### 🎨 Cleaner colours around outlines in anime
+<!-- app: The anime picture profile now removes red and cyan edges beside outlines, and 4K episodes play smoothly with it. -->
+- Some anime releases carry faint red and cyan edges beside dark outlines,
+  and the anime profile's sharpening made them stronger. A new step in the
+  profile, **Colour de-halo**, takes them out without softening the lines or
+  touching their brightness. Re-apply the shaders in **Video Player →
+  Picture quality** to get it.
+- The anime profile's upscaler is now Anime4K's **Upscale 2× VL** instead of
+  UL. Lines look the same, it takes a fifth less graphics-card time, and on a
+  mid-range card episodes no longer drop frames.
+- Anime plays with audio-timed frames from the first second. Smooth frame
+  timing couldn't keep up with the anime upscalers, so every episode used to
+  stutter for a few seconds before the player switched over by itself.
+- **4K episodes on a smaller screen** no longer run the anime upscalers,
+  which are made for smaller videos: on a mid-range graphics card they dropped
+  most frames. A 4K episode already has the detail, so it now gets only the
+  colour de-halo and plays smoothly.
+
+### 🔤 Gemini translations work again
+<!-- app: Translating subtitles to Arabic with Gemini works again: the app now asks Gemini 3.8 Flash. -->
+- Every Gemini translation failed with "busy or too slow": Google had moved
+  the model names the app asked for onto a model that was overloaded, or one
+  that never answered. The app now asks **Gemini 3.8 Flash**, then 3.5 and 3.7
+  Flash when one is busy. An episode takes 30 to 90 seconds.
+
+### 🧹 Easier to read, and the same everywhere
+<!-- app: Secondary text is easier to read, checkboxes and focus lines follow your accent colour, and the Downloader opens on the first episode you don't have. -->
+- Secondary text that was too dim to read comfortably (table headings,
+  watched episodes, dates, counts) now uses the same grey as the rest.
+- Checkboxes, focus lines and progress bars that were still Windows blue now
+  follow your accent colour.
+- Lighter text where many things sat side by side: the section tabs you
+  aren't on, filter buttons, dropdown values, episode tiles and list titles.
+- The Downloader opens an anime on the first episode you don't have yet,
+  not on episode 1 or on one you already downloaded.
+- **Anime news**: a show not found on AniList says so once instead of twice,
+  and the filter is hidden when there's nothing to filter.
+- **Watchlist**: nothing pushes the empty page down any more, and its
+  **Check all now** looks like Anime news' **Check now**.
+- **Hide the browser while downloading** is a switch, like the other on/off
+  settings. The Downloader's folder button says **Browse**, as in Settings.
+- Shorter labels in Settings (**Downloads at once**, **Download source**,
+  **When 1080p isn't available yet**) and in the Library (**Resume episode 6**).
 
 ## 5.2.0 — 2026-11-04
 

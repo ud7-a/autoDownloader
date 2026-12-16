@@ -27,7 +27,7 @@ from ui import theme as t
 WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 SHORT = {"monday": "Mon", "tuesday": "Tue", "wednesday": "Wed", "thursday": "Thu",
          "friday": "Fri", "saturday": "Sat", "sunday": "Sun"}
-TONES = {"ready": t.MINT, "failed": t.CORAL, "out": t.AMBER, "soon": t.MUTED, "unknown": t.FAINT}
+TONES = {"ready": t.MINT, "failed": t.CORAL, "out": t.AMBER, "soon": t.MUTED, "unknown": t.MUTED}
 
 COVER_W, COVER_H = 60, 86          # the poster in a day as wide as a maximized window's
 PAD = 7                            # around the poster, inside the show's hover fill
@@ -354,7 +354,7 @@ class DayColumn(QFrame):
         col.setSpacing(8)
         head = self.head = QHBoxLayout()
         head.setContentsMargins(6, 0, 6, 0)
-        num = t.label(str(date.day), 32, 800, t.FAINT if state == "past" else t.TEXT)
+        num = t.label(str(date.day), 32, 800, t.MUTED if state == "past" else t.TEXT)
         name = t.label("Today" if state == "today" else SHORT[key], 14, 600,
                        t.ACCENT if state == "today" else t.MUTED)
         head.addWidget(num, 0, Qt.AlignmentFlag.AlignBottom)
@@ -365,7 +365,7 @@ class DayColumn(QFrame):
         self.shows.setSpacing(4)
         col.addLayout(self.shows)
         self.empty = t.label("Nothing airs today" if state == "today" else "Nothing airs",
-                             13, 400, t.FAINT, wrap=True)
+                             13, 400, t.MUTED, wrap=True)
         self.empty.setContentsMargins(6, 2, 6, 0)
         col.addWidget(self.empty)
         self.below = QVBoxLayout()               # today: "Missed earlier"

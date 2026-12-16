@@ -130,6 +130,7 @@ class DevRunTests(unittest.TestCase):
                 "history": show["history"][:1],
                 "sources": sorted(wl.part_sources(wl.find("https://witanime.site/anime/sample-show/")["parts"][0], animes)),
                 "mpv_config": mpvnet.config_dir("C:/x/mpvnet.exe"),
+                "mpvnet_home": os.environ.get("MPVNET_HOME"),
                 "mutex": instance.MUTEX_NAME,
                 "autostart": config.set_windows_autostart(True),
                 "watcher": config.start_background_watcher(),
@@ -143,6 +144,7 @@ class DevRunTests(unittest.TestCase):
         self.assertIn("Success", json.dumps(got["history"]))
         self.assertIn(9, got["sources"])
         self.assertEqual(os.path.join(self.root, "mpv.net"), got["mpv_config"])
+        self.assertEqual(os.path.join(self.root, "mpv.net"), got["mpvnet_home"])   # mpv.net started from it too
         self.assertNotEqual("Local\\AED_Main_App_Running_Mutex", got["mutex"])
         self.assertFalse(got["autostart"])
         self.assertFalse(got["watcher"])

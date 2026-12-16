@@ -263,7 +263,7 @@ class FeaturePage(QWidget):
         when = (", ".join(p for p in (f"Version {version}", _long_date(date)) if p) if several_versions
                 else f"Released {_long_date(date)}" if _long_date(date) else "")
         if when:
-            when_label = _label(when, 13, t.FAINT, 600)
+            when_label = _label(when, 13, t.MUTED, 600)
             text.addWidget(when_label)
 
         # The short version, for everyone; the full notes on request.
@@ -368,7 +368,7 @@ class WhatsNewDialog(MessageBoxBase):
         self.pager.currentIndexChanged.connect(self.go)
         self.heading = _label(heading, 14, t.MUTED, 600)
         self.heading.setWordWrap(False)
-        self.counter = _label("", 14, t.FAINT, 600)
+        self.counter = _label("", 14, t.MUTED, 600)
         self.counter.setWordWrap(False)
         self.backButton = QPushButton("Back", self.buttonGroup)
         self.backButton.setObjectName("cancelButton")       # the dialog's own secondary look

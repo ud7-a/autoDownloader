@@ -119,7 +119,7 @@ class _Segments(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        num_font, cap_font = t.font(17, 800), t.font(11, 600)
+        num_font, cap_font = t.font(17, 600), t.font(11, 400)
         last = len(rects) - 1
         runs, run = [], []           # chosen segments, in unbroken runs
         for i, (rect, (ep, kind, pct)) in enumerate(zip(rects, self.episodes)):
@@ -130,7 +130,7 @@ class _Segments(QWidget):
             fill, cap = QColor(t.RAISED2 if hover else t.RAISED), QColor(t.MUTED)
             num = QColor(t.TEXT)
             if kind == WATCHED:
-                num = cap = QColor(t.FAINT)
+                num = cap = QColor(t.MUTED)
             elif kind == READY:
                 fill, cap = mix(t.MINT, t.SHEET, .24 if hover else .17), QColor(t.MINT)
             elif kind == FAILED:

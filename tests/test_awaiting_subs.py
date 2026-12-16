@@ -132,6 +132,24 @@ class SwapTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.show, "Subtitles", "Show Ep7.ar.ass")))
         self.assertFalse(os.path.exists(self.aw.root(self.tmp)))          # nothing left waiting
 
+    def test_the_releases_seen_with_arabic_are_kept_and_asked_first(self):
+        """Parked with the releases seen with Arabic beside it: each later check
+        asks AnimeTosho for those by hash first (a new episode's often isn't
+        there yet when it downloads)."""
+        other = os.path.join(self.tmp, "Show Ep8.mkv")
+        write(other, b"torrent")
+        donors = [("ab" * 20, "[Erai-raws] Show - 08 [1080p][ARA]")]
+        self.aw.park(self.tmp, "Show", 8, other, "SubsPlease", now=1000, donors=donors)
+        record = self.aw.load(self.tmp)["Show/Show Ep8.mkv"]
+        self.assertEqual(donors, self.aw.donors_of(record))
+        self.assertEqual([], self.aw.donors_of(self.aw.load(self.tmp)["Show/Show Ep7.mkv"]))   # none saved
+        self.assertEqual([], self.aw.donors_of({"donors": [["", "x"], "junk", [1, 2, 3]]}))     # written oddly
+        with mock.patch("core.torrent.show_names", return_value=(["Show"], 1)), \
+                mock.patch("utils.arabic_subs.ensure_arabic", side_effect=lambda *a, **k: k["borrow"]()), \
+                mock.patch("core.animetosho.arabic_subtitles", return_value=[("x", ".ass")]) as borrow:
+            self.assertTrue(self.aw._default_find(self.parked, record))
+        self.assertEqual(donors, borrow.call_args.kwargs["donors"])
+
     def test_still_none_waits_then_gives_up(self):
         self.assertEqual({"swapped": [], "given_up": []}, self.swap(lambda v, r: False))
         self.assertTrue(os.path.exists(self.parked))
