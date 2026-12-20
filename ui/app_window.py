@@ -288,14 +288,15 @@ class AppWindow(FluentWindow):
         self.downloader_interface.setObjectName("downloader_interface")
         self.progress_interface.setObjectName("progress_interface")
 
-        # Wide windows: centre each tab in a readable column instead of stretching
-        # forms across a 2560 px screen. Search holds a grid that uses the extra
-        # room, so it gets a wider column.
+        # Wide windows: every tab in one centred column of the same width
+        # (theme.PAGE_MAX_W), so all of them start at the same x at any size.
+        # Each tab used to have its own cap (1200 to 2000), centred: the left
+        # edge jumped from tab to tab. Settings and Video player cap their forms
+        # inside it, left-aligned (the consistency spec).
         from ui.responsive import cap_width
-        self._width_caps = [cap_width(page, width) for page, width in (
-            # The Downloader (design A) fills a maximized 2560 px (125%) window:
-            # seven week columns and the season bar use the room.
-            (self.downloader_interface, 2000), (self.progress_interface, 1300))]
+        from ui.theme import PAGE_MAX_W
+        self._width_caps = [cap_width(page, PAGE_MAX_W)
+                            for page in (self.downloader_interface, self.progress_interface)]
 
         # Track if the progress tab has been added yet
         self.progress_added = False
@@ -363,6 +364,7 @@ class AppWindow(FluentWindow):
         signals.task_finished.connect(self.on_task_finished)
         signals.run_report.connect(self._on_run_report)
         self.progress_interface.watch_requested.connect(self.on_start_watching)
+        self.progress_interface.retry_requested.connect(self.on_retry_failed)
         self.stackedWidget.currentChanged.connect(self._dismiss_finished_tab_on_navigate)
         self.stackedWidget.currentChanged.connect(self._sync_manager_to_downloader)
         
@@ -1081,11 +1083,11 @@ class AppWindow(FluentWindow):
     # Built with them but not in the sidebar: XPaths and automation steps are not
     # for everyday use. Opened from Settings, or the Downloader's Create Profile.
     HIDDEN_PAGES = ("manager_interface",)
-    # The Library and Anime news (design A) list a lot per row: a wider column.
-    DEFERRED_WIDTHS = {"search_interface": 1700, "watchlist_interface": 1600,   # design A, as the Library
-                       "watch_later_interface": 1600, "news_interface": 1600,
-                       "manager_interface": 1200, "player_interface": 1200,   # design A settings pages:
-                       "settings_interface": 1200}                            # 250 + 44 + 800 + margins
+    # One column for every tab (theme.PAGE_MAX_W): the same left edge on all of
+    # them. Settings, Video player and the profiles cap their forms inside it.
+    DEFERRED_WIDTHS = {key: 2000 for key in (
+        "search_interface", "watchlist_interface", "watch_later_interface", "news_interface",
+        "manager_interface", "player_interface", "settings_interface")}
     NEWS_CHECK_DELAY_MS = 20 * 1000          # first background check, after start-up
     NEWS_CHECK_EVERY_MS = 6 * 3600 * 1000    # then; each show is asked once a day
     MPVNET_CHECK_DELAY_MS = 60 * 1000        # the weekly mpv.net update check, after start-up
@@ -1239,6 +1241,7 @@ class AppWindow(FluentWindow):
         self.player_interface = PlayerWidget()
         self.news_interface = NewsWidget()
         self.news_interface.changes_found.connect(self._on_news_changes)
+        self.watchlist_interface.search_requested.connect(lambda: self.open_tab("search_interface"))
         # mpv.net: a quiet check for a newer version a minute after start-up, at
         # most weekly (ui/player_tab.check_quietly).
         self.player_interface.update_found.connect(self._on_mpvnet_update)
@@ -1382,6 +1385,12 @@ class AppWindow(FluentWindow):
         except Exception:
             pass   # never let a dropdown sync block tab navigation
 
+    def on_retry_failed(self, episodes):
+        """"Try ... again" on the finished screen: download the failed episodes of
+        that run once more (the Active Tasks tab carries on with them)."""
+        self._await_finish_dismiss = False
+        self.downloader_interface.retry_episodes(episodes)
+
     def on_start_watching(self):
         """Play the episodes that were just downloaded, then close the finished tab.
 
@@ -1391,8 +1400,11 @@ class AppWindow(FluentWindow):
         folder = getattr(self.downloader_interface, "last_download_folder", "")
         episodes = getattr(self.downloader_interface, "last_download_episodes", [])
         missing = [ep for ep, path in _episode_files(folder, episodes).items() if not path]
+        # The finished screen already named these failures and offers to try
+        # them again beside "Watch": pressing Watch means watch.
+        named = set(getattr(self.progress_interface, "shown_failed", []) or [])
 
-        if missing:
+        if missing and not set(missing) <= named:
             dlg = MissingEpisodesDialog(missing, len(episodes), self)
             dlg.exec()
             if dlg.choice == "retry":

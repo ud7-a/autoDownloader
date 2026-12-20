@@ -2193,9 +2193,9 @@ class AnimeSearchWidget(QWidget):
         root.setSpacing(0)
 
         heading = QVBoxLayout()
-        heading.setContentsMargins(0, 16, 0, 18)
-        heading.setSpacing(8)
-        heading.addWidget(t.label("Search", 36, 800))
+        heading.setContentsMargins(*t.HEADER_MARGINS)
+        heading.setSpacing(t.LEAD_GAP)
+        heading.addWidget(t.page_title("Search"))
 
 
         root.addLayout(heading)
@@ -2204,6 +2204,10 @@ class AnimeSearchWidget(QWidget):
         # when one is picked (SiteLookupThread). ---
         bar = QHBoxLayout()
         bar.setSpacing(10)
+        # Out of the scroll area, the bar reached 14 px further right than every
+        # other page's content (their scroll areas keep the scrollbar's gutter):
+        # the same gutter here, so all the pages end at one edge.
+        bar.setContentsMargins(0, 0, t.SCROLL_GUTTER, 0)
         # The site the shown results' pages are on: set once a show is found on
         # one, or when its own results are listed to pick from.
         self._site_domain = next(iter(SUPPORTED_SITES))
@@ -2227,7 +2231,7 @@ class AnimeSearchWidget(QWidget):
         # site's own results are listed to pick from, the way out beside it:
         # the show may not be among them, and a torrent may have it.
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setContentsMargins(0, 0, t.SCROLL_GUTTER, 0)
         status_row.setSpacing(12)
         self.lbl_status = t.label("", 18, 700)
         status_row.addWidget(self.lbl_status, 0, Qt.AlignmentFlag.AlignBaseline)
@@ -2261,14 +2265,14 @@ class AnimeSearchWidget(QWidget):
         self.placeholder.setStyleSheet("background: transparent;")
         ph = QVBoxLayout(self.placeholder)
         ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ph.setSpacing(10)
+        ph.setSpacing(8)
         self.spinner = IndeterminateProgressRing()
         self.spinner.setFixedSize(48, 48)
         ph.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignCenter)
         from ui import theme as t
         self.ph_icon = t.IconView(px=40)
         ph.addWidget(self.ph_icon, 0, Qt.AlignmentFlag.AlignCenter)
-        self.ph_title = t.label("", 18, 700)
+        self.ph_title = t.label("", 18, 600)           # theme.EmptyState's type
         self.ph_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ph.addWidget(self.ph_title)
         self.ph_sub = t.label("", 14, 400, t.MUTED, wrap=True)
@@ -2907,7 +2911,7 @@ class AnimeSearchWidget(QWidget):
             mx = e.get("max_ep", 1)
             name = f"{title} - {label}"
             cover = e.get("cover") or default_cover   # season's own poster, else the anime's
-            card = AnimeResultCard(f"{label}  ·  {mx} eps", parent_href, cover,
+            card = AnimeResultCard(f"{label} ({mx} eps)", parent_href, cover,
                                    button_text="Load Season", followable=True,
                                    on_load=lambda n=name, tm=e["template"], m=mx, f=e.get("first_ep", 1):
                                        self._load_season(n, tm, m, f))

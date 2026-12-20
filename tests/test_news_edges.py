@@ -147,7 +147,7 @@ class MatchingEdgeTests(Base):
         self.assertEqual("", self.news.candidate_line({"startDate": None}))
         one = m(6, "One", fmt="TV_SHORT", start=(2024, 1, 1))
         one["episodes"], one["status"] = 1, "RELEASING"
-        self.assertEqual("TV short · 2024 · 1 episode · Airing", self.news.candidate_line(one))
+        self.assertEqual("TV short, 2024, 1 episode, Airing", self.news.candidate_line(one))
 
 
 # ------------------------------------------------------------------ newest season
@@ -428,9 +428,10 @@ class NewsTabEdgeTests(TabBase):
         w = self.shows([{"url": "u1", "title": "One"}], {})
         row = w._rows[0]
         texts = [lbl.text() for lbl in row.findChildren(type(w.lead))]
-        self.assertIn("Not checked yet", texts)
         self.assertIn("Waiting for the first check.", texts)
-        self.assertEqual("1 show from your Library · not checked yet", w.lead.text())
+        # Its section says what it is.
+        self.assertIn("Not checked yet", [lbl.text() for lbl in w.findChildren(type(w.lead))])
+        self.assertEqual("Tracking 1 show. Not checked yet.", w.lead.text())
 
     def test_the_header_time_is_when_every_show_was_checked(self):
         # One show checked just now (Check this show, a new follow) while the rest
@@ -442,7 +443,7 @@ class NewsTabEdgeTests(TabBase):
                        {"u1": {"checked_at": night, "state": self.state("finished")},
                         "u2": {"checked_at": now, "state": self.state("airing")},
                         "u3": {"checked_at": 0, "state": None}})       # never: not counted
-        self.assertEqual(f"3 shows from your Library · {checked_text(night)}", w.lead.text())
+        self.assertEqual(f"Tracking 3 shows. Last {checked_text(night)}.", w.lead.text())
 
     def test_order_filters_and_what_each_row_shows(self):
         from utils import anime_news as n
@@ -455,7 +456,8 @@ class NewsTabEdgeTests(TabBase):
                 "c1": {"state": self.state(n.COMING, when="No date yet"), "changed_at": time.time()},
                 "a": {"state": self.state(n.AIRING, when="Sat 7 Nov")}}
         w = self.shows(entries, recs)
-        self.assertEqual(["a", "c1", "c2", "w", "p", "f", "u"], [r.url for r in w._rows])
+        # Coming by start date, not name: "2027" before "No date yet".
+        self.assertEqual(["a", "c2", "c1", "w", "p", "f", "u"], [r.url for r in w._rows])
         counts = {k: w.seg.widget(k).text() for k in ("all", "airing", "coming", "waiting", "finished")}
         self.assertEqual({"all": "All  7", "airing": "Airing  1", "coming": "Coming  2",
                           "waiting": "Waiting  2", "finished": "Finished  1"}, counts)
@@ -757,7 +759,7 @@ class SeasonsOfOneAnimeTests(TabBase):
         self.assertEqual(["bc2", "fr"], [r.url for r in w._rows])
         self.assertEqual("All  2", w.seg.widget("all").text())
         self.assertEqual("Airing  1", w.seg.widget("airing").text())
-        self.assertTrue(w.lead.text().startswith("2 shows from your Library"))
+        self.assertEqual("2 shows from your Library", w.lead.toolTip())
         # On hover, not as another line on the row.
         self.assertIn("Also in your Library: Black Clover", w._rows[0].extra)
         self.assertIn("Also in your Library: Black Clover", w._rows[0].toolTip())
@@ -871,7 +873,7 @@ class SeasonGroupingEdgeTests(TabBase):
         w = self.shows(entries, {"x1": self.rec(1), "x2": self.rec(1), "x3": self.rec(1), "y": self.rec(2, "airing")})
         self.assertEqual(["y", "x3"], [r.url for r in w._rows])      # airing first, then coming
         self.assertIn("Also in your Library: X Season 2, X", w._rows[1].extra)
-        self.assertTrue(w.lead.text().startswith("2 shows from your Library"))
+        self.assertEqual("2 shows from your Library", w.lead.toolTip())
         self.assertEqual(("All  2", "Coming  1"), (w.seg.widget("all").text(), w.seg.widget("coming").text()))
         w._switch("coming")
         self.assertEqual(["x3"], [r.url for r in w._rows])

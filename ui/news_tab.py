@@ -1,21 +1,26 @@
 """Anime news: what's next for each anime in the Library.
 
-One card per Library anime with its state from AniList (utils/anime_news.py):
-airing now, a new season coming, waiting for news, or finished. The search bar at
-the top follows an anime that isn't in the Library: it is picked on AniList and
-gets a card like the rest. A filter strip narrows the list; "Not the right anime?"
+Each anime with its state from AniList (utils/anime_news.py), in a section per
+state (the Shelves design): airing seasons as cards, coming ones as a sideways
+shelf of posters, and waiting, finished and the rest as short lists. The search
+bar at the top follows an anime that isn't in the Library: it is picked on
+AniList and shows up like the rest. A filter strip narrows the list; "Not the right anime?"
 fixes a wrong match; an airing season has "Find in Search", which searches the
-anime sites for it. A Library anime finished with no next season out yet leads
-the list under "Waiting for next season" until one is (ui/next_season.py).
+anime sites for it. A Library anime finished with no next season out yet sits
+under "Waiting for next season", just above "Waiting for news", until one is out
+(ui/next_season.py).
 The app checks once a day in the background and posts a
 Windows notification when a season is announced, gets a date or starts airing
 (AppWindow._on_news_changes).
 """
 import datetime
+import itertools
+import re
 import time
+import unicodedata
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -38,43 +43,97 @@ FILTERS = (("all", "All", news.KINDS),
            ("coming", "Coming", (news.COMING,)),
            ("waiting", "Waiting", (news.WAITING, news.PAUSED)),
            ("finished", "Finished", (news.FINISHED,)))
-# Each state's colour (design A, ui/theme.py): (dot, word). Finished and unknown
-# keep a faint dot but a readable word.
-def kind_colors():
-    """{kind: (dot, word) colour}, read when drawn so a new accent shows."""
-    return {news.AIRING: (t.ACCENT, t.ACCENT), news.COMING: (t.MINT, t.MINT),
-            news.WAITING: (t.AMBER, t.AMBER), news.PAUSED: (t.AMBER, t.AMBER),
-            news.FINISHED: (t.FAINT, t.MUTED), news.UNKNOWN: (t.FAINT, t.MUTED)}
 ORDER = {k: i for i, k in enumerate((news.AIRING, news.COMING, news.WAITING, news.PAUSED,
                                      news.FINISHED, news.UNKNOWN))}
-# A card's date column: what its date is, and the column's width (px).
-WHEN_CAPTIONS = {news.AIRING: "Next episode", news.COMING: "Starts"}
-WHEN_WIDTH = 170           # fits "February 2027" at the date's 20 px
-COVER_W, COVER_H = 60, 84  # a row's poster
-MORE_SIZE = 40             # the ⋯ button
-_FIND_WIDTH = []
+# The Shelves design (.taste-skill/news_compare, option B): airing seasons as wide
+# cards, coming ones as a sideways shelf of posters, the rest as short lists.
+CARD_W, CARD_H = 360, 128      # an airing season's card (its width before CardGrid sets it)
+CARD_MIN_W = 340               # the narrowest a card gets: the row holds as many as fit
+CARD_GAP = 16
+CARD_COVER = (74, 104)
+TILE_W, TILE_H = 128, 192      # a coming season's poster on the shelf
+TILE_GAP = 16
+LIST_COVER = (28, 40)          # a short list row's poster
+LIST_ROW_H = 52
+SECTION_GAP = 32
 
 
-def _find_button(followed):
-    """A row's Find button, in the design's look: primary for a followed anime
-    (there is nothing of it downloaded yet), a plain one otherwise."""
+def _find_button(followed, height=t.COMPACT_H):
+    """An airing card's Find button, a compact secondary one: "Find to download"
+    (its download sign in the accent) for a followed anime with nothing
+    downloaded yet, "Find in Search" otherwise. Not filled with the accent: three
+    airing cards made three primary buttons on one page (the consistency spec)."""
     if followed:
-        return t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Find to download"), "primary")
-    return t.fluent_button(PushButton(FIF.SEARCH, "Find in Search"), "normal", level=2)
+        return t.fluent_button(PushButton(t.accent_icon(FIF.DOWNLOAD), "Find to download"), "normal",
+                               level=2, height=height)
+    return t.fluent_button(PushButton(FIF.SEARCH, "Find in Search"), "normal", level=2, height=height)
 
 
-def _find_width():
-    """The Find buttons' one width (the wider label's), so every row's actions
-    take the same room and the date column lines up."""
-    if not _FIND_WIDTH:
-        widths = []
-        for followed in (False, True):
-            btn = _find_button(followed)
-            btn.ensurePolished()
-            widths.append(btn.sizeHint().width())
-            btn.deleteLater()
-        _FIND_WIDTH.append(max(widths))
-    return _FIND_WIDTH[0]
+def short_date(parts):
+    """'16 Dec 2026', 'Dec 2026' or '2026' from (year, month, day); '' for None."""
+    if not parts:
+        return ""
+    year, month, day = parts
+    if month and day:
+        return f"{day} {_MONTHS[month - 1][:3]} {year}"
+    return f"{_MONTHS[month - 1][:3]} {year}" if month else str(year)
+
+
+def card_caption(state, now=None):
+    """What an airing card's date is: 'Episode 12 airs' (or 'Episode 12 aired'
+    once the time has gone by), 'Next episode' / 'Aired' with no number -- so
+    the line reads as one sentence: 'Episode 12 airs Thu 24 Dec'."""
+    ep = state.get("next_ep")
+    caption = when_caption(state, now)
+    if not ep:
+        return caption
+    return f"Episode {ep} aired" if caption == "Aired" else f"Episode {ep} airs"
+
+
+def list_note(state):
+    """A short list row's one line: when the season ended and where its story
+    is ('Ended 16 Dec 2026. Story still running'), or what to do about a row."""
+    kind = state.get("kind")
+    if not kind:
+        return "Waiting for the first check."
+    if kind == news.UNKNOWN:
+        return "AniList found no match. Pick it from the ⋯ menu."
+    if kind == news.PAUSED:
+        return state.get("headline") or ""
+    detail = state.get("detail") or ""
+    source = ("Story still running" if "still going" in detail else
+              "Story on hiatus" if "on hiatus" in detail else
+              "Story finished" if "has ended too" in detail else
+              "Original anime" if "original anime" in detail.lower() else "")
+    ended = end_date(state)
+    return ". ".join(p for p in (f"Ended {short_date(ended)}" if ended else "", source) if p)
+
+
+def two_lines(text, font, width):
+    """`text` wrapped into at most two lines of `width`, the second ending in "…"
+    when it doesn't fit. When it fits in two, the break goes where the lines
+    come closest in length: a greedy break left "II" alone under "The Iceblade
+    Sorcerer Shall Rule the World"."""
+    from PyQt6.QtGui import QFontMetrics
+    fm = QFontMetrics(font)
+    if fm.horizontalAdvance(text) <= width:
+        return text
+    parts = text.split(" ")
+    best = None
+    for i in range(1, len(parts)):
+        a, b = " ".join(parts[:i]), " ".join(parts[i:])
+        wa, wb = fm.horizontalAdvance(a), fm.horizontalAdvance(b)
+        if wa <= width and wb <= width and (best is None or max(wa, wb) < best[0]):
+            best = (max(wa, wb), a, b)
+    if best is not None:
+        return best[1] + "\n" + best[2]
+    words, first = parts, ""
+    while words and fm.horizontalAdvance((first + " " + words[0]).strip()) <= width:
+        first = (first + " " + words.pop(0)).strip()
+    if not first:                      # one word wider than the line
+        return fm.elidedText(text, Qt.TextElideMode.ElideRight, width)
+    rest = " ".join(words)
+    return first + "\n" + fm.elidedText(rest, Qt.TextElideMode.ElideRight, width)
 
 
 def checked_text(ts, now=None):
@@ -97,14 +156,125 @@ def in_filter(key, rec):
     return ((rec or {}).get("state") or {}).get("kind") in kinds
 
 
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
+_DATE_TEXT = re.compile(r"(?:(\d{1,2}) )?(?:(" + "|".join(_MONTHS) + r") )?(\d{4})")
+
+
+def date_from_text(text):
+    """(year, month, day) from a date as anime_news words it ('10 January 2027',
+    'October 2027', '2027'; None for a part not given), or None. For records saved
+    before states kept their dates as numbers."""
+    m = _DATE_TEXT.search(text or "")
+    if not m:
+        return None
+    day, month, year = m.groups()
+    month = _MONTHS.index(month) + 1 if month else None
+    return (int(year), month, int(day) if day and month else None)
+
+
+def _stored_date(state, field, text):
+    parts = state.get(field)
+    if isinstance(parts, list) and len(parts) == 3 and isinstance(parts[0], int):
+        return tuple(parts)
+    return date_from_text(text)
+
+
+def start_date(state):
+    """When an announced season starts: (year, month or None, day or None), or None."""
+    when = state.get("when") or ""
+    return _stored_date(state, "start", "" if when == "No date yet" else when)
+
+
+def end_date(state):
+    """When the season last seen ended: (year, month or None, day or None), or None."""
+    detail = state.get("detail") or ""
+    return _stored_date(state, "ended", detail.partition(" ended ")[2])
+
+
+def _gone_by(parts, now):
+    """Has the whole of this date (a day, a month or a year) gone by?"""
+    today = datetime.date.fromtimestamp(now)
+    year, month, day = parts
+    if month and day:
+        return today > datetime.date(year, month, day)
+    if month:
+        return (today.year, today.month) > (year, month)
+    return today.year > year
+
+
+def title_key(title):
+    """A title's place among others: case and width ignored, leading brackets and
+    marks skipped ("[Oshi no Ko]" under O), numbers by value (Season 2 before
+    Season 10)."""
+    s = unicodedata.normalize("NFKC", title or "").casefold()
+    s = " ".join(re.sub(r"^\W+", "", s).split())
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", s) if p)
+
+
 def row_order(entry, rec):
-    """Rows by state (airing first), airing ones by their next episode, soonest
-    first, then by name."""
+    """A row's place among those of its state, after the state itself (airing,
+    coming, waiting, on hold, finished, not found):
+    airing: next episode soonest first (one just out, not checked again yet, first);
+    coming: start soonest first, a month after its exact days ("10 January 2027",
+            then "January 2027"), a year after its months, no date last;
+    waiting / on hold: the season that ended most recently first;
+    then, and for the rest, by name."""
     state = (rec or {}).get("state") or {}
     kind = state.get("kind")
-    soon = state.get("next_at") if kind == news.AIRING else None
-    return (ORDER.get(kind, len(ORDER)), soon if isinstance(soon, (int, float)) else float("inf"),
-            entry["title"].lower())
+    when = (0, 0, 0)
+    if kind == news.AIRING:
+        at = state.get("next_at")
+        when = (0, at, 0) if isinstance(at, (int, float)) else (1, 0, 0)
+    elif kind == news.COMING:
+        parts = start_date(state)
+        when = (parts[0], parts[1] or 13, parts[2] or 32) if parts else (9999, 13, 32)
+    elif kind in (news.WAITING, news.PAUSED):
+        # Newest first: an unknown month or day after the known ones of its year.
+        parts = end_date(state)
+        when = (-parts[0], -(parts[1] or 0), -(parts[2] or 0)) if parts else (1, 0, 0)
+    return (ORDER.get(kind, len(ORDER)), when, title_key(entry["title"]))
+
+
+def when_caption(state, now=None):
+    """The date column's caption, past tense once the date has gone by and the
+    next daily check hasn't caught up yet."""
+    now = now or time.time()
+    kind = state.get("kind")
+    if kind == news.AIRING:
+        at = state.get("next_at")
+        return "Aired" if isinstance(at, (int, float)) and at <= now else "Next episode"
+    if kind == news.COMING:
+        parts = start_date(state)
+        return "Was due" if parts and _gone_by(parts, now) else "Starts"
+    return ""
+
+
+def arrange(rows, pinned_at, key):
+    """[(heading, [rows])] for the list under filter `key`; rows are (entry,
+    others, record). All: one group per state, each under its name, with the
+    pinned anime ("Waiting for next season", the latest pinned first) just before
+    "Waiting for news", after the airing and coming ones. A filter of one state:
+    its rows in their order, no heading. New: the latest news first."""
+    order = lambda a: row_order(a[0], a[2])
+    if key == "new":
+        return [(None, sorted(rows, key=lambda a: (-float((a[2] or {}).get("changed_at") or 0),
+                                                   order(a))))]
+    if key != "all":
+        return [(None, sorted(rows, key=order))]
+    out = []
+    pinned = sorted((a for a in rows if a[0]["url"] in pinned_at),
+                    key=lambda a: (-pinned_at[a[0]["url"]], title_key(a[0]["title"])))
+    rest = sorted((a for a in rows if a[0]["url"] not in pinned_at), key=order)
+    kind_of = lambda a: ((a[2] or {}).get("state") or {}).get("kind")
+    for kind, group in itertools.groupby(rest, key=kind_of):
+        if pinned and ORDER.get(kind, len(ORDER)) >= ORDER[news.WAITING]:
+            out.append(("Waiting for next season", pinned))
+            pinned = []
+        out.append((news.KIND_LABELS.get(kind, "Not checked yet"), list(group)))
+    if pinned:                                 # nothing waiting or after it
+        out.append(("Waiting for next season", pinned))
+    return out
 
 
 def settle_pins(pins, shows, library_urls, unpin=None):
@@ -188,27 +358,43 @@ def _download(url, timeout=10):
         return resp.read()
 
 
-def fill_covers(entries, stop=lambda: False, cover_url=None, download=_download):
-    """Fetch the covers the followed anime among `entries` are missing (from the
-    background, with each check). One that fails stays a placeholder until the
-    next check. Returns the urls given a cover."""
+def wants_cover(entry, record=None):
+    """A followed anime whose cover isn't the full-size one of the season it
+    shows: none on disk, the pick list's 100-px thumbnail (blurry as a 128-px
+    poster, 2026-12-19), or an older season's once a sequel is announced."""
+    if not news.is_followed((entry or {}).get("url")):
+        return False
+    return news.needs_cover(entry) or entry.get("cover_id") != news.cover_season(entry, record)
+
+
+def fill_covers(entries, stop=lambda: False, cover_url=None, download=_download, records=None):
+    """Fetch the covers the followed anime among `entries` want (wants_cover), from
+    the background with each check: AniList's biggest, of the season each shows.
+    One that fails keeps what it had until the next check. Returns the urls given
+    a cover."""
     from PyQt6.QtGui import QImage
     from ui.watchlist_tab import _persist_cover
     cover_url = cover_url or news.cover_url
+    if records is None:
+        records = news.load().get("shows") or {}
     done = []
     for e in entries:
         if stop():
             break
-        if not news.needs_cover(e):
+        record = records.get(e.get("url"))
+        if not wants_cover(e, record):
             continue
+        season = news.cover_season(e, record)
         try:
-            address = cover_url(int(e["url"][len(news.FOLLOW_PREFIX):]))
+            address = cover_url(season)
             data = download(address) if address else b""
         except Exception:
             continue
         image = QImage.fromData(data) if data else QImage()
-        path = _persist_cover(e["url"], image) if not image.isNull() else ""
-        if path and news.set_cover(e["url"], path):
+        if image.isNull():
+            continue
+        path = _persist_cover(e["url"], image)
+        if path and news.set_cover(e["url"], path, anilist_id=season):
             done.append(e["url"])
     return done
 
@@ -660,10 +846,9 @@ class MatchDialog(MessageBoxBase):
         super().done(result)
 
 
-class NewsRow(t.HoverRow):
-    """One anime in the list (design A's .w-nr): its cover, its name with its
-    state under it and what's next; the date in a column of its own; Find and
-    the ⋯ menu."""
+class NewsItem(t.HoverRow):
+    """One anime on the page, in whichever form its state takes (AiringCard,
+    ComingTile, ListRow): its signals, the hover detail and the ⋯ menu."""
     pick = pyqtSignal(str)                 # url -- choose the AniList entry
     recheck = pyqtSignal(str)              # url -- check this show now
     find = pyqtSignal(str)                 # url -- look the airing season up in Search
@@ -675,113 +860,51 @@ class NewsRow(t.HoverRow):
     def __init__(self, entry, record, also=(), parent=None, followed=False, pinned=False):
         super().__init__(parent)
         self.url = entry.get("url", "")
+        self.entry = entry
+        self.record = record
         self.followed = followed           # this row stands for a followed anime
         self.pinned = pinned               # waiting for its next season (ui/next_season.py)
         self.lead_followed = news.is_followed(self.url)
-        state = (record or {}).get("state") or {}
-        kind = state.get("kind")
-        root = QHBoxLayout(self)
-        # The preview's 10 px padding around lines 1.5 high: Qt's lines are
-        # tighter, so the room goes around and between them instead.
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(20)
-        root.addWidget(_poster(entry.get("cover", ""), COVER_W, COVER_H, 12),
-                       0, Qt.AlignmentFlag.AlignVCenter)
-
-        info = QVBoxLayout()
-        info.setSpacing(5)
-        root.addLayout(info, 1)
-        info.addStretch(1)
-        self.title = CardTitle(entry.get("title", "Anime"), px=17)
-        info.addWidget(self.title)
-        tags = QHBoxLayout()
-        tags.setSpacing(12)
-        dot, word = kind_colors().get(kind, (t.FAINT, t.MUTED))
-        tags.addWidget(t.DotLabel(news.KIND_LABELS.get(kind, "Not checked yet"), dot, word))
-        if self.lead_followed:
-            # Not in the Library: followed from the search bar.
-            tags.addWidget(t.label("Following", 13, 600, t.MUTED))
-        if news.is_fresh(record):
-            # The New filter's rows: news from the last 7 days (not "since the
-            # last check", which it never meant).
-            new = t.label("New", 13, 700, t.ACCENT)
-            new.setToolTip("Its news changed in the last 7 days")
-            tags.addWidget(new)
-        tags.addStretch(1)
-        info.addLayout(tags)
-        # It names the season: plain text. Not matched: the tag above already
-        # says so, and a second line saying it again was on every such row.
-        if kind != news.UNKNOWN:
-            info.addWidget(t.label(state.get("headline") or "Waiting for the first check.", 14, 400,
-                                   t.MUTED, wrap=True))
-        info.addStretch(1)
-        # The rest is there on hover, not as more lines on every row: the
-        # detail, which AniList entry it matched, and the other seasons in the
-        # Library that this row stands for.
-        detail = state.get("detail") or ""
+        self.state = (record or {}).get("state") or {}
+        self.kind = self.state.get("kind")
+        self.btn_find = None
+        self.when_caption = None           # what the date is ("Episode 12", "Was due")
+        self.when = None                   # the date
+        # AniList is in the menu, not a button of its own on every item.
+        self.site = self.state.get("site_url") or ""
+        self.anilist.connect(lambda _url: QDesktopServices.openUrl(QUrl(self.site)))
+        # The rest is there on hover: the news in full, the detail, which AniList
+        # entry it matched, and the other Library seasons this item stands for.
+        detail = self.state.get("detail") or ""
         match = (record or {}).get("match_title")
-        if match:
-            detail += (" · " if detail else "") + f"matched to {match}"
         self.extra = [line for line in (
+            self.state.get("headline") or "",
             detail,
+            f"Matched to {match} on AniList" if match else "",
             ("Also in your Library: " + ", ".join(e.get("title", "") for e in also)) if also else "",
         ) if line]
         if self.extra:
             self.setToolTip("\n".join(self.extra))
 
-        # The date, in a column of the same width on every row, so the dates line
-        # up down the list; named, since it is the next episode for one show and
-        # the start of a season for another.
-        when_col = QWidget()
-        when_col.setFixedWidth(WHEN_WIDTH)
-        when_lay = QVBoxLayout(when_col)
-        when_lay.setContentsMargins(0, 0, 0, 0)
-        when_lay.setSpacing(2)
-        self.when_caption = None
-        self.when = None
-        if state.get("when"):
-            self.when_caption = t.label(WHEN_CAPTIONS.get(kind, ""), 13, 600, t.MUTED)
-            when_lay.addWidget(self.when_caption)
-            self.when = t.label(state["when"], 20, 700)
-            when_lay.addWidget(self.when)
-        # Centred, not stretched: stretches inside it made every row grow to fill
-        # the list when a filter showed only a few.
-        root.addWidget(when_col, 0, Qt.AlignmentFlag.AlignVCenter)
+    def _new_tag(self, px=13):
+        """"New" for news from the last 7 days (the New filter's rows), or None:
+        plain accent text beside the date, never a filled badge (no pills)."""
+        if not news.is_fresh(self.record):
+            return None
+        tag = QLabel("New")
+        tag.setTextFormat(Qt.TextFormat.PlainText)
+        tag.setToolTip("Its news changed in the last 7 days")
+        t.styled(tag, lambda: f"background: transparent; color: {t.ACCENT}; font-family:"
+                              f" {t.css_family()}; font-size: {px}px; font-weight: 700;")
+        return tag
 
-        # Actions, also one width everywhere: Find (airing only), then the menu.
-        acts = QWidget()
-        acts.setFixedWidth(_find_width() + 6 + MORE_SIZE)
-        acts_lay = QHBoxLayout(acts)
-        acts_lay.setContentsMargins(0, 0, 0, 0)
-        acts_lay.setSpacing(6)
-        acts_lay.addStretch(1)
-        if kind == news.AIRING:
-            # Airing means the sites have its episodes: one click to the season's
-            # page in Search, to follow it in the Watchlist or download it. A
-            # followed anime has no episodes here yet, so that's what it offers.
-            self.btn_find = _find_button(self.lead_followed)
-            if self.lead_followed:
-                self.btn_find.setToolTip("Search the anime sites for it. On its result, the "
-                                         "heart button downloads each new episode for you.")
-            else:
-                self.btn_find.setToolTip("Search the anime sites for this season")
-            self.btn_find.setFixedWidth(_find_width())
-            self.btn_find.clicked.connect(lambda: self.find.emit(self.url))
-            acts_lay.addWidget(self.btn_find)
-        else:
-            self.btn_find = None
-        # AniList is in the menu: a third button on every row was most of its
-        # noise, and greyed out on the ones not matched.
-        self.site = state.get("site_url") or ""
-        self.anilist.connect(lambda _url: QDesktopServices.openUrl(QUrl(self.site)))
-        # Ghost, as the preview's .w-ico: bare until the pointer is on it.
-        more = t.fluent_tool(ToolButton(FIF.MORE), level=3, size=MORE_SIZE)
+    def _more_button(self, size=36, level=3):
+        more = t.fluent_tool(ToolButton(FIF.MORE), level=level, size=size)
         more.setToolTip("Open on AniList, check this show now, or stop following it"
                         if self.lead_followed else
                         "Open on AniList, fix the match, or check this show now")
         more.clicked.connect(lambda: self._menu(more))
-        acts_lay.addWidget(more)
-        root.addWidget(acts)
+        return more
 
     def actions(self):
         """The ⋯ menu: (icon, text, signal). A followed anime was picked on
@@ -808,6 +931,260 @@ class NewsRow(t.HoverRow):
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
 
+class AiringCard(NewsItem):
+    """An airing season: a wide card with its poster, the next episode and
+    Find, which takes it to Search to download (Shelves design)."""
+
+    RADIUS = 16
+    TEXT_INSET = 24 + CARD_COVER[0] + 14       # the card's width the poster and margins take
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # As tall as ever; as wide as its column (CardGrid), at least CARD_MIN_W.
+        self.setFixedHeight(CARD_H)
+        self.setMinimumWidth(CARD_MIN_W)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(14)
+        root.addWidget(_poster(self.entry.get("cover", ""), *CARD_COVER, 10), 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        root.addLayout(col, 1)
+        self._title_text = self.entry.get("title", "Anime")
+        self.title = t.label(two_lines(self._title_text, t.font(15, 600), CARD_W - self.TEXT_INSET), 15, 600)
+        col.addWidget(self.title)
+        line = QHBoxLayout()
+        line.setSpacing(6)
+        if self.state.get("when"):
+            self.when_caption = t.label(card_caption(self.state), 13, 600, t.MUTED)
+            self.when = t.label(self.state["when"], 13, 600)
+            line.addWidget(self.when_caption)
+            line.addWidget(self.when)
+        else:
+            line.addWidget(t.label("No date for the next episode yet", 13, 400, t.MUTED))
+        tag = self._new_tag()
+        if tag:
+            line.addSpacing(4)
+            line.addWidget(tag)
+        line.addStretch(1)
+        col.addLayout(line)
+        col.addStretch(1)
+        acts = QHBoxLayout()
+        acts.setSpacing(6)
+        # Airing means the sites have its episodes: one click to the season's page
+        # in Search, to follow it in the Watchlist or download it. A followed
+        # anime has no episodes here yet, so that's what it offers.
+        self.btn_find = _find_button(self.lead_followed)
+        self.btn_find.setToolTip("Search the anime sites for it. On its result, the heart button "
+                                 "downloads each new episode for you." if self.lead_followed else
+                                 "Search the anime sites for this season")
+        self.btn_find.clicked.connect(lambda: self.find.emit(self.url))
+        acts.addWidget(self.btn_find)
+        acts.addWidget(self._more_button(t.COMPACT_H))
+        acts.addStretch(1)
+        col.addLayout(acts)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # The name wraps at the card's width now (its column's), not the old fixed one.
+        self.title.setText(two_lines(self._title_text, t.font(15, 600),
+                                     max(60, self.width() - self.TEXT_INSET)))
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(t.RAISED if self.underMouse() or self.hasFocus() else t.SHEET))
+        p.drawRoundedRect(QRectF(self.rect()), self.RADIUS, self.RADIUS)
+        p.end()
+        QFrame.paintEvent(self, event)
+
+
+class ComingTile(NewsItem):
+    """A coming season on the shelf: its poster (⋯ on it under the pointer), its
+    name, and when it starts with "New" beside the date."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setFixedWidth(TILE_W)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(3)
+        poster = _poster(self.entry.get("cover", ""), TILE_W, TILE_H, 12)
+        col.addWidget(poster)
+        self.more = self._more_button(30, level=2)
+        self.more.setParent(poster)
+        self.more.move(TILE_W - 36, 6)
+        self.more.hide()
+        col.addSpacing(6)
+        self.title = t.label(two_lines(self.entry.get("title", "Anime"), t.font(14, 600), TILE_W), 14, 600)
+        col.addWidget(self.title)
+        start = start_date(self.state)
+        if start and _gone_by(start, time.time()):
+            self.when_caption = t.label("Was due", 13, 600, t.MUTED)
+            col.addWidget(self.when_caption)
+        # A coming date in plain text: mint says ready, and nothing here is yet.
+        self.when = t.label(short_date(start) or "No date yet", 14, 600 if start else 400,
+                            t.TEXT if start else t.MUTED)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        line.addWidget(self.when)
+        tag = self._new_tag(14)
+        if tag:
+            line.addWidget(tag)
+        line.addStretch(1)
+        col.addLayout(line)
+        col.addStretch(1)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.more.show()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if not self.more.underMouse():
+            self.more.hide()
+
+    def paintEvent(self, event):
+        QFrame.paintEvent(self, event)        # the poster is the tile: no hover sheet
+
+
+class ListRow(NewsItem):
+    """A waiting, finished, on-hold or unmatched anime: one short line with its
+    small poster, its name and when it ended."""
+
+    RADIUS = 12
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setMinimumHeight(LIST_ROW_H)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 6, 8, 6)
+        row.setSpacing(14)
+        row.addWidget(_poster(self.entry.get("cover", ""), *LIST_COVER, 6))
+        self.title = CardTitle(self.entry.get("title", "Anime"), px=15)
+        row.addWidget(self.title, 1)
+        tag = self._new_tag()
+        if tag:
+            row.addWidget(tag)
+        row.addStretch(0)
+        self.note = t.label(list_note(self.state), 14, 400, t.MUTED)
+        row.addWidget(self.note)
+        row.addWidget(self._more_button(34))
+
+
+class CardGrid(QWidget):
+    """Airing cards in equal columns across the whole row: as many columns as
+    cards of CARD_MIN_W fit, each card as wide as its column. Fixed 360 px cards
+    left the row's last ~200 px empty at 1440 px (the consistency spec); one
+    card alone still takes one column, not the whole row."""
+
+    def __init__(self, cards, gap=CARD_GAP, parent=None):
+        super().__init__(parent)
+        self.cards, self.gap = list(cards), gap
+        for card in self.cards:
+            card.setParent(self)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def columns(self, width):
+        return max(1, (width + self.gap) // (CARD_MIN_W + self.gap))
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        rows = -(-len(self.cards) // self.columns(width)) if self.cards else 0
+        return rows * CARD_H + max(0, rows - 1) * self.gap
+
+    def sizeHint(self):
+        return QSize(CARD_W, self.heightForWidth(3 * CARD_W + 2 * self.gap))
+
+    def minimumSizeHint(self):
+        return QSize(CARD_MIN_W, CARD_H if self.cards else 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = self.width()
+        cols = self.columns(width)
+        col_w = (width - (cols - 1) * self.gap) / cols
+        for i, card in enumerate(self.cards):
+            row, col = divmod(i, cols)
+            x = round(col * (col_w + self.gap))
+            card.setGeometry(x, row * (CARD_H + self.gap), round((col + 1) * (col_w + self.gap) - self.gap) - x,
+                             CARD_H)
+        need = self.heightForWidth(width)
+        if self.minimumHeight() != need:         # a layout that skips heightForWidth still fits it
+            self.setMinimumHeight(need)
+
+
+class Shelf(QWidget):
+    """A sideways row of posters, a page at a time: the arrows in its heading
+    (or a sideways wheel) slide it; nothing scrolls on its own."""
+
+    def __init__(self, tiles, parent=None):
+        super().__init__(parent)
+        self.strip = QWidget(self)
+        lay = QHBoxLayout(self.strip)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(TILE_GAP)
+        for tile in tiles:
+            lay.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+        self.strip.adjustSize()
+        self.setFixedHeight(self.strip.sizeHint().height())
+        self.setMinimumWidth(TILE_W)
+        self.arrows = None                 # (back, forward), set by the page
+        self.controls = []                 # shown only when the posters don't all fit
+        from PyQt6.QtCore import QEasingCurve, QPropertyAnimation
+        self._anim = QPropertyAnimation(self.strip, b"pos", self)
+        self._anim.setDuration(260)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._x = 0
+
+    def _lowest(self):
+        return min(0, self.width() - self.strip.width())
+
+    def overflows(self):
+        return self.strip.width() > self.width()
+
+    def page(self, step):
+        """Slide by the tiles that fit, back (-1) or forward (1)."""
+        whole = max(1, (self.width() + TILE_GAP) // (TILE_W + TILE_GAP))
+        x = max(self._lowest(), min(0, self._x - step * whole * (TILE_W + TILE_GAP)))
+        if x != self._x:
+            self._x = x
+            self._anim.stop()
+            self._anim.setEndValue(QPoint(x, 0))
+            self._anim.start()
+        self._update_arrows()
+
+    def _update_arrows(self):
+        for w in self.controls:
+            w.setVisible(self.overflows())
+        if self.arrows:
+            back, forward = self.arrows
+            back.setEnabled(self._x < 0)
+            forward.setEnabled(self._x > self._lowest())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.strip.resize(self.strip.sizeHint())
+        self._x = max(self._lowest(), self._x)
+        self._anim.stop()
+        self.strip.move(self._x, 0)
+        self._update_arrows()
+
+    def wheelEvent(self, event):
+        dx = event.angleDelta().x() or (event.angleDelta().y()
+                                        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 0)
+        if dx:
+            self.page(-1 if dx > 0 else 1)
+            event.accept()
+        else:
+            event.ignore()                 # an ordinary wheel scrolls the page
+
+
 class NewsWidget(QWidget):
     # [(title, notice)] from a background check, for the Windows notification.
     changes_found = pyqtSignal(list)
@@ -819,7 +1196,7 @@ class NewsWidget(QWidget):
         self._threads = []
         self._filter = "all"
         self._rows = []
-        self._headings = []       # "Waiting for next season" / "Other anime", when any wait
+        self._headings = []       # under All: "Waiting for next season", then one per state
         self._group = {}          # row's url -> the entries it stands for
         self._manual = False
         self._pending = []        # followed, re-picked or re-checked while a check was running
@@ -849,11 +1226,11 @@ class NewsWidget(QWidget):
         outer.addWidget(self.scroll)
 
         header = QHBoxLayout()
-        header.setContentsMargins(0, 16, 0, 18)
+        header.setContentsMargins(*t.HEADER_MARGINS)
         header.setSpacing(10)
         heading = QVBoxLayout()
-        heading.setSpacing(8)
-        heading.addWidget(t.label("Anime news", 36, 800))
+        heading.setSpacing(t.LEAD_GAP)
+        heading.addWidget(t.page_title("Anime news"))
         self.lead = t.label("", 15, 400, t.MUTED)
         heading.addWidget(self.lead)
         header.addLayout(heading, 1)
@@ -873,13 +1250,14 @@ class NewsWidget(QWidget):
         bar = QHBoxLayout()
         bar.setSpacing(10)
         self.search_box = t.fluent_field(LineEdit())
-        self.search_box.setPlaceholderText("Follow an anime that isn't in your Library")
-        self.search_box.setToolTip("Searches AniList")
+        self.search_box.setPlaceholderText("Follow another anime")
+        self.search_box.setToolTip("Search AniList for an anime that isn't in your Library")
         self.search_box.setClearButtonEnabled(True)
         t.search_glass(self.search_box)
         self.search_box.returnPressed.connect(self.follow_search)
         bar.addWidget(self.search_box, 1)
-        self.btn_search = t.fluent_button(PushButton(FIF.SEARCH, "Search"))
+        # Words only: the field has its magnifier already (as Search's button).
+        self.btn_search = t.fluent_button(PushButton("Search"))
         self.btn_search.clicked.connect(self.follow_search)
         bar.addWidget(self.btn_search)
         page.addLayout(bar)
@@ -899,21 +1277,25 @@ class NewsWidget(QWidget):
         page.addWidget(self.seg_box)
         page.addSpacing(12)
 
-        sheet = QFrame()
-        sheet.setObjectName("NewsList")
-        t.rounded_panel(sheet, "SHEET", 24)
-        self.list_col = QVBoxLayout(sheet)
-        self.list_col.setContentsMargins(8, 8, 8, 10)
+        # The sections (Shelves design): a heading each, then cards, a shelf of
+        # posters or a short list on a sheet. Rebuilt by refresh().
+        sections = QWidget()
+        self.list_col = QVBoxLayout(sections)
+        self.list_col.setContentsMargins(0, 0, 0, 0)
         self.list_col.setSpacing(0)
         self.list_col.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.empty = t.label("", 14, 400, t.MUTED, wrap=True)
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet(self.empty.styleSheet() + " padding: 40px 24px;")
-        self.list_col.addWidget(self.empty)
-        page.addWidget(sheet)
+        # Nothing to show: the app's one empty state (theme.EmptyState), on the
+        # page's ground. Its action follows what would fill the page.
+        self.btn_empty = t.fluent_button(PushButton(""))
+        self.btn_empty.clicked.connect(self._empty_action)
+        self.empty_box = t.EmptyState(FIF.MEGAPHONE, "", "", self.btn_empty)
+        self.empty = self.empty_box.hint
+        self.list_col.addWidget(self.empty_box)
+        page.addWidget(sections)
+        self._coming_grid = False          # "View all" opened the coming shelf into a grid
 
         # Design A's settings row (.w-group / .w-row).
-        page.addSpacing(12)
+        page.addSpacing(SECTION_GAP)
         card = QFrame()
         card.setObjectName("NewsNotify")
         t.rounded_panel(card, "SHEET", 20)
@@ -969,6 +1351,61 @@ class NewsWidget(QWidget):
         menu = self._open_menu
         return menu is not None and not sip.isdeleted(menu) and menu.isVisible()
 
+    def _section(self, text, count):
+        """A section of the page: (its widget, its heading's row, its body's
+        layout). The heading is the group's name and how many it has
+        (theme.section_heading); actions added to the row go at its right."""
+        box = QWidget()
+        col = QVBoxLayout(box)
+        col.setContentsMargins(0, SECTION_GAP if self._headings else 8, 0, 0)
+        col.setSpacing(12)
+        head, _heading, _count = t.section_heading(text, count)
+        col.addLayout(head)
+        return box, head, col
+
+    def _empty_action(self):
+        """The empty state's button: back to All under a filter, else the
+        follow field."""
+        if self._filter != "all":
+            self.show_filter("all")
+        else:
+            self.search_box.setFocus()
+
+    def _flow(self, items, spacing):
+        """Items side by side, wrapping onto the next line when the window is narrow."""
+        from qfluentwidgets import FlowLayout
+        host = QWidget()
+        flow = FlowLayout(host, needAni=False)
+        flow.setContentsMargins(0, 0, 0, 0)
+        flow.setHorizontalSpacing(spacing)
+        flow.setVerticalSpacing(spacing + 8)
+        for item in items:
+            flow.addWidget(item)
+        return host
+
+    def _toggle_coming_grid(self):
+        self._coming_grid = not self._coming_grid
+        self.refresh()
+
+    def _item(self, e, others, rec, pinned):
+        """The anime's item in the form its section shows: a card, a poster or a row."""
+        # "Also in your Library" names only Library seasons; a followed copy of
+        # the same anime just makes the item offer "Stop following".
+        library_others = [o for o in others if not news.is_followed(o["url"])]
+        followed = any(news.is_followed(x["url"]) for x in [e] + others)
+        kind = ((rec or {}).get("state") or {}).get("kind")
+        cls = (ListRow if pinned else AiringCard if kind == news.AIRING else
+               ComingTile if kind == news.COMING else ListRow)
+        item = cls(e, rec, library_others, followed=followed, pinned=pinned)
+        item.pick.connect(self.pick_match)
+        item.recheck.connect(self.recheck)
+        item.find.connect(self.find_in_search)
+        item.unfollow.connect(self.unfollow)
+        item.unpin.connect(self.unpin)
+        item.menu_opened.connect(self._menu_opened)
+        self._rows.append(item)
+        return item
+
     def refresh(self):
         if self._menu_is_open():
             self._refresh_due = True
@@ -999,55 +1436,93 @@ class NewsWidget(QWidget):
         checked = [float((rec or {}).get("checked_at") or 0) for _e, _o, rec in anime]
         when = checked_text(min((t for t in checked if t), default=0))
         self.lead.setText(self.lead_text(anime, when))
+        self.lead.setToolTip(self.lead_tip(anime))
 
-        for r in self._rows + self._headings:
+        for r in self._headings:
+            # Off the page at once (a section's items are gone from it now, not
+            # at the next pass of the event loop), deleted after.
             self.list_col.removeWidget(r)
+            r.hide()
+            r.setParent(None)
             r.deleteLater()
         self._rows, self._headings = [], []
         shown = [a for a in anime if in_filter(self._filter, a[2])]
-        waiting = {e["url"] for e, others, _r in shown if any(x["url"] in pins for x in [e] + others)}
-        # Anime finished and waiting for their next season lead, under a heading
-        # of their own; the rest follow under theirs.
-        shown.sort(key=lambda a: (a[0]["url"] not in waiting, row_order(a[0], a[2])))
-        headings = {}
-        if waiting:
-            headings[shown[0][0]["url"]] = "Waiting for next season"
-            rest = next((e["url"] for e, _o, _r in shown if e["url"] not in waiting), None)
-            if rest:
-                headings[rest] = "Other anime"
-        for e, others, rec in shown:
-            if e["url"] in headings:
-                heading = t.label(headings[e["url"]], 15, 700)
-                heading.setContentsMargins(12, 14 if self._rows else 8, 12, 6)
-                self.list_col.addWidget(heading)
-                self._headings.append(heading)
-            # "Also in your Library" names only Library seasons; a followed copy of
-            # the same anime just makes the row offer "Stop following".
-            library_others = [o for o in others if not news.is_followed(o["url"])]
-            followed = any(news.is_followed(x["url"]) for x in [e] + others)
-            row = NewsRow(e, rec, library_others, followed=followed, pinned=e["url"] in waiting)
-            row.pick.connect(self.pick_match)
-            row.recheck.connect(self.recheck)
-            row.find.connect(self.find_in_search)
-            row.unfollow.connect(self.unfollow)
-            row.unpin.connect(self.unpin)
-            row.menu_opened.connect(self._menu_opened)
-            self.list_col.addWidget(row)
-            self._rows.append(row)
+        # When each row's anime was pinned (any of its seasons), latest first. The
+        # pinned group leads All only; under a filter they keep their place.
+        pinned_at = {}
+        for e, others, _r in shown:
+            since = [float(pins[x["url"]].get("since") or 0) for x in [e] + others if x["url"] in pins]
+            if since:
+                pinned_at[e["url"]] = max(since)
+        lead_pins = pinned_at if self._filter == "all" else {}
+        # Shelves: a section per state, each in its own form.
+        for heading_text, group in arrange(shown, lead_pins, "all"):
+            if self._filter == "new":          # the latest news first within each
+                group = sorted(group, key=lambda a: -float((a[2] or {}).get("changed_at") or 0))
+            box, head, col = self._section(heading_text, len(group))
+            items = [self._item(e, o, rec, e["url"] in lead_pins) for e, o, rec in group]
+            kind = items[0].kind if not isinstance(items[0], ListRow) else None
+            if kind == news.AIRING:
+                col.addWidget(CardGrid(items))
+            elif kind == news.COMING and self._filter == "all" and not self._coming_grid:
+                shelf = Shelf(items)
+                col.addWidget(shelf)
+                back = t.fluent_tool(ToolButton(FIF.LEFT_ARROW), level=3, size=34)
+                forward = t.fluent_tool(ToolButton(FIF.RIGHT_ARROW), level=3, size=34)
+                back.setToolTip("Back")
+                forward.setToolTip("More")
+                back.clicked.connect(lambda _c=False, s=shelf: s.page(-1))
+                forward.clicked.connect(lambda _c=False, s=shelf: s.page(1))
+                view_all = t.fluent_button(PushButton(f"View all {len(items)}"), "normal", level=2,
+                                           height=34)
+                view_all.clicked.connect(self._toggle_coming_grid)
+                for w in (back, forward, view_all):
+                    head.addWidget(w)
+                shelf.arrows = (back, forward)
+                shelf.controls = [back, forward, view_all]
+            elif kind == news.COMING:
+                if self._filter == "all":
+                    fold = t.fluent_button(PushButton("Show as a row"), "normal", level=2, height=34)
+                    fold.clicked.connect(self._toggle_coming_grid)
+                    head.addWidget(fold)
+                col.addWidget(self._flow(items, TILE_GAP))
+            else:
+                sheet = QFrame()
+                t.rounded_panel(sheet, "SHEET", 16)
+                lay = QVBoxLayout(sheet)
+                lay.setContentsMargins(4, 4, 4, 4)
+                lay.setSpacing(0)
+                for item in items:
+                    lay.addWidget(item)
+                col.addWidget(sheet)
+            self.list_col.addWidget(box)
+            self._headings.append(box)
         if not entries:
-            self.empty.setText("Add anime to your Library, or search above to follow one, and "
+            self.empty_box.set("No shows to check",
+                               "Add anime to your Library, or search above to follow one, and "
                                "what's next for each shows up here.")
+            self.btn_empty.setText("Follow an anime")
         elif not shown:
-            self.empty.setText("No news in the last 7 days." if self._filter == "new"
+            self.empty_box.set("No recent changes" if self._filter == "new" else "Nothing here",
+                               "No news in the last 7 days." if self._filter == "new"
                                else "No shows here right now.")
+            self.btn_empty.setText("Show all")
         self.empty.setVisible(not shown)
+        self.empty_box.setVisible(not shown)
 
     @staticmethod
     def lead_text(anime, when):
-        """'5 shows from your Library · checked ...', with the followed ones counted
-        apart: '5 shows from your Library, 2 followed · ...'."""
+        """'Tracking 7 shows. Last checked today at 09:12.' (or 'Not checked
+        yet.'): sentences, no middle dot. Where they come from is lead_tip."""
         if not anime:
             return "Nothing to show yet"
+        n = len(anime)
+        checked = "Not checked yet" if when == checked_text(0) else f"Last {when}"
+        return f"Tracking {n} show{'s' if n != 1 else ''}. {checked}."
+
+    @staticmethod
+    def lead_tip(anime):
+        """The lead's tooltip: '5 shows from your Library, 2 followed'."""
         followed = sum(1 for e, _o, _r in anime if news.is_followed(e["url"]))
         library = len(anime) - followed
         parts = []
@@ -1056,7 +1531,7 @@ class NewsWidget(QWidget):
         if followed:
             parts.append(f"{followed} followed" if library
                          else f"{followed} followed show{'s' if followed != 1 else ''}")
-        return ", ".join(parts) + f" · {when}"
+        return ", ".join(parts)
 
     # ---- checking
     def check(self, force=False, manual=False, entries=None):

@@ -483,7 +483,7 @@ class PausedAdjustmentTests(unittest.TestCase):
         before = {"auto": True, "limit": 3, "headless": True, "pending_skip": []}
         self.assertEqual("", describe_changes(before, limit=3, auto=True, headless=True, skip=[]))
         self.assertEqual(
-            "2 downloads at once · browser visible from the next episode · skipping 3 episodes",
+            "2 downloads at once, browser visible from the next episode, skipping 3 episodes",
             describe_changes(before, limit=2, auto=False, headless=False, skip=[7, 8, 9]))
         self.assertEqual("No episodes skipped",
                          describe_changes(dict(before, pending_skip=[4]), limit=3, auto=True,
@@ -1405,7 +1405,14 @@ class DesignADownloaderTests(unittest.TestCase):
         self.assertEqual((datetime.date(2026, 12, 7), "", ["A"]), days["monday"])   # next Monday
         self.assertEqual(("", ["B"]), days["saturday"][1:])
         self.assertEqual(["C"], [i["title"] for i in week["unknown"]])
-        monday = dict((k, items) for k, _d, _s, items in week["days"])["monday"][0]
+        self.assertEqual([], week["finished"])
+        # A season AniList says has ended goes under "Season finished", not unknown.
+        over = {"title": "D", "finished": True, "latest_max": 12, "seen_max": 12}
+        week = build_week(wl + [over], today, lambda e: e["title"], lambda p: {12} if p == "D" else set(),
+                          lambda p: set())
+        self.assertEqual(["C"], [i["title"] for i in week["unknown"]])
+        self.assertEqual([("D", "Episode 12 ready")], [(i["title"], i["line"]) for i in week["finished"]])
+        monday =dict((k, items) for k, _d, _s, items in week["days"])["monday"][0]
         self.assertEqual(("Episode 5", "soon"), (monday["line"], monday["tone"]))  # 4 is downloaded
 
     def test_missed_episodes_run_from_the_newest_downloaded(self):

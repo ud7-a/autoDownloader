@@ -84,8 +84,18 @@ class CoverCarousel(QWidget):
         self._timer.timeout.connect(self._tick)
         self._pix = {}                  # (index, scale, dpr) -> cover: no file check per frame
 
+    def reach(self):
+        """How many covers show on each side at rest: two with five anime or
+        more, one with three or four (the ring's far side fades out where it
+        wraps), none with two."""
+        n = len(getattr(self, "titles", ())) or len(OFFSETS) + 1
+        return 2 if n >= len(OFFSETS) + 1 else 1 if n >= 3 else 0
+
     def sizeHint(self):
-        side = OFFSETS[2] + COVER_W * SCALES[2] / 2
+        # As wide as the covers that show, so the arrows sit beside them: sized
+        # for five, three anime left an empty cover's width inside each arrow.
+        k = self.reach()
+        side = OFFSETS[k] + COVER_W * SCALES[k] / 2
         return QSize(int(2 * side + 2 * (ARROW + 10)), COVER_H + 8)
 
     # ---- data
@@ -98,6 +108,7 @@ class CoverCarousel(QWidget):
         if list(titles) == self.titles and paths == self._paths:
             return
         self.titles, self._paths = list(titles), paths
+        self.setFixedSize(self.sizeHint())
         self._pix.clear()
         self.current = min(self.current, max(0, len(self.titles) - 1))
         self._stop()

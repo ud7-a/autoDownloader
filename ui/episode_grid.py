@@ -288,7 +288,7 @@ class EpisodePicker(QWidget):
         bottom.addWidget(self.edit_spec, 1)
         v.addLayout(bottom)
 
-        hint = QLabel("Click to skip or keep · drag across episodes · Shift+click for a range")
+        hint = QLabel("Click to skip or keep, drag across episodes, or Shift+click for a range")
         hint.setStyleSheet("color: #888888; font-size: 11px;")
         v.addWidget(hint)
         # Few episodes: the grid stops at its content and the spare room goes here,
@@ -328,7 +328,7 @@ class EpisodePicker(QWidget):
         skipped = total - len(sel)
         text = f"Downloading {len(sel)} of {total}"
         if skipped:
-            text += f"  ·  <span style='color:#f39c12'>skipping {skipped}</span>"
+            text += f", <span style='color:#f39c12'>skipping {skipped}</span>"
         self.lbl_summary.setText(text)
         if not self.edit_spec.hasFocus():
             self.edit_spec.setText(compact_episode_spec(sel))

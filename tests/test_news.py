@@ -92,8 +92,8 @@ class MatchingTests(unittest.TestCase):
         self.assertIsNone(self.news.best_match("", [S1]))
 
     def test_candidate_line_and_other_title(self):
-        self.assertEqual("TV · 2023 · 12 episodes · Finished", self.news.candidate_line(S1))
-        self.assertEqual("Film · 2020 · 12 episodes · Not out yet",
+        self.assertEqual("TV, 2023, 12 episodes, Finished", self.news.candidate_line(S1))
+        self.assertEqual("Film, 2020, 12 episodes, Not out yet",
                          self.news.candidate_line(m(5, "X", fmt="MOVIE", status="NOT_YET_RELEASED")))
         self.assertEqual("Show", self.news.other_title(S1))           # romaji under English
         self.assertEqual("", self.news.other_title(m(5, "X")))
@@ -339,7 +339,8 @@ class NewsTabTests(unittest.TestCase):
         self.assertEqual(2, len(w._rows))
         self.assertEqual("All  2", w.seg.widget("all").text())
         self.assertEqual("Coming  1", w.seg.widget("coming").text())
-        self.assertTrue(w.lead.text().startswith("2 shows from your Library · checked today at"))
+        self.assertTrue(w.lead.text().startswith("Tracking 2 shows. Last checked today at"))
+        self.assertEqual("2 shows from your Library", w.lead.toolTip())
         w._switch("coming")
         self.assertEqual(["u1"], [r.url for r in w._rows])
         w._switch("airing")

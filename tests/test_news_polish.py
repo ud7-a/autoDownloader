@@ -67,7 +67,7 @@ class FollowedToDownloadTests(TabBase):
         self.assertEqual([("sousou no frieren", ""), ("old follow", "")], got)
 
     def test_a_followed_airing_anime_offers_to_download_it(self):
-        from qfluentwidgets import PrimaryPushButton
+        from qfluentwidgets import PrimaryPushButton, PushButton
         lib = [{"url": "https://site/a", "title": "Library Show"}]
         w = self.tab([{"url": "anilist:9", "title": "Followed", "site_name": "Followed"}],
                      {"https://site/a": {"state": self.airing_state(1)},
@@ -75,7 +75,11 @@ class FollowedToDownloadTests(TabBase):
         rows = {r.url: r for r in w._rows}
         followed, library = rows["anilist:9"].btn_find, rows["https://site/a"].btn_find
         self.assertEqual("Find to download", followed.text())
-        self.assertIsInstance(followed, PrimaryPushButton)
+        # A compact secondary button, not a filled primary: three airing cards
+        # made three accent buttons on one page (the consistency spec).
+        self.assertIsInstance(followed, PushButton)
+        self.assertNotIsInstance(followed, PrimaryPushButton)
+        self.assertEqual(34, followed.maximumHeight())
         self.assertIn("heart button", followed.toolTip())
         self.assertEqual("Find in Search", library.text())
         got = []
@@ -184,8 +188,11 @@ class CardTests(TabBase):
 
     def test_the_date_is_named(self):
         _w, rows = self.tab()
-        self.assertEqual(("Next episode", "Starts", "Starts"),
-                         tuple(rows[u].when_caption.text() for u in ("a", "c", "n")))
+        # Airing: a card with its next episode, named. Coming: a poster with its
+        # start date under it (a caption only once that date has gone by).
+        self.assertEqual("Next episode", rows["a"].when_caption.text())
+        self.assertEqual(("Apr 2027", "No date yet"), (rows["c"].when.text(), rows["n"].when.text()))
+        self.assertIsNone(rows["c"].when_caption)
         self.assertIsNone(rows["w"].when_caption)                    # nothing to date
 
     def test_one_action_and_anilist_in_the_menu(self):
@@ -202,6 +209,82 @@ class CardTests(TabBase):
         _w, rows = self.tab()
         tag = next(lbl for lbl in rows["c"].findChildren(QLabel) if lbl.text() == "New")
         self.assertIn("7 days", tag.toolTip())
+
+
+class ShelvesTests(TabBase):
+    """The Shelves layout: each state in its own form, the coming shelf's paging
+    and View all, and the one-line words each form shows."""
+
+    def tab(self, n_coming=12, width=1300):
+        now = time.time()
+        entries = [{"url": "a", "title": "Airing"}, {"url": "w", "title": "Waiting"}]
+        recs = {"a": {"state": dict(self.state("airing", when="Sat 7 Nov"), next_at=now + 3600, next_ep=12)},
+                "w": {"state": dict(self.state("waiting"), ended=[2026, 12, 16],
+                                    detail="W ended 16 December 2026. The story it adapts is still going.")}}
+        for i in range(n_coming):
+            entries.append({"url": f"c{i}", "title": f"Coming {i}"})
+            recs[f"c{i}"] = {"state": dict(self.state("coming", when="2027"), start=[2027, 1, i + 1])}
+        w = self.shows(entries, recs)
+        w.resize(width, 1000)
+        w.show()
+        self.addCleanup(w.hide)
+        for _ in range(3):
+            self._app.processEvents()
+        return w
+
+    def test_each_state_has_its_own_form(self):
+        from ui.news_tab import AiringCard, ComingTile, ListRow, Shelf
+        w = self.tab()
+        kinds = {r.url: type(r) for r in w._rows}
+        self.assertIs(AiringCard, kinds["a"])
+        self.assertIs(ComingTile, kinds["c0"])
+        self.assertIs(ListRow, kinds["w"])
+        self.assertEqual(1, len(w.findChildren(Shelf)))
+        self.assertEqual("Episode 12 airs", w._rows[0].when_caption.text())
+
+    def test_the_shelf_pages_and_view_all_opens_it_into_a_grid(self):
+        from ui.news_tab import Shelf
+        w = self.tab()
+        shelf, = w.findChildren(Shelf)
+        back, forward = shelf.arrows
+        self.assertTrue(shelf.overflows())
+        self.assertFalse(back.isEnabled())
+        self.assertTrue(forward.isEnabled())
+        for _ in range(10):
+            shelf.page(1)                                 # never past the last poster
+        self.assertEqual(shelf.width() - shelf.strip.width(), shelf._x)
+        self.assertFalse(forward.isEnabled())
+        self.assertTrue(back.isEnabled())
+        view_all = shelf.controls[2]
+        self.assertEqual("View all 12", view_all.text())
+        view_all.click()
+        self.assertEqual([], w.findChildren(Shelf))      # a grid now, every poster shown
+        self.assertEqual(12, sum(1 for r in w._rows if r.url.startswith("c")))
+        w._switch("coming")                               # the Coming filter is a grid too
+        self.assertEqual([], w.findChildren(Shelf))
+
+    def test_a_shelf_that_fits_has_no_arrows(self):
+        from ui.news_tab import Shelf
+        w = self.tab(n_coming=2)
+        shelf, = w.findChildren(Shelf)
+        self.assertFalse(shelf.overflows())
+        self.assertTrue(all(c.isHidden() for c in shelf.controls))
+
+    def test_the_words_on_each_form(self):
+        from ui.news_tab import card_caption, list_note, short_date
+        self.assertEqual(("16 Dec 2026", "Dec 2026", "2026", ""),
+                         (short_date((2026, 12, 16)), short_date((2026, 12, None)),
+                          short_date((2026, None, None)), short_date(None)))
+        now = time.time()
+        self.assertEqual("Episode 12 airs", card_caption({"kind": "airing", "next_at": now + 60, "next_ep": 12}, now))
+        self.assertEqual("Episode 12 aired", card_caption({"kind": "airing", "next_at": now - 60, "next_ep": 12}, now))
+        self.assertEqual("Next episode", card_caption({"kind": "airing", "next_at": now + 60}, now))
+        self.assertEqual("Ended 16 Dec 2026. Story still running", list_note(
+            {"kind": "waiting", "ended": [2026, 12, 16], "detail": "The story it adapts is still going."}))
+        self.assertEqual("Ended Sep 2007. Original anime", list_note(
+            {"kind": "finished", "ended": [2007, 9, None], "detail": "An original anime."}))
+        self.assertEqual("Waiting for the first check.", list_note({}))
+        self.assertIn("⋯", list_note({"kind": "unknown"}))
 
 
 class NotificationClickTests(unittest.TestCase):

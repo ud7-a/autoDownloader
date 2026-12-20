@@ -992,17 +992,20 @@ class DeferredTabsTests(unittest.TestCase):
         for widget in (d.combo_site, d.ep_picker, d.chk_skip_filler, d.btn_start):
             self.assertTrue(d.isAncestorOf(widget), widget)
         self.assertFalse(hasattr(d, "combo_source"))
-        # Each section its own panel; explanations on info icons, not grey lines under settings.
-        from PyQt6.QtWidgets import QFrame, QLabel
+        # Each section its own panel; what a setting does is a muted line under its
+        # name, as on the Video player (the consistency spec), not an info icon.
+        from PyQt6.QtWidgets import QFrame
+        from ui import theme as t
         from ui.section_panel import HintIcon
         panels = [f for f in s.findChildren(QFrame) if f.objectName() == "SettingsSection"]
         self.assertEqual(5, len(panels))     # Downloads, Subtitles, Notifications, Websites, Appearance
-        hints = s.findChildren(HintIcon)
-        self.assertTrue(any("Gemini" in h.text() for h in hints))
-        self.assertIs(d.lbl_concurrency_hint, next(h for h in hints if h is d.lbl_concurrency_hint))
-        grey = [lbl.text() for lbl in s.findChildren(QLabel)
-                if "#9a9a9a" in lbl.styleSheet() and lbl.isVisibleTo(s) and len(lbl.text()) > 40]
-        self.assertEqual([], grey)
+        self.assertEqual([], [h for h in s.findChildren(HintIcon) if h.isVisibleTo(s)])
+        rows = {r.title.text(): r for r in s.findChildren(t.SettingRow)}
+        self.assertIn("aistudio.google.com", rows["Natural machine translation: Gemini key"].hint.text())
+        self.assertTrue(rows["Hide the browser while downloading"].hint.text().startswith("Website downloads"))
+        # A hint the Downloader changes later follows on the row.
+        d.lbl_concurrency_hint.setText("Starts at 4.")
+        self.assertEqual("Starts at 4.", rows["Downloads at once"].hint.text())
         s.btn_profiles.click()
         self.assertIs(w.stackedWidget.currentWidget(), w.manager_interface)
         def sections(page):

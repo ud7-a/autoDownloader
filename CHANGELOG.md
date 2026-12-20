@@ -12,6 +12,83 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 📐 One layout across every page
+<!-- app: Every page now starts at the same left edge, with the same title, section headings, empty states and button sizes. -->
+- Every page shares one width, so the title and content no longer move left
+  or right when you switch pages. Settings and Video player keep their narrower
+  forms, but they now sit at the left edge instead of the middle.
+- The same title size, section headings with a count ("Airing now 3"), and
+  empty states (an icon, a title, a hint and a button) on every page. With
+  nothing followed, the Watchlist offers **Find anime** and hides
+  **Check all** and **Download all**.
+- Setting rows are separate rounded tiles. Settings tabs mark a missing key
+  with an amber dot, and point at a tab to see what it holds.
+- Colours mean the same thing everywhere: amber for new episodes waiting for
+  you (on the Watchlist too), mint for what is ready, red only for failures.
+- Anime news: airing cards fill the row, **Find to download** is a smaller
+  button, and coming dates are white. The header reads "Tracking 29 shows.
+  Last checked …", with where they come from in its tooltip.
+- No more "·" separators: "Episode 12 airs Thu 24 Dec", "Airing, Ep 6 on …".
+- Settings says what each setting does in a line under its name, as the Video
+  player does, instead of behind an ⓘ icon.
+- The Library's Continue row shows the two anime you played last side by side
+  (one alone fills the row) instead of one card on half the width.
+- The download screen has the page's title ("Downloading", "Paused"), ground
+  and edges, episode tiles like the setting rows, "3 of 8 episodes
+  downloaded", and its status in plain words and the app's colours.
+- The Downloader's cover picker is as wide as the covers it shows, so its
+  arrows sit beside them. Two-line titles on Anime news break evenly.
+
+### 🎞️ Sharper episodes: Bilibili copies go last
+<!-- app: Releases made from Bilibili's or iQIYI's stream (about a third of Crunchyroll's quality) now come after the others. -->
+- Releases made from Bilibili's or iQIYI's stream carry about a third of the
+  picture data of Crunchyroll's (3.3 vs 9.9 Mbps for Black Clover), and the
+  show's film grain turns into blocky noise. Another well-seeded release of the
+  same resolution now comes first, even over the group you picked last time.
+  When there's nothing else, a Bilibili release is still taken.
+- The release list now names them "Bilibili stream" / "iQIYI stream" instead of
+  "Streaming copy".
+
+### 💬 Arabic from other releases works again
+<!-- app: Arabic subtitles are found again in other releases of an episode, and the Library's Find Arabic subtitles looks there too. -->
+- Arabic subtitles in another release of an episode (Erai-raws' MultiSub
+  ones carry Crunchyroll's Arabic) were no longer found, so the episode was
+  translated with Gemini instead. AnimeTosho now lists a one-file release's
+  subtitle tracks for the whole release rather than for its file, and the app
+  reads both.
+- The Library's **Find Arabic subtitles** looks in other releases first too, so
+  an episode translated with Gemini can get the real Arabic subtitles. The
+  message says "From another release of the episode".
+
+### 📰 Anime news, redesigned as shelves
+<!-- app: Anime news shows airing seasons as cards, coming seasons as a shelf of posters sorted by start date, and the rest as short lists. -->
+- **Airing now** is a row of cards: the poster, the next episode and its
+  date, and **Find to download** / **Find in Search**.
+- **New season coming** is a sideways shelf of posters with the start date
+  under each. Its arrows move it a page at a time, and **View all** opens it
+  into a grid. The **Coming** filter always shows the grid.
+- **Waiting for news**, **Finished** and the rest are short lists, one line
+  each: when the season ended and whether its story goes on ("Ended 16 Dec
+  2026. Story still running"). The rest of the detail is on hover.
+- Sharp posters for the anime you follow: each shows AniList's full-size cover
+  (460 px instead of the 100-px thumbnail from the search list), and it is the
+  cover of the season shown, so a coming sequel has its own poster. Existing
+  covers are swapped with the next check.
+- "New" sits on the poster or beside the name; the "Following" tag is gone
+  (the ⋯ menu still offers **Stop following**).
+- The page is grouped under a heading per state, each with its count:
+  **Airing now**, **New season coming**, **Waiting for next season** (latest
+  pinned first), **Waiting for news**, **On hold**, **Finished**.
+- **New season coming** is sorted by start date, soonest first. A month comes
+  after its exact days ("10 January 2027", then "January 2027"), a year after
+  its months, and "No date yet" goes last. Before, it was alphabetical.
+- **Waiting for news** puts the season that ended most recently first.
+- **New** puts the latest news first.
+- Names sort as people read them: "[Oshi no Ko]" under O, "Season 2" before
+  "Season 10".
+- A date that has gone by before the next daily check says so: **Aired** or
+  **Was due** instead of "Next episode" or "Starts".
+
 ### 🖼️ New: preview frames on mpv.net's seek bar
 <!-- app: Hover over mpv.net's seek bar to see a preview of that moment. Arabic subtitle files in the old Windows encoding now show correctly. -->
 <!-- picture: seek-preview.jpg -->
@@ -194,6 +271,24 @@ See [the release guide](docs/RELEASING.md).
   the model names the app asked for onto a model that was overloaded, or one
   that never answered. The app now asks **Gemini 3.8 Flash**, then 3.5 and 3.7
   Flash when one is busy. An episode takes 30 to 90 seconds.
+
+### ✅ A clearer screen when downloads finish
+<!-- app: When downloads finish, the screen says how many episodes landed and which failed, with Watch and Try again buttons. -->
+- The finished screen says what happened: "4 episodes downloaded", or "10 of
+  12 episodes downloaded" with the failed episodes named. It used to say "All
+  downloads completed!" either way.
+- The ring closes in your accent colour; when some failed, it shows how many
+  landed and how many didn't.
+- **Watch episode 9** names the episode it plays. When some failed, **Try 4
+  and 7 again** downloads just those.
+
+### 📅 Finished seasons say so on the week board
+<!-- app: A season that has ended is listed under "Season finished" on the Downloader's week board, not "Day not known yet". -->
+- A show whose season has ended (AniList says finished, and no episode is
+  coming) is listed under **Season finished** below the week board, instead
+  of **Day not known yet**. Its Watchlist row says **Season finished** too.
+- A show on a break, with no date for its next episode yet, keeps the day it
+  aired on instead of losing it.
 
 ### 🧹 Easier to read, and the same everywhere
 <!-- app: Secondary text is easier to read, checkboxes and focus lines follow your accent colour, and the Downloader opens on the first episode you don't have. -->

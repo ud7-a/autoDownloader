@@ -344,7 +344,7 @@ class CardNoteTests(Base):
     def test_the_words(self):
         from ui.watch_later_tab import airing_note
         n = {"applies": True, "kind": "airing", "next_ep": 6, "when": "Thu 12 Nov"}
-        self.assertEqual("Airing · Ep 6 on Thu 12 Nov", airing_note(n))
+        self.assertEqual("Airing, Ep 6 on Thu 12 Nov", airing_note(n))
         self.assertEqual("Airing", airing_note(dict(n, next_ep=None)))
         self.assertEqual("Starts April 2027", airing_note(dict(n, kind="coming", when="April 2027")))
         self.assertEqual("Not out yet", airing_note(dict(n, kind="coming", when="No date yet")))
@@ -364,7 +364,7 @@ class CardNoteTests(Base):
         with mock.patch.object(tab, "_download_dir", return_value=self.downloads):
             row = tab.EntryRow(entry, news=self.wl.season_news(entry))
             self.addCleanup(row.deleteLater)
-            self.assertEqual(" · Airing · Ep 6 on Thu 12 Nov", row.airing.text())
+            self.assertEqual(". Airing, Ep 6 on Thu 12 Nov", row.airing.text())
             plain = tab.EntryRow(entry)
             self.addCleanup(plain.deleteLater)
             self.assertIsNone(plain.airing)

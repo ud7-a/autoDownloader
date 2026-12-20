@@ -6,7 +6,7 @@ A card that lands inside a panel (the Downloader's anime card, the Watchlist's
 cloud row) is flattened -- no card inside a card.
 """
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import IconWidget
@@ -14,7 +14,10 @@ from qfluentwidgets import IconWidget
 
 class HintIcon(IconWidget):
     """The small info icon next to a setting's name: what the setting does, on
-    hover. (Lines of grey text under every setting made the page look busy.)"""
+    hover in the Downloader's panels. Settings shows the same text as a muted
+    line under the name instead (theme.SettingRow), as the Video player does."""
+
+    changed = pyqtSignal(str)       # its text, for a Settings row that shows it as a line
 
     def __init__(self, text="", parent=None):
         # IconWidget's (icon, parent) form calls self.__init__(parent) itself,
@@ -29,6 +32,7 @@ class HintIcon(IconWidget):
         self.setToolTip(text)
         from ui.theme import set_shown
         set_shown(self, bool(text))                    # often before it is in its row
+        self.changed.emit(text)
 
     def text(self):
         return self.toolTip()

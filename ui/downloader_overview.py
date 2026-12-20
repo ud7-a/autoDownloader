@@ -39,7 +39,7 @@ def describe(entry, part, download_dir):
     watched, total, downloaded = wl.summary(one, download_dir)
     title = entry.get("title") or part.get("profile") or ""
     if len(entry.get("parts") or []) > 1 and part.get("label"):
-        title = f"{title} · {part['label']}"
+        title = f"{title}: {part['label']}"
     if total:
         bits = [f"{downloaded} of {total} episodes downloaded"]
     else:
@@ -93,7 +93,8 @@ class AnimeOverview(QWidget):
         text.addWidget(self.count)
         # One line, ending in "…" if it must (the whole name on hover): a name that
         # wrapped to two lines made the sheet taller for that anime only.
-        self.title = t.Elided("", 34, 800)
+        # 28/700: under the page's 36 px "Downloader", not competing with it.
+        self.title = t.Elided("", 28, 700)
         self.details = _label(color=MUTED)
         self.details.setWordWrap(True)
         text.addWidget(self.title)

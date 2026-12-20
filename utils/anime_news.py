@@ -142,13 +142,16 @@ def media(anilist_id, fetch=post):
     return fetch(_MEDIA_QUERY, {"id": int(anilist_id)}).get("Media")
 
 
-_COVER_QUERY = "query ($id: Int) { Media(id: $id, type: ANIME) { coverImage { large medium } } }"
+_COVER_QUERY = ("query ($id: Int) { Media(id: $id, type: ANIME) "
+                "{ coverImage { extraLarge large medium } } }")
 
 
 def cover_url(anilist_id, fetch=post):
-    """The address of an AniList entry's cover ("" when it has none)."""
+    """The address of an AniList entry's biggest cover ("" when it has none):
+    extraLarge is about 460 px wide, enough for a 128-px poster on a 200% screen.
+    "medium" (100 px) is what the pick list shows, and blurry on the shelf."""
     cover = (fetch(_COVER_QUERY, {"id": int(anilist_id)}).get("Media") or {}).get("coverImage") or {}
-    return cover.get("large") or cover.get("medium") or ""
+    return cover.get("extraLarge") or cover.get("large") or cover.get("medium") or ""
 
 
 # ------------------------------------------------------------------ matching
@@ -223,13 +226,13 @@ STATUS_WORDS = {"FINISHED": "Finished", "RELEASING": "Airing", "NOT_YET_RELEASED
 
 
 def candidate_line(m):
-    """'TV · 2011 · 13 episodes · Finished' for a pick list."""
+    """'TV, 2011, 13 episodes, Finished' for a pick list."""
     year = (m.get("startDate") or {}).get("year")
     fmt = {"TV_SHORT": "TV short", "MOVIE": "Film", "SPECIAL": "Special"}.get(
         m.get("format"), m.get("format") or "")
     eps = m.get("episodes")
     eps = f"{eps} episode{'s' if eps != 1 else ''}" if eps else ""
-    return " · ".join(str(p) for p in (fmt, year, eps, STATUS_WORDS.get(m.get("status"), "")) if p)
+    return ", ".join(str(p) for p in (fmt, year, eps, STATUS_WORDS.get(m.get("status"), "")) if p)
 
 
 def other_title(m):
@@ -313,6 +316,22 @@ def _date_text(d):
     return str(year)
 
 
+def _date_parts(d):
+    """[year, month, day] of AniList's partial date for the tab's order, with None
+    for a part it lacks or holds wrongly; None with no year."""
+    d = d or {}
+    year, month, day = d.get("year"), d.get("month"), d.get("day")
+    if not isinstance(year, int) or not year:
+        return None
+    if not (isinstance(month, int) and 1 <= month <= 12):
+        return [year, None, None]
+    try:
+        datetime.date(year, month, day)
+        return [year, month, day]
+    except (TypeError, ValueError):
+        return [year, month, None]
+
+
 def _when_epoch(ts):
     """'Sat 7 Nov' for a time a week or so away."""
     d = datetime.datetime.fromtimestamp(int(ts))
@@ -348,7 +367,9 @@ def describe(newest, source):
     if status == "NOT_YET_RELEASED":
         date = _date_text(newest.get("startDate"))
         on = "on" if len(date.split()) == 3 else "in"     # on 2 October 2027, in October 2027
+        # start: the date as [year, month, day] for the tab's order (soonest first).
         return {**base, "kind": COMING, "when": date or "No date yet",
+                "start": _date_parts(newest.get("startDate")),
                 "headline": f"{name} is coming {on} {date}." if date else f"{name} is coming.",
                 "detail": "Announced" if date else "Announced, with no release date yet",
                 "key": f"{COMING}|{newest.get('id')}|{date}"}
@@ -357,6 +378,8 @@ def describe(newest, source):
         return {**base, "kind": PAUSED, "headline": f"{name} is {word}.", "when": "",
                 "detail": "AniList lists it as " + word, "key": f"{PAUSED}|{newest.get('id')}"}
     ended = _date_text(newest.get("endDate"))
+    # ended: [year, month, day], for the tab's order (most recently ended first).
+    base["ended"] = _date_parts(newest.get("endDate"))
     if source in ("FINISHED", "ORIGINAL"):
         detail = ("An original anime" if source == "ORIGINAL" else "The story it adapts has ended too")
         return {**base, "kind": FINISHED, "headline": "Finished series.", "when": "",
@@ -515,14 +538,33 @@ def needs_cover(entry):
     return is_followed((entry or {}).get("url")) and not (cover and os.path.isfile(cover))
 
 
-def set_cover(url, path):
-    """Give a followed anime its cover. False when it isn't followed (any more)."""
+def cover_season(entry, record):
+    """The AniList id whose cover a followed anime shows: the season its news is
+    about (a coming sequel, the newest season), else the one it was followed as."""
+    state = (record or {}).get("state") or {}
+    for i in (state.get("anilist_id"), (record or {}).get("anilist_id"),
+              str((entry or {}).get("url") or "")[len(FOLLOW_PREFIX):]):
+        try:
+            return int(i)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def set_cover(url, path, anilist_id=None):
+    """Give a followed anime its cover. `anilist_id`: whose full-size AniList
+    cover it is (cover_id), so it isn't fetched again until the season it shows
+    changes. False when the anime isn't followed (any more)."""
     with _lock:
         data = _load()
         entry = next((e for e in data["followed"] if e["url"] == url), None)
         if entry is None:
             return False
         entry["cover"] = path
+        if anilist_id is not None:
+            entry["cover_id"] = int(anilist_id)
+        else:
+            entry.pop("cover_id", None)
         _save(data)
         return True
 
@@ -569,7 +611,7 @@ def move_show(old_url, new_url):
 
 # ------------------------------------------------------------------ pinned
 # A Library anime finished with no next season out yet (ui/next_season.py) is
-# pinned: its row leads the tab under "Waiting for next season" until a later
+# pinned: it sits under "Waiting for next season" (above "Waiting for news") until a later
 # season is out. {"pinned": {library url: {"since": time, "after": AniList id of
 # the season finished, or None}}}
 

@@ -172,7 +172,10 @@ class _Segments(QWidget):
         p.setPen(QPen(QColor(t.ACCENT), 2))
         p.setBrush(Qt.BrushStyle.NoBrush)
         for run in runs:
-            # A bracket under each run of chosen episodes: open at the top, round below.
+            # A bracket under each run of chosen episodes: open at the top, round
+            # below. One episode alone has its outline already: no second mark.
+            if len(run) < 2:
+                continue
             x0, x1 = run[0].left() + 4, run[-1].right() - 4
             y0 = SEG_H + BRACKET_TOP
             y1 = y0 + BRACKET_H
@@ -207,7 +210,7 @@ class EpisodeBar(QWidget):
         nav = QHBoxLayout(self.pager)
         nav.setContentsMargins(0, 0, 0, 0)
         nav.setSpacing(4)
-        self.lbl_page = t.label("", 13, 600, t.MUTED)
+        self.lbl_page = t.label("", 16, 600)          # a subsection label, not a caption
         nav.addWidget(self.lbl_page)
         nav.addStretch(1)
         self.btn_prev = self._nav_button("‹", -1, "Earlier episodes")

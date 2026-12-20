@@ -111,6 +111,35 @@ class FindReleaseTests(unittest.TestCase):
         ranked = torrent.candidates(releases, self.NAMES, 2, 10)
         self.assertEqual([2, 1, 4, 3], [int(r["torrent"].split("/")[-1].split(".")[0]) for r in ranked])
 
+    def test_a_bilibili_encode_goes_after_crunchyrolls(self):
+        """Black Clover S2 Ep 12 (2026-12-19): the remembered group (Doomdos)
+        reposts ToonsHub's 3 Mbps Bilibili encode; Erai-raws' Crunchyroll one is
+        three times the bitrate. The picked group still wins among the rest, a
+        thin Crunchyroll release doesn't beat a well-seeded Bilibili one, and
+        with nothing else a Bilibili release is still taken."""
+        names = ["Black Clover 2nd Season", "Black Clover Season 2"]
+        doom = "[Doomdos] - Black Clover - S02E12 [1080p BILIBILI INTERNATIONAL WEB-DL]"
+        toons = "[ToonsHub] Black Clover S02E12 1080p BILI WEB-DL AAC2.0 H.265 (Multi-Subs)"
+        erai = "[Erai-raws] Black Clover 2nd Season - 12 [1080p CR WEB-DL AVC AAC][MultiSub][35286525]"
+        doom_amzn = "[Doomdos] - Black Clover - S02E12 [1080p AMZN WEB-DL]"
+
+        def rel(title, seeders):
+            r = torrent.parse_title(title)
+            self.assertIsNotNone(r, title)
+            return dict(r, title=title, seeders=seeders)
+        ranked = lambda rs, prefer=None: [r["title"] for r in torrent.candidates(rs, names, 2, 12, prefer=prefer)]  # noqa: E731
+        doomdos = {"res": "1080p", "group": "Doomdos", "codec": ""}
+        self.assertEqual([erai, doom, toons], ranked([rel(doom, 2648), rel(toons, 4), rel(erai, 128)], doomdos)[:1]
+                         + [t for t in ranked([rel(doom, 2648), rel(toons, 40), rel(erai, 128)], doomdos)[1:]])
+        self.assertEqual(doom_amzn, ranked([rel(doom, 2648), rel(erai, 128), rel(doom_amzn, 50)], doomdos)[0])
+        self.assertEqual(doom, ranked([rel(doom, 2648), rel(erai, 2)], doomdos)[0])     # thin CR: not over it
+        self.assertEqual([doom, toons], ranked([rel(doom, 2648), rel(toons, 40)], doomdos))
+        self.assertTrue(torrent.low_bitrate_stream({"title": "[Feibanyama] Black Clover S02E11 [IQIYI WebRip]"}))
+        self.assertFalse(torrent.low_bitrate_stream({"title": erai}))
+        from core import release_names
+        self.assertEqual(("Bilibili stream", "Bilibili stream"),
+                         (release_names.source_words(doom), release_names.source_words(toons)))
+
     def test_a_release_with_an_arabic_track_wins(self):
         page = b'<div id="torrent-description">**English** (CR), ASS **Arabic** (CR), ASS</div>'
         get, calls = self.fake(rss((SP_10, 900, 1), (FRIEREN_10, 500, 2)),
@@ -807,8 +836,8 @@ class SubtitleCheckTests(Tmp):
         videos = {8: "a", 9: "b", 10: "c"}
         found = {"a": "subdl", "b": "gemini", "c": None}
         with mock.patch.object(subs, "ensure_arabic", side_effect=lambda p, *a, **k: found[p]):
-            self.assertEqual({"added": [8], "machine": [9], "kept": {}, "missing": [10], "error": None,
-                              "translate_error": None},
+            self.assertEqual({"borrowed": [], "added": [8], "machine": [9], "kept": {}, "missing": [10],
+                              "error": None, "translate_error": None},
                              subs.check_subdl(videos, ["Show"], 2, "k", gemini_key="g"))
         keys = []
 
@@ -818,10 +847,32 @@ class SubtitleCheckTests(Tmp):
                 status("SubDL: HTTP 403")
             return "gemini"
         with mock.patch.object(subs, "ensure_arabic", side_effect=refused):
-            self.assertEqual({"added": [], "machine": [8, 9, 10], "kept": {}, "missing": [], "error": "HTTP 403",
-                              "translate_error": None},
+            self.assertEqual({"borrowed": [], "added": [], "machine": [8, 9, 10], "kept": {}, "missing": [],
+                              "error": "HTTP 403", "translate_error": None},
                              subs.check_subdl(videos, ["Show"], 2, "bad"))
         self.assertEqual(["bad", "", ""], keys)                      # SubDL asked once, not per episode
+
+    def test_check_subdl_borrows_from_other_releases_first(self):
+        """The Library's "Find Arabic subtitles" asks other releases of each
+        episode too, as a download does (Black Clover S2 12, 2026-12-19: only a
+        download did, so a Gemini-translated episode could never get the real
+        one), each for its own episode."""
+        asked, given = [], {}
+
+        def ensure(p, names, season, ep, key, *a, borrow=None, **k):
+            given[ep] = borrow
+            return "release" if borrow and borrow() else "gemini"
+        with mock.patch.object(subs, "ensure_arabic", side_effect=ensure):
+            r = subs.check_subdl({8: "a", 9: "b"}, ["Show"], 2, "k", gemini_key="g",
+                                 borrow=lambda ep: asked.append(ep) or ([("t", ".ass")] if ep == 8 else []))
+            self.assertEqual(([8], [9]), (r["borrowed"], r["machine"]))
+            self.assertEqual([8, 9], asked)
+            subs.check_subdl({8: "a"}, ["Show"], 2, "k")             # no borrow given: none passed on
+            self.assertIsNone(given[8])
+        from ui.watch_later_tab import describe_subtitle_check
+        kind, title, body = describe_subtitle_check([("Show", r)])
+        self.assertEqual(("success", "Arabic subtitles added"), (kind, title))
+        self.assertIn("From another release of the episode: Show Ep 8.", body)
 
     def test_no_gemini_key_means_no_machine_translation(self):
         """Google Translate is gone: without a Gemini key nothing is translated,
@@ -1071,7 +1122,7 @@ class SubtitleCheckTests(Tmp):
         self.addCleanup(win.deleteLater)
         dlg.set_status("Ep 8: Looking for Arabic subtitles on SubDL...")
         self.assertEqual(50, dlg.bar.value())                          # 10% of the first of two
-        self.assertEqual("Ep 8 · Looking for Arabic subtitles on SubDL…", dlg.lbl_status.text())
+        self.assertEqual("Ep 8: Looking for Arabic subtitles on SubDL…", dlg.lbl_status.text())
         self.assertEqual("Episode 1 of 2", dlg.lbl_count.text())
         dlg.episode_done(1)
         dlg.set_status("Ep 9: Translating the English subtitles to Arabic (Gemini)...")

@@ -210,6 +210,15 @@ def release_day(media_):
     return DAY_ORDER[(time.localtime(at).tm_wday + 2) % 7]
 
 
+def season_over(media_):
+    """True when AniList says the season has ended (finished or cancelled) and
+    no episode is coming: it has no airing day any more, and that is not the
+    same as not knowing it (Tensei Shitara Ken Deshita II after its Ep 12,
+    2026-12-17, sat under "Day not known yet")."""
+    return (media_.get("status") in ("FINISHED", "CANCELLED")
+            and not (media_.get("nextAiringEpisode") or {}).get("airingAt"))
+
+
 def site_queries(names):
     """What to type in a site's search, best first: each title, then each one cut
     at its subtitle -- witanime finds nothing for "Kaguya-sama wa Kokurasetai:

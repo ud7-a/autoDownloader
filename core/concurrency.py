@@ -135,7 +135,7 @@ class ConcurrencyController:
         if not self.enabled:
             return f"Concurrent: {self.limit} (manual)"
         if self.last_projection:
-            return f"Concurrent: {self.limit} (auto · ~{self.last_projection:.0f}s/episode)"
+            return f"Concurrent: {self.limit} (auto, ~{self.last_projection:.0f}s per episode)"
         return f"Concurrent: {self.limit} (auto)"
 
     def _clamp(self, value):

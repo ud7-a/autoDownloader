@@ -41,6 +41,13 @@ SEADEX_MIN_SEEDERS = 10
 # Thin seeding (weak()): a release this low goes after the well-seeded ones.
 THIN_SEEDERS = 5
 FEW_SEEDERS = 15
+# Bilibili's and iQIYI's streams, and the encodes made from them: about 3 Mbps,
+# where Crunchyroll's 1080p is about 10. Their grain turns to blocky mottling
+# (Black Clover S2 Ep 11-12, ToonsHub's BILI encode as reposted by Doomdos,
+# 2026-12-19), so they go after any other well-seeded release of the episode,
+# even the group picked last time.
+LOW_BITRATE_STREAM = re.compile(r"(?<![A-Za-z])(?:BILI(?:BILI)?|B-?Global|IQIYI)(?![A-Za-z])",
+                                re.IGNORECASE)
 
 
 class TorrentError(Exception):
@@ -184,23 +191,33 @@ def weak(r, most):
     return s < THIN_SEEDERS or (s < FEW_SEEDERS and most >= 4 * s)
 
 
+def low_bitrate_stream(r):
+    """Is this a Bilibili or iQIYI stream's video (LOW_BITRATE_STREAM)?"""
+    return bool(LOW_BITRATE_STREAM.search(f"{r.get('title') or ''} {r.get('pack') or ''}"))
+
+
 def candidates(releases, names, season, ep, quality="1080p", prefer=None):
     """The releases of this very episode, best first: the wanted resolution, then
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
     trusted group, then the most seeders. Nothing nobody seeds, and a thinly
-    seeded release (weak()) only after the well-seeded ones of its resolution."""
+    seeded release (weak()) only after the well-seeded ones of its resolution.
+    A Bilibili or iQIYI stream (low_bitrate_stream) goes after the other
+    well-seeded releases of its resolution, the picked group's included."""
     prefer = prefer or {}
     # Torrentio's, SeaDex's and the season packs' releases are already this
     # show's (asked by its Kitsu / AniList id, or matched by core/packs.py).
     hits = [r for r in releases if r["ep"] == ep and r["season"] == season and r["seeders"] > 0
             and (r.get("source") in ("torrentio", "seadex", "pack") or same_show(r["name"], names))]
     most = max((r["seeders"] for r in hits), default=0)
+    # Only with a well-seeded release that isn't one at its resolution to take instead.
+    fuller = {r["res"] for r in hits if not weak(r, most) and not low_bitrate_stream(r)}
 
     def rank(r):
         trusted = TRUSTED.index(r["group"]) if r["group"] in TRUSTED else len(TRUSTED)
         thin = weak(r, most)
         return (r["res"] != quality,
                 thin and not prefer,                      # a release picked by hand still comes first
+                r["res"] in fuller and low_bitrate_stream(r),   # a third of Crunchyroll's bitrate
                 bool(prefer.get("group")) and r["group"] != prefer["group"],
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
                 r.get("cat", "1_2") != "1_2",             # English subs before other languages

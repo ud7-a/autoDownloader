@@ -785,6 +785,28 @@ class TorrentFollowAndLibrary(unittest.TestCase):
         self.assertEqual(DAY_ORDER[(time.localtime(1_800_000_000).tm_wday + 2) % 7],
                          al.release_day(self.AIRING))
 
+    def test_a_finished_season_says_so_instead_of_having_no_day(self):
+        """Tensei Shitara Ken Deshita II after its last episode (2026-12-17): AniList
+        has no next airing, so no day -- and says FINISHED, which the Watchlist keeps
+        so the board can say "Season finished" rather than "Day not known yet". A
+        season on a break (no date yet) keeps the day it aired on."""
+        from core import anilist_search as al
+        from ui.watchlist_tab import check_torrent_only
+        self.assertFalse(al.season_over(self.AIRING))
+        finished = dict(self.AIRING, status="FINISHED", episodes=8, nextAiringEpisode=None)
+        self.assertTrue(al.season_over(finished))
+        self.assertTrue(al.season_over(dict(finished, status="CANCELLED")))
+        entry = {"url": self.LINK, "title": "Gankutsuou", "seen_max": 8, "latest_max": 8,
+                 "release_day": "wednesday"}
+        info = check_torrent_only(entry, lambda aid: finished, lambda ep: ep <= 8)[1]
+        self.assertEqual(("", True), (info["release_day"], info["finished"]))
+        on_break = dict(self.AIRING, status="RELEASING", nextAiringEpisode=None)
+        info = check_torrent_only(entry, lambda aid: on_break, lambda ep: ep <= 8)[1]
+        self.assertFalse(info["finished"])
+        self.assertNotIn("release_day", info)                   # Wednesday stays
+        info = check_torrent_only(entry, lambda aid: self.AIRING, lambda ep: ep <= 8)[1]
+        self.assertEqual((al.release_day(self.AIRING), False), (info["release_day"], info["finished"]))
+
     # ---- the Watchlist
     def test_checking_a_followed_show_no_site_has(self):
         from ui.watchlist_tab import check_torrent_only
@@ -869,7 +891,7 @@ class TorrentFollowAndLibrary(unittest.TestCase):
         from ui import watchlist_tab as wt
         entry = {"url": self.LINK, "title": "Gankutsuou", "domain": "anilist.co", "seen_max": 8,
                  "latest_max": 10, "site_max": 8, "new_count": 2, "latest_template": self.LINK}
-        self.assertEqual(("2 new episodes, up to episode 10", wt.t.MINT), wt.status_words(entry))
+        self.assertEqual(("2 new episodes, up to episode 10", wt.t.AMBER), wt.status_words(entry))
         self.assertEqual(("Gankutsuou", self.LINK, "anilist.co", 10, "9-10"),
                          wt.WatchlistWidget._pending_download(entry))
         card = wt.WatchCard(dict(entry, release_day="monday"))

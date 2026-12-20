@@ -680,10 +680,10 @@ class DownloaderWidget(QWidget):
         # "This week": the heading, then the week board (ui/week_board.py). With
         # nothing followed there is no week to show, and the page says what it does.
         head = QVBoxLayout()
-        head.setContentsMargins(0, 16, 0, 18)
-        head.setSpacing(8)
-        self.lbl_title = t.label("This week", 36, 800)
-        self.lbl_subtitle = t.label("Pick a show to download its episodes.", 14, 400, t.MUTED)
+        head.setContentsMargins(*t.HEADER_MARGINS)
+        head.setSpacing(t.LEAD_GAP)
+        self.lbl_title = t.page_title("This week")
+        self.lbl_subtitle = t.label("Pick a show to download its episodes.", 15, 400, t.MUTED)
         head.addWidget(self.lbl_title)
         head.addWidget(self.lbl_subtitle)
         main_layout.addLayout(head)
@@ -1846,7 +1846,7 @@ class DownloaderWidget(QWidget):
         self.save_settings()
 
     def on_concurrency_changed(self, text):
-        """Live state from the running task (e.g. 'Concurrent: 3 (auto · ~72s/episode)')."""
+        """Live state from the running task (e.g. 'Concurrent: 3 (auto, ~72s per episode)')."""
         self.lbl_concurrency_hint.setText(text)
 
     def set_inputs_enabled(self, enabled):

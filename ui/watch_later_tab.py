@@ -97,13 +97,13 @@ def _fixed(button):
 
 def airing_note(news):
     """The card's word on a season still coming out (wl.season_news), or "":
-    "Airing · Ep 6 on Thu 12 Nov", "Starts April 2027"."""
+    "Airing, Ep 6 on Thu 12 Nov", "Starts April 2027"."""
     if not news or not news.get("applies"):
         return ""
     when = news.get("when") or ""
     if news.get("kind") == "airing":
         if news.get("next_ep") and when:
-            return f"Airing · Ep {news['next_ep']} on {when}"
+            return f"Airing, Ep {news['next_ep']} on {when}"
         return "Airing"
     if news.get("kind") == "coming":
         return f"Starts {when}" if when and when != "No date yet" else "Not out yet"
@@ -282,6 +282,7 @@ def describe_subtitle_check(results, gemini_missing=False):
     def kept(engine):
         return "; ".join(eps(lbl, [e for e, en in r.get("kept", {}).items() if en == engine])
                          for lbl, r in results if engine in r.get("kept", {}).values())
+    borrowed = "; ".join(eps(lbl, r["borrowed"]) for lbl, r in results if r.get("borrowed"))
     added = "; ".join(eps(lbl, r["added"]) for lbl, r in results if r["added"])
     machine = "; ".join(eps(lbl, r.get("machine", [])) for lbl, r in results if r.get("machine"))
     kept_gemini, kept_google = kept("gemini"), kept("google")
@@ -289,6 +290,8 @@ def describe_subtitle_check(results, gemini_missing=False):
     error = next((r["error"] for _l, r in results if r["error"]), None)
     why = next((r.get("translate_error") for _l, r in results if r.get("translate_error")), None)
     lines = []
+    if borrowed:
+        lines.append(f"From another release of the episode: {borrowed}.")
     if added:
         lines.append(f"From SubDL: {added}.")
     if machine:
@@ -309,7 +312,7 @@ def describe_subtitle_check(results, gemini_missing=False):
         hint = (" Check the SubDL key in Settings." if error.startswith(("HTTP 401", "HTTP 403"))
                 else " Try again later.")
         return "warning", "SubDL couldn't be checked", f"SubDL: {error}.{hint} " + " ".join(lines)
-    if added or machine:
+    if borrowed or added or machine:
         return "success", "Arabic subtitles added", " ".join(lines) + " They play in mpv.net from now on."
     if missing or (kept_google and why):
         return "warning", "Some episodes still lack good Arabic", " ".join(lines)
@@ -385,7 +388,7 @@ class SubsProgressDialog(MessageBoxBase):
         import time
         if self.complete:
             return
-        self.lbl_status.setText(text.replace("...", "…").replace(": ", " · ", 1))
+        self.lbl_status.setText(text.replace("...", "…"))
         frac, creeps = subtitle_step(text)
         if frac is not None and frac >= self._frac:
             self._frac = frac
@@ -423,6 +426,14 @@ class SubsCheckThread(QThread):
         super().__init__()
         self.jobs, self.key, self.gemini_key, self.machine = jobs, key, gemini_key, machine
 
+    @staticmethod
+    def _borrow(names, season):
+        """ep -> Arabic tracks of other releases of it (as after a download)."""
+        def borrow(ep):
+            from core import animetosho
+            return animetosho.arabic_subtitles(names, season, ep)
+        return borrow
+
     def run(self):
         from utils import arabic_subs
         results = []
@@ -436,9 +447,10 @@ class SubsCheckThread(QThread):
             try:
                 r = arabic_subs.check_subdl(videos, names, season, key, status=self.progress.emit,
                                             gemini_key=self.gemini_key, done=finished_one,
-                                            machine=self.machine)
+                                            machine=self.machine, borrow=self._borrow(names, season))
             except Exception as e:                       # a broken file must not kill the thread
-                r = {"added": [], "machine": [], "kept": {}, "missing": sorted(videos), "error": None,
+                r = {"borrowed": [], "added": [], "machine": [], "kept": {}, "missing": sorted(videos),
+                     "error": None,
                      "translate_error": f"Error: {str(e) or type(e).__name__}"}
             results.append((label, r))
             if r["error"]:
@@ -935,7 +947,7 @@ class PartPickDialog(MessageBoxBase):
         for i, p in enumerate(parts):
             label = p.get("label") or f"Season {i + 1}"
             eps = p.get("max_ep") or "?"
-            self.combo.addItem(f"{label}  ·  {eps} eps")
+            self.combo.addItem(f"{label} ({eps} eps)")
         self.viewLayout.addWidget(self.combo)
         self.widget.setMinimumWidth(380)
         self.yesButton.setText("Download")
@@ -1196,7 +1208,7 @@ class EntryDialog(MessageBoxBase):
             return "Up next: nothing, every episode is ticked."
         i, ep, file, percent = nxt
         season = parts[i].get("label") if len(parts) > 1 else ""
-        text = f"Up next: {season + ' · ' if season else ''}Ep {ep}"
+        text = f"Up next: {season + ', ' if season else ''}Ep {ep}"
         if percent:
             text += ", started"
         if not file:
@@ -1271,24 +1283,25 @@ def continue_words(entry, part_index, ep, file, percent):
 
 
 class ContinueCard(QFrame):
-    """The anime watched last (design A's .w-ct): a large cover, its name, where
-    you are, its season at a glance, and one button that plays the next episode."""
+    """An anime being watched (design A's .w-ct): a large cover, its name, where
+    you are, its season at a glance, and one button that plays the next episode.
+    The one played last has the page's accent button; the one beside it
+    (`primary` False) a plain one."""
     # url, part index, episode: plays that episode, or downloads it (and the
     # rest of its season) when it isn't on disk -- exactly what the card says.
     play = pyqtSignal(str, int, int)
 
-    MAX_W = 680
     COVER_W, COVER_H = 88, 124
     STRIP_W = 300
 
-    def __init__(self, entry, part_index, ep, file, percent, parent=None):
+    def __init__(self, entry, part_index, ep, file, percent, primary=True, parent=None):
         super().__init__(parent)
         from PyQt6.QtWidgets import QSizePolicy
         self.url = entry.get("url", "")
         self.part_index, self.ep = part_index, ep
         self.setObjectName("AContinue")
-        t.rounded_panel(self, "SHEET", 24)
-        self.setMaximumWidth(self.MAX_W)
+        t.rounded_panel(self, "SHEET", 20)
+        self.setMinimumWidth(1)          # two share a narrow row; the name elides
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         root = QHBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
@@ -1311,8 +1324,9 @@ class ContinueCard(QFrame):
         self.strip.setMaximumWidth(self.STRIP_W)
         info.addWidget(self.strip)
         info.addSpacing(16)
-        self.button = PrimaryPushButton(FIF.PLAY if file else FIF.DOWNLOAD, action)
-        t.fluent_button(self.button, "primary", height=42, weight=700)
+        kind = PrimaryPushButton if primary else PushButton
+        self.button = kind(FIF.PLAY if file else FIF.DOWNLOAD, action)
+        t.fluent_button(self.button, "primary" if primary else "normal", height=40, weight=700)
         if not file:
             self.button.setToolTip(f"Download Ep {ep} and the rest of its season")
         self.button.clicked.connect(lambda: self.play.emit(self.url, self.part_index, self.ep))
@@ -1530,7 +1544,7 @@ class EntryRow(t.HoverRow):
         self.airing = None
         note = airing_note(news)
         if note:
-            self.airing = t.label(f" · {note}", 14, 400, t.MUTED)
+            self.airing = t.label(f". {note}", 14, 400, t.MUTED)
             self.airing.setMinimumWidth(1)
             s.addWidget(self.airing)
         s.addStretch(1)
@@ -1543,8 +1557,8 @@ class EntryRow(t.HoverRow):
             if downloaded:
                 self._watch_label = "Rewatch"
         elif nxt and nxt[2]:
-            self._watch_label = (f"Continue watching · Ep {nxt[1]}" if status == wl.WATCHING
-                                 else f"Start watching · Ep {nxt[1]}")
+            self._watch_label = (f"Continue watching Ep {nxt[1]}" if status == wl.WATCHING
+                                 else f"Start watching Ep {nxt[1]}")
         self._download_label = None
         if not entry.get("parts"):
             self._download_label = "Download"            # looks the episodes up first
@@ -1736,11 +1750,11 @@ class WatchLaterWidget(QWidget):
         # under it (_fit_header).
         from PyQt6.QtWidgets import QBoxLayout
         self.header = header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        header.setContentsMargins(0, 16, 0, 18)
+        header.setContentsMargins(*t.HEADER_MARGINS)
         header.setSpacing(16)
         heading = QVBoxLayout()
-        heading.setSpacing(8)
-        heading.addWidget(t.label("Library", 36, 800))
+        heading.setSpacing(t.LEAD_GAP)
+        heading.addWidget(t.page_title("Library"))
         # The folder can be a long path: shortened in the middle, whole in its tooltip.
         self.lead = t.Elided("", 15, 400, t.MUTED, mode=Qt.TextElideMode.ElideMiddle)
         heading.addWidget(self.lead)
@@ -1784,8 +1798,7 @@ class WatchLaterWidget(QWidget):
         self.continue_host.setStyleSheet("background: transparent;")
         self.continue_row = QHBoxLayout(self.continue_host)
         self.continue_row.setContentsMargins(0, 0, 0, 18)
-        self.continue_row.setSpacing(0)
-        self.continue_row.addStretch(1)
+        self.continue_row.setSpacing(16)
         self.col.addWidget(self.continue_host)
 
         self.col.addSpacing(16)
@@ -1810,10 +1823,11 @@ class WatchLaterWidget(QWidget):
         self.list_col = QVBoxLayout()
         self.list_col.setSpacing(0)
         sheet_col.addLayout(self.list_col)
-        self.empty = t.label("", 14, 400, t.MUTED, wrap=True)
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet(self.empty.styleSheet() + " padding: 40px 24px;")
-        sheet_col.addWidget(self.empty)
+        # A filter with nothing in it: the app's one empty state (theme.EmptyState),
+        # under the filters still shown so another is a click away.
+        self.empty_state = t.EmptyState(FIF.LIBRARY)
+        self.empty = self.empty_state.hint
+        sheet_col.addWidget(self.empty_state)
         self.col.addWidget(sheet)
 
         # Under the list: tracking what was watched needs mpv.net.
@@ -2208,20 +2222,25 @@ class WatchLaterWidget(QWidget):
             w.deleteLater()
         widgets.clear()
 
+    CONTINUE_MAX = 2
+
     def _build_continue(self, watching):
-        """The sheet for the anime played last that has an episode to go; the
-        rest are a play button away in the list."""
+        """Sheets for the anime played last that have an episode to go, the
+        last one first, at most CONTINUE_MAX side by side in equal columns
+        filling the row (one alone fills it); the rest are a play button away
+        in the list."""
         self._clear(self._continue_cards)
         for e in sorted(watching, key=lambda x: -((x.get("last_played") or {}).get("ts") or 0)):
             nxt = wl.next_episode(e, _download_dir())
             if nxt is None:
                 continue
             idx, ep, file, percent = nxt
-            card = ContinueCard(e, idx, ep, file, percent)
+            card = ContinueCard(e, idx, ep, file, percent, primary=not self._continue_cards)
             card.play.connect(self.on_continue)
-            self.continue_row.insertWidget(0, card, 1)
+            self.continue_row.addWidget(card, 1)
             self._continue_cards.append(card)
-            break
+            if len(self._continue_cards) == self.CONTINUE_MAX:
+                break
         # Hide only when empty: shown, the host is already in the window.
         if not self._continue_cards:
             self.continue_host.hide()
@@ -2244,16 +2263,16 @@ class WatchLaterWidget(QWidget):
             self._rows.append(row)
         self.list_header.setVisible(bool(items))
         if items:
-            self.empty.hide()
+            self.empty_state.hide()
             return
-        self.empty.setText({
-            wl.WATCHING: "Nothing in progress.\nPlay or download an anime from your Watch later list "
-                         "and it moves here.",
-            wl.LATER: "Your Watch later list is empty.\nOpen Search and press the Library "
-                      "button on an anime to save it for later.",
-            wl.COMPLETED: "Nothing finished yet.\nAnime move here once every episode is watched.",
+        self.empty_state.set(*{
+            wl.WATCHING: ("Nothing in progress", "Play or download an anime from your Watch later "
+                                                 "list and it moves here."),
+            wl.LATER: ("Your Watch later list is empty", "Open Search and press the Library button "
+                                                         "on an anime to save it for later."),
+            wl.COMPLETED: ("Nothing finished yet", "Anime move here once every episode is watched."),
         }[self._status])
-        self.empty.show()
+        self.empty_state.show()
 
     def _switch(self, status):
         self._status = status

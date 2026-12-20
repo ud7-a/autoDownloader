@@ -11,7 +11,8 @@ import re
 
 _SERVICES = (("CR", "Crunchyroll"), ("Crunchyroll", "Crunchyroll"), ("AMZN", "Amazon"),
              ("NF", "Netflix"), ("DSNP", "Disney+"), ("HIDIVE", "HIDIVE"), ("HIDI", "HIDIVE"),
-             ("B-Global", "Bilibili"), ("Bilibili", "Bilibili"), ("ADN", "ADN"), ("ABEMA", "Abema"),
+             ("B-Global", "Bilibili"), ("Bilibili", "Bilibili"), ("BILIBILI", "Bilibili"),
+             ("BILI", "Bilibili"), ("IQIYI", "iQIYI"), ("ADN", "ADN"), ("ABEMA", "Abema"),
              ("BAHA", "Bahamut"))
 # Groups that only release the streaming services' video, whatever their names say.
 WEB_GROUPS = ("SubsPlease", "Erai-raws", "HorribleSubs", "ToonsHub", "VARYG", "Tsundere-Raws",

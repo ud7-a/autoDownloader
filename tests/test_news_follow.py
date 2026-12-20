@@ -98,18 +98,20 @@ class FollowTabTests(TabBase):
         self.assertEqual(["anilist:9", "https://site/a"], [r.url for r in w._rows])
         followed_row = w._rows[0]
         labels = [lbl.text() for lbl in followed_row.findChildren(type(w.lead))]
-        self.assertIn("Following", labels)
+        self.assertNotIn("Following", labels)          # Shelves: no tag; its menu says so
         self.assertEqual(["Open on AniList", "Check this show", "Stop following"],
                          [t for _i, t, _s in followed_row.actions()])
         self.assertEqual(["Open on AniList", "Not the right anime?", "Check this show"],
                          [t for _i, t, _s in w._rows[1].actions()])
-        self.assertTrue(w.lead.text().startswith("1 show from your Library, 1 followed · "))
+        self.assertTrue(w.lead.text().startswith("Tracking 2 shows. "))
+        self.assertEqual("1 show from your Library, 1 followed", w.lead.toolTip())
 
     def test_only_followed_anime(self):
         w = self.follow_file([{"url": "anilist:9", "title": "A"}, {"url": "anilist:8", "title": "B"}],
                              {"anilist:9": {"anilist_id": 9, "state": None},
                               "anilist:8": {"anilist_id": 8, "state": None}})
-        self.assertTrue(w.lead.text().startswith("2 followed shows · "))
+        self.assertTrue(w.lead.text().startswith("Tracking 2 shows. "))
+        self.assertEqual("2 followed shows", w.lead.toolTip())
         self.assertEqual(2, len(w._rows))
         self.assertTrue(w.empty.isHidden())
 
@@ -178,7 +180,7 @@ class FollowTabTests(TabBase):
         self.write_file({"shows": {}, "checked_at": 0, "followed": [
             {"url": "anilist:9", "title": "No cover", "cover": ""},
             {"url": "anilist:8", "title": "Gone", "cover": os.path.join(self.tmp, "gone.img")},
-            {"url": "anilist:7", "title": "Has one", "cover": has},
+            {"url": "anilist:7", "title": "Has one", "cover": has, "cover_id": 7},
             {"url": "anilist:6", "title": "Fails", "cover": ""}]})
         entries = [{"url": "https://site/a", "title": "Library"}] + self.news.followed()
         asked = []
@@ -197,6 +199,56 @@ class FollowTabTests(TabBase):
         covers = {e["url"]: e["cover"] for e in self.news.followed()}
         self.assertEqual({"anilist:9": saved, "anilist:8": saved, "anilist:7": has, "anilist:6": ""},
                          covers)
+
+    def test_a_cover_is_the_full_size_one_of_the_season_shown(self):
+        # Covers saved from the pick list are AniList's 100-px ones, of the season
+        # picked: blurry as a 128-px poster, and of last season once the shelf
+        # shows the next (2026-12-19). The check fetches the big one of the season
+        # each row shows, once, and again when that season changes.
+        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+        from PyQt6.QtGui import QColor, QImage
+        from ui.news_tab import fill_covers, wants_cover
+        has = os.path.join(self.tmp, "has.img")
+        with open(has, "wb") as f:
+            f.write(b"x")
+        followed = [{"url": "anilist:1", "title": "Thumbnail", "cover": has},
+                    {"url": "anilist:2", "title": "Sequel coming", "cover": has, "cover_id": 2},
+                    {"url": "anilist:3", "title": "Up to date", "cover": has, "cover_id": 33}]
+        shows = {"anilist:1": {"anilist_id": 1, "state": None},
+                 "anilist:2": {"anilist_id": 2, "state": {"kind": "coming", "anilist_id": 22}},
+                 "anilist:3": {"anilist_id": 3, "state": {"kind": "coming", "anilist_id": 33}}}
+        self.write_file({"shows": shows, "checked_at": 0, "followed": followed})
+        self.assertEqual([True, True, False], [wants_cover(e, shows[e["url"]]) for e in followed])
+        self.assertFalse(wants_cover({"url": "https://site/a", "cover": ""}))   # a Library one
+        img = QImage(460, 650, QImage.Format.Format_RGB32)
+        img.fill(QColor("red"))
+        raw = QByteArray()
+        buf = QBuffer(raw)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        asked = []
+
+        def cover_url(anilist_id):
+            asked.append(anilist_id)
+            return f"https://img/{anilist_id}"
+        saved = os.path.join(self.tmp, "saved.img")
+        with open(saved, "wb") as f:
+            f.write(b"x")
+        with mock.patch("ui.watchlist_tab._persist_cover", return_value=saved):
+            got = fill_covers(self.news.followed(), cover_url=cover_url, download=lambda u: bytes(raw))
+        self.assertEqual([1, 22], asked)                    # the season each row shows
+        self.assertEqual(["anilist:1", "anilist:2"], got)
+        now = self.news.load()
+        self.assertEqual({"anilist:1": (saved, 1), "anilist:2": (saved, 22), "anilist:3": (has, 33)},
+                         {e["url"]: (e["cover"], e.get("cover_id")) for e in now["followed"]})
+        self.assertFalse(any(wants_cover(e, now["shows"].get(e["url"])) for e in now["followed"]))
+
+    def test_the_cover_address_is_the_biggest(self):
+        got = self.news.cover_url(5, fetch=lambda q, v: {"Media": {"coverImage": {
+            "extraLarge": "xl", "large": "l", "medium": "m"}}})
+        self.assertEqual("xl", got)
+        got = self.news.cover_url(5, fetch=lambda q, v: {"Media": {"coverImage": {"medium": "m"}}})
+        self.assertEqual("m", got)
 
     def test_the_check_thread_fills_covers_after_checking(self):
         from ui.news_tab import CheckThread

@@ -116,10 +116,23 @@ class Page(unittest.TestCase):
         w.btn_storage.setText("Free up space: keep 3")         # its words show in the menu
         self.assertEqual("Free up space: keep 3", w.more_menu.actions()[2].text())
 
-    def test_one_continue_sheet_for_the_anime_played_last(self):
+    def test_the_two_anime_played_last_share_the_row(self):
+        from qfluentwidgets import PrimaryPushButton
+        w = self.page(1400)
+        self.assertEqual(2, len(w._continue_cards))
+        self.assertEqual("Download Ep 1", w._continue_cards[0].button.text())
+        # One accent button on the page: the second card's is a plain one.
+        self.assertEqual([True, False], [isinstance(c.button, PrimaryPushButton) for c in w._continue_cards])
+        # Equal columns filling the row, none capped at a half-empty width.
+        first, second = w._continue_cards
+        self.assertLessEqual(abs(first.width() - second.width()), 1)
+        self.assertGreater(first.width() + second.width(), w.continue_host.width() - 40)
+
+    def test_one_anime_being_watched_fills_the_row(self):
+        self.wl.set_status("https://witanime.site/anime/show-1/", self.wl.LATER)
         w = self.page(1400)
         self.assertEqual(1, len(w._continue_cards))
-        self.assertEqual("Download Ep 1", w._continue_cards[0].button.text())
+        self.assertGreater(w._continue_cards[0].width(), w.continue_host.width() - 2)
 
 
 if __name__ == "__main__":

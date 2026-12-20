@@ -1,7 +1,7 @@
 import subprocess
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPainter, QPen, QColor
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QFrame
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QFrame, QSizePolicy
 
 # THE UPGRADE: Fluent Components
 from qfluentwidgets import (PushButton, PrimaryPushButton, ProgressBar, SmoothScrollArea,
@@ -26,7 +26,7 @@ def describe_changes(before, *, limit, auto, headless, skip):
     if set(skip) != set(before.get("pending_skip", ())):
         parts.append(f"skipping {len(skip)} episode{'s' if len(skip) != 1 else ''}" if skip
                      else "no episodes skipped")
-    text = " · ".join(parts)
+    text = ", ".join(parts)
     return text[:1].upper() + text[1:]
 
 
@@ -47,38 +47,147 @@ def _kill_aria2():
         pass
 
 
-# Keep your custom Checkmark for the "Success" screen!
-class WinUICheckmark(QWidget):
+def episodes_words(eps):
+    """"Episode 12", "Episodes 9 to 12", "Episodes 4 and 7", "Episodes 1, 3 and 5",
+    else the compact spec ("Episodes 1-3, 8-12")."""
+    eps = sorted(set(eps))
+    if len(eps) == 1:
+        return f"Episode {eps[0]}"
+    if eps == list(range(eps[0], eps[-1] + 1)):
+        return f"Episodes {eps[0]} and {eps[1]}" if len(eps) == 2 else f"Episodes {eps[0]} to {eps[-1]}"
+    if len(eps) <= 3:
+        return "Episodes " + ", ".join(map(str, eps[:-1])) + f" and {eps[-1]}"
+    from ui.downloader_tab import compact_episode_spec
+    return "Episodes " + compact_episode_spec(eps)
+
+
+def finished_text(report):
+    """What the finished screen says about a run (the engine's run_report:
+    {"profile", "episodes", "failed"}): {"heading", "detail", "note", "watch",
+    "retry", "got", "total", "failed"}. It used to say "All downloads
+    completed!" even when some had failed."""
+    episodes = sorted(set((report or {}).get("episodes") or []))
+    failed = sorted(set((report or {}).get("failed") or []) & set(episodes))
+    got = [e for e in episodes if e not in failed]
+    title = (report or {}).get("profile") or ""
+    n = len(episodes)
+    if not episodes:
+        return {"heading": "Download finished", "detail": "", "note": "", "watch": "Start watching",
+                "retry": "", "got": 0, "total": 0, "failed": []}
+    if failed:
+        heading = f"{len(got)} of {n} episodes downloaded"
+        note = f"{episodes_words(failed)} failed."
+        if len(failed) == 1:
+            retry = f"Try episode {failed[0]} again"
+        elif len(failed) == 2:
+            retry = f"Try {failed[0]} and {failed[1]} again"
+        else:
+            retry = f"Try the {len(failed)} failed again"
+    else:
+        heading = f"{n} episode{'s' if n != 1 else ''} downloaded"
+        note = retry = ""
+    detail = f"{episodes_words(episodes)} of {title}." if title else f"{episodes_words(episodes)}."
+    return {"heading": heading, "detail": detail, "note": note,
+            "watch": f"Watch episode {got[0]}" if got else "Start watching",
+            "retry": retry, "got": len(got), "total": n, "failed": failed}
+
+
+class DoneRing(QWidget):
+    """The finished screen's picture: the progress ring, closed in the accent
+    with a check inside; when some episodes failed, the accent part is what
+    landed, the coral part what didn't, and the count is in the middle."""
+    SIZE, STROKE = 88, 5
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(90, 90)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.got, self.total = 1, 1
+        from ui import theme as t
+        t.on_change(self.update)                 # a new accent colour
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        
-        painter.setBrush(QColor("#2ecc71"))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(self.rect())
-        
-        pen = QPen(QColor("white"))
-        pen.setWidth(7)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        
-        painter.drawLine(25, 45, 40, 60)
-        painter.drawLine(40, 60, 65, 30)
-        painter.end()
+    def set_counts(self, got, total):
+        self.got, self.total = max(0, got), max(0, total)
+        self.update()
+        self.setAccessibleName(f"{got} of {total} episodes downloaded")
+
+    def paintEvent(self, _event):
+        from PyQt6.QtCore import QRectF
+        from ui import theme as t
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        half = self.STROKE / 2 + 1
+        r = QRectF(half, half, self.SIZE - 2 * half, self.SIZE - 2 * half)
+        failed = self.total - self.got
+        if not failed or not self.total:
+            p.setPen(QPen(QColor(t.ACCENT), self.STROKE))
+            p.drawEllipse(r)
+            pen = QPen(QColor(t.ACCENT), 6.4)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            from PyQt6.QtCore import QPointF
+            s = self.SIZE / 88
+            p.drawPolyline(QPointF(34 * s, 45 * s), QPointF(40.8 * s, 51.8 * s), QPointF(55 * s, 37.6 * s))
+        else:
+            gap = 10 * 16                        # 10 degrees between the two parts, in 1/16ths
+            whole = 360 * 16
+            done = round(whole * self.got / self.total)
+            for color, start, span in ((t.ACCENT, 90 * 16, -(done - gap)),
+                                       (t.CORAL, 90 * 16 - done, -(whole - done - gap))):
+                if abs(span) < 16:
+                    continue
+                pen = QPen(QColor(color), self.STROKE)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                p.drawArc(r, start - gap // 2, span)
+            p.setPen(QColor(t.TEXT))
+            p.setFont(t.font(20 if self.total < 100 else 15, 800))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, f"{self.got}/{self.total}")
+        p.end()
+
+
+_FAILED = {"#e74c3c", "#ff4c4c", "#ff4d4d", "#ff0000"}
+_DONE = {"#2ecc71", "#00e676", "#27ae60"}
+
+
+def status_words(text, color):
+    """(words, colour) for the status line from what the engines send
+    ("Status: 🛡️ Captcha Solved! Injecting token...", "#00e676"): no "Status:"
+    prefix or leading emoji, "…" for "...", and the app's colours by meaning
+    (theme: CORAL failed, MINT done, AMBER paused, TEXT the rest) instead of six
+    other reds, greens and oranges."""
+    import re
+    from ui import theme as t
+    words = re.sub(r"^\s*Status:\s*", "", text or "")
+    words = re.sub(r"^[^\w\[(]+", "", words).replace("...", "…").strip()
+    key = (color or "").strip().lower()
+    if key in _FAILED:
+        tone = t.CORAL
+    elif key in _DONE:
+        tone = t.MINT
+    elif key == "amber":
+        tone = t.AMBER
+    else:
+        tone = t.TEXT
+    return words, tone
 
 
 class ProgressTab(QWidget):
-    watch_requested = pyqtSignal()   # "Start Watching" pressed on the success screen
+    watch_requested = pyqtSignal()   # "Watch episode N" pressed on the finished screen
+    retry_requested = pyqtSignal(list)   # "Try ... again": the failed episodes
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        from ui import theme as t
+        # The page template every tab shares (the consistency spec): its ground,
+        # 28 px sides, the 36 px title; what doesn't scroll ends SCROLL_GUTTER
+        # short, where the scrolling cards end.
+        t.page_ground(self)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 20, 30, 20)
+        layout.setContentsMargins(t.PAGE_MARGIN, 4, t.PAGE_MARGIN, 24)
+        layout.setSpacing(0)
+        self.header = t.page_heading("Downloading")
+        layout.addWidget(self.header)
 
         self.stack = QStackedWidget()
         
@@ -92,7 +201,8 @@ class ProgressTab(QWidget):
         self.spinner.setFixedSize(60, 60)
         l_layout.addWidget(self.spinner, alignment=Qt.AlignmentFlag.AlignCenter)
         
-        lbl_wait = QLabel("Downloading the episodes...", styleSheet="color: #aaaaaa; margin-top: 15px; font-size: 16px;")
+        l_layout.addSpacing(16)
+        lbl_wait = t.label("Starting the downloads…", 15, 400, t.MUTED)
         l_layout.addWidget(lbl_wait, alignment=Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.page_loading)
 
@@ -111,6 +221,8 @@ class ProgressTab(QWidget):
         self.content = QWidget()
         self.content.setStyleSheet("QWidget { background: transparent; }")
         self.active_tasks_layout = QVBoxLayout(self.content)
+        self.active_tasks_layout.setContentsMargins(0, 0, 0, 0)    # the scroll area keeps the gutter
+        self.active_tasks_layout.setSpacing(t.ROW_GAP)
         self.active_tasks_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         
         self.scroll.setWidget(self.content)
@@ -118,75 +230,100 @@ class ProgressTab(QWidget):
         self.stack.addWidget(self.page_active)
 
         # --- PAGE 2: Success Checkmark ---
+        # Design C of .taste-skill/done_compare: the ring closes in the accent;
+        # what landed and what didn't, in words; Watch, and Try again when some failed.
+        from ui.week_board import small_button
         self.page_success = QWidget()
         s_layout = QVBoxLayout(self.page_success)
         s_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.checkmark = WinUICheckmark()
-        s_layout.addWidget(self.checkmark, alignment=Qt.AlignmentFlag.AlignCenter)
-        lbl_done = QLabel("All downloads completed!", styleSheet="color: #2ecc71; margin-top: 20px; font-size: 20px; font-weight: bold;")
-        s_layout.addWidget(lbl_done, alignment=Qt.AlignmentFlag.AlignCenter)
+        s_layout.setSpacing(0)
+        self.ring = DoneRing()
+        s_layout.addWidget(self.ring, alignment=Qt.AlignmentFlag.AlignCenter)
+        s_layout.addSpacing(18)
+        self.lbl_done = t.label("", 22, 700, t.TEXT)
+        s_layout.addWidget(self.lbl_done, alignment=Qt.AlignmentFlag.AlignCenter)
+        s_layout.addSpacing(6)
+        self.lbl_done_detail = t.label("", 14, 400, t.MUTED)
+        s_layout.addWidget(self.lbl_done_detail, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.lbl_done_note = t.label("", 14, 600, t.CORAL)
+        self.lbl_done_note.setContentsMargins(0, 8, 0, 0)
+        s_layout.addWidget(self.lbl_done_note, alignment=Qt.AlignmentFlag.AlignCenter)
+        s_layout.addSpacing(22)
 
         # Offer to play what was just downloaded. This tab stays open until the user
         # either clicks here or navigates away, so the result is never yanked away
         # before it can be acted on.
-        self.btn_watch = PrimaryPushButton(FIF.PLAY, "Start Watching")
-        self.btn_watch.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_watch.setMinimumHeight(40)
-        self.btn_watch.setFixedWidth(220)
+        done_btns = QHBoxLayout()
+        done_btns.setSpacing(10)
+        self.btn_watch = small_button("Start watching", "primary", FIF.PLAY, height=40)
         self.btn_watch.clicked.connect(self.watch_requested.emit)
-        s_layout.addSpacing(18)
-        s_layout.addWidget(self.btn_watch, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.btn_retry_failed = small_button("", "normal", FIF.SYNC, height=40)
+        self.btn_retry_failed.clicked.connect(
+            lambda: self.retry_requested.emit(list(self.shown_failed)))
+        done_btns.addWidget(self.btn_watch)
+        done_btns.addWidget(self.btn_retry_failed)
+        s_layout.addLayout(done_btns)
+        s_layout.setAlignment(done_btns, Qt.AlignmentFlag.AlignCenter)
+        self.shown_failed = []                  # the failures the screen names
+        self._report = {}
         self.stack.addWidget(self.page_success)
 
         layout.addWidget(self.stack, 1)
         # Same slot as the stack: while paused it is shown in the stack's place.
-        self._build_paused_panel(layout)
+        mid = QVBoxLayout()
+        mid.setContentsMargins(0, 0, t.SCROLL_GUTTER, 0)
+        self._build_paused_panel(mid)
+        layout.addLayout(mid, 1)
 
         self.active_cards = {}
 
-        # Fluent Progress Bar
+        # Under the cards, ending where they end: the run's bar and count, then
+        # its status on the left and Stop / Resume / Cancel on the right.
+        bottom = QVBoxLayout()
+        bottom.setContentsMargins(0, 16, t.SCROLL_GUTTER, 0)
+        bottom.setSpacing(8)
         self.progress = ProgressBar()
         self.progress.hide()
-
-        self.lbl_prog = QLabel("")
+        self.lbl_prog = t.label("", 14, 400, t.MUTED)
         self.lbl_prog.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.lbl_prog.setStyleSheet("color: #cccccc;")
         self.lbl_prog.hide()
-
-        layout.addWidget(self.progress)
-        layout.addWidget(self.lbl_prog)
+        bottom.addWidget(self.progress)
+        bottom.addWidget(self.lbl_prog)
 
         self.btn_layout = QHBoxLayout()
-        
-        self.btn_pause = PushButton(FIF.PAUSE, "Stop")
-        self.btn_pause.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_pause.setMinimumHeight(40)
+        self.btn_layout.setSpacing(10)
+
+        self.btn_pause = t.fluent_button(PushButton(FIF.PAUSE, "Stop"))
         self.btn_pause.setEnabled(False)
         self.btn_pause.clicked.connect(self.pause_task)
-        
-        self.btn_resume = PrimaryPushButton(FIF.PLAY, "Resume")
-        self.btn_resume.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_resume.setMinimumHeight(40)
-        self.btn_resume.hide() 
+
+        self.btn_resume = t.fluent_button(PrimaryPushButton(FIF.PLAY, "Resume"), "primary")
+        self.btn_resume.hide()
         self.btn_resume.clicked.connect(self.resume_task)
+        # Destructive: the secondary button with its words in CORAL (the spec's
+        # one colour for failures and what can't be undone).
         self.btn_cancel = PushButton(FIF.CLOSE, "Cancel downloading")
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_cancel.setObjectName("Danger")
-        self.btn_cancel.setMinimumHeight(40)
+        self.btn_cancel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        t.fluent(self.btn_cancel, lambda: t.fluent_button_qss("normal")
+                 + f"PushButton, PushButton:hover, PushButton:pressed {{ color: {t.CORAL}; }}"
+                 + f"PushButton:disabled {{ color: {t.FAINT}; }}")
+        self.btn_cancel.setIcon(FIF.CLOSE.icon(color=QColor(t.CORAL)))
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self.cancel_task)
 
+        # Top to bottom: downloads (swapped for the paused panel while paused),
+        # progress, then status and the Stop/Resume/Cancel buttons pinned to the bottom.
+        self.lbl_status = QLabel()
+        self.lbl_status.setFont(t.font(14, 600))
+        self.lbl_status.setMinimumWidth(1)          # a long status gives way, never pushes the buttons off
+        self.set_status("Waiting to start...", "")
+        self.btn_layout.addWidget(self.lbl_status, 1)
         self.btn_layout.addWidget(self.btn_pause)
         self.btn_layout.addWidget(self.btn_resume)
         self.btn_layout.addWidget(self.btn_cancel)
-
-        # Top to bottom: downloads (swapped for the paused panel while paused),
-        # progress, status, and the Stop/Resume/Cancel buttons pinned to the bottom.
-        self.lbl_status = QLabel("Status: Waiting to start...")
-        self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.lbl_status)
-        layout.addSpacing(4)
-        layout.addLayout(self.btn_layout)
+        bottom.addLayout(self.btn_layout)
+        layout.addLayout(bottom)
 
         signals.update_status.connect(self.set_status)
         signals.update_progress.connect(self.set_progress)
@@ -196,6 +333,8 @@ class ProgressTab(QWidget):
         signals.update_active_bar.connect(self.update_active_bar_ui)
         signals.remove_active_download.connect(self.remove_active_card)
         signals.task_started.connect(self.reset_ui)
+        # The engines send run_report just before task_finished: what the run was.
+        signals.run_report.connect(self._remember_report)
         signals.task_finished.connect(self.show_success)
 
     # ---- settings that can change while paused ---------------------------------
@@ -206,23 +345,20 @@ class ProgressTab(QWidget):
         this is the one place these can be changed without cancelling. Nothing is
         applied until Resume.
         """
+        from ui import theme as t
         panel = QFrame()
-        panel.setStyleSheet("QFrame#PausedPanel { background-color: rgba(255,255,255,0.04); "
-                            "border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; }"
-                            "QLabel { background: transparent; border: none; }")
         panel.setObjectName("PausedPanel")
+        t.rounded_panel(panel, "SHEET", 20)
         v = QVBoxLayout(panel)
-        v.setContentsMargins(15, 12, 15, 12)
-        v.setSpacing(8)
+        v.setContentsMargins(24, 20, 24, 20)
+        v.setSpacing(12)
 
         # Title and hint share a line, and all three settings share a row: the panel
         # has to fit a 520 px-tall window with the progress bar and buttons below.
         head_row = QHBoxLayout()
         head_row.setSpacing(10)
-        head = QLabel("While paused")
-        head.setStyleSheet("font-size: 15px; font-weight: bold; color: #ffffff;")
-        sub = QLabel("Changes take effect when you press Resume.")
-        sub.setStyleSheet("color: #999999; font-size: 12px;")
+        head = t.label("While paused", 20, 600)
+        sub = t.label("Changes take effect when you press Resume.", 14, 400, t.MUTED)
         head_row.addWidget(head)
         head_row.addWidget(sub, 1, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(head_row)
@@ -247,8 +383,7 @@ class ProgressTab(QWidget):
         row.addStretch(1)
         v.addLayout(row)
 
-        self.lbl_paused_eps = QLabel("Episodes not started yet")
-        self.lbl_paused_eps.setStyleSheet("color: #ffffff; font-weight: bold; margin-top: 4px;")
+        self.lbl_paused_eps = t.label("Episodes not started yet", 16, 600)
         v.addWidget(self.lbl_paused_eps)
         self.episode_picker = EpisodePicker()
         v.addWidget(self.episode_picker, 1)
@@ -260,7 +395,7 @@ class ProgressTab(QWidget):
                                        "nothing left to skip.\nPress Resume to carry on.")
         self.lbl_paused_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_paused_empty.setWordWrap(True)
-        self.lbl_paused_empty.setStyleSheet("color: #999999; font-size: 13px;")
+        self.lbl_paused_empty.setStyleSheet(f"color: {t.MUTED}; font-size: 14px; background: transparent;")
         self.lbl_paused_empty.hide()
         v.addWidget(self.lbl_paused_empty, 1)
 
@@ -346,6 +481,11 @@ class ProgressTab(QWidget):
                 w.deleteLater()
         self.active_cards.clear()
         self.stack.setCurrentIndex(0)
+        self.header.title.setText("Downloading")
+        self.header.show()
+        self.btn_pause.show()                    # hidden on the last run's finished screen
+        self.btn_cancel.show()
+        self.btn_resume.hide()
         self.progress.hide()
         self.lbl_prog.hide()
         self.lbl_prog.setText("")
@@ -358,18 +498,21 @@ class ProgressTab(QWidget):
         if self.stack.currentIndex() != 1:
             self.stack.setCurrentIndex(1)
             
+        # A tile as the setting rows are (theme.SettingRow): SHEET, TILE_RADIUS
+        # round, no border; the episode in the row's 16/600, its state muted.
+        from ui import theme as t
         card = QFrame()
-        # Native fluent semi-transparent card look!
-        card.setStyleSheet("QFrame { background-color: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; } QLabel { background: transparent; border: none; }")
-        
+        card.setObjectName("ActiveEpisode")
+        t.rounded_panel(card, "SHEET", t.TILE_RADIUS)
+
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(15, 10, 15, 10)
-        
+        layout.setContentsMargins(24, 12, 16, 16)
+        layout.setSpacing(8)
+
         header_layout = QHBoxLayout()
-        title = QLabel(f"Downloading Episode {ep_num}...")
-        title.setStyleSheet("font-size: 18px; font-weight: bold; background: transparent; border: none;")
-        stats = QLabel("Initiating...")
-        stats.setStyleSheet("color: #aaaaaa; font-size: 14px; background: transparent; border: none;")
+        header_layout.setSpacing(4)
+        title = t.label(f"Episode {ep_num}", 16, 600)
+        stats = t.label("Starting…", 14, 400, t.MUTED)
         
         header_layout.addWidget(title)
         header_layout.addStretch()
@@ -453,15 +596,16 @@ class ProgressTab(QWidget):
             card_info["widget"].deleteLater()
 
     def set_status(self, text, color_hex):
-        self.lbl_status.setText(text)
-        self.lbl_status.setStyleSheet(f"color: {color_hex};")
+        words, tone = status_words(text, color_hex)
+        self.lbl_status.setText(words)
+        self.lbl_status.setStyleSheet(f"color: {tone}; background: transparent;")
 
     def set_progress(self, current, total):
         self.progress.show() 
         self.lbl_prog.show() 
         self.progress.setMaximum(total)
         self.progress.setValue(current)
-        self.lbl_prog.setText(f"{current} / {total} Episodes Downloaded")
+        self.lbl_prog.setText(f"{current} of {total} episode{'s' if total != 1 else ''} downloaded")
 
     def set_buttons(self, start_en, close_en, _prof_en):
         self.btn_pause.setEnabled(close_en)
@@ -471,9 +615,31 @@ class ProgressTab(QWidget):
             self.btn_resume.hide()
             self.btn_pause.show()
 
-    def show_success(self, _results=None):
+    def _remember_report(self, report):
+        self._report = dict(report or {})
+
+    def show_success(self, failed=None):
+        report = dict(self._report)
+        if failed and not report.get("failed"):
+            report["failed"] = list(failed)
+        words = finished_text(report)
+        self.ring.set_counts(words["got"] or 1, words["total"] or 1)
+        self.lbl_done.setText(words["heading"])
+        self.lbl_done_detail.setText(words["detail"])
+        self.lbl_done_detail.setVisible(bool(words["detail"]))
+        self.lbl_done_note.setText(words["note"])
+        self.lbl_done_note.setVisible(bool(words["note"]))
+        self.btn_watch.setText(words["watch"])
+        self.btn_retry_failed.setText(words["retry"])
+        self.btn_retry_failed.setVisible(bool(words["failed"]))
+        self.shown_failed = list(words["failed"])
+        self._report = {}                        # the next run reports its own
         self._show_paused_panel(False)
         self.stack.setCurrentIndex(2)
+        self.header.hide()                       # the ring and its heading say it
+        # Nothing left to stop: the finished screen without two dead bars under it.
+        for b in (self.btn_pause, self.btn_resume, self.btn_cancel):
+            b.hide()
         self.btn_pause.setEnabled(False)
         self.btn_cancel.setEnabled(False)
         self.progress.hide()
@@ -481,7 +647,8 @@ class ProgressTab(QWidget):
         self.lbl_status.setText("")
 
     def pause_task(self):
-        self.set_status("Status: ⏸ Paused. Progress saved.", "#f39c12")
+        self.set_status("Paused. Progress saved.", "amber")
+        self.header.title.setText("Paused")
         pause_event.set()
         self.btn_pause.hide()
         self.btn_resume.show()
@@ -495,7 +662,8 @@ class ProgressTab(QWidget):
         if not self._apply_paused_panel():
             return
         self._show_paused_panel(False)
-        self.set_status("Status: ▶ Resuming downloads...", "#2ecc71")
+        self.header.title.setText("Downloading")
+        self.set_status("Resuming downloads...", "")
         pause_event.clear()
         if self._resume_note:
             # The status line is overwritten by the engine within a second, so the
@@ -507,7 +675,8 @@ class ProgressTab(QWidget):
 
     def cancel_task(self):
         self._show_paused_panel(False)
-        self.set_status("Status: Cancelling... Please wait.", "#e74c3c")
+        self.set_status("Cancelling…", "")
+        self.header.title.setText("Cancelling")
         self.btn_pause.setEnabled(False)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(False)

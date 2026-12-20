@@ -9,8 +9,8 @@ are moved over one at a time; until a screen is rebuilt it keeps the old look.
 import os
 import sys
 
-from PyQt6.QtCore import QEvent, QObject, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter
+from PyQt6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter
 from PyQt6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton,
                              QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
@@ -598,7 +598,8 @@ def fluent_button_qss(kind="normal", level=1, height=40, weight=None):
         bg, hover = _levels(level)
         off = bg
     pad = 18 if height > 40 else 16
-    return (f"{sel} {{ background: {bg}; color: {fg}; border: none; border-radius: 12px;"
+    radius = 10 if height <= COMPACT_H else 12      # a compact button: 10 round
+    return (f"{sel} {{ background: {bg}; color: {fg}; border: none; border-radius: {radius}px;"
             f" padding: 0 {pad}px; min-height: {height}px; max-height: {height}px;"
             f" font-family: {f}; font-size: 14px; font-weight: {weight}; }}"
             # Fluent's own [hasIcon=false] padding (5 px over, 6 under) outranks the
@@ -614,6 +615,25 @@ def fluent_button(btn, kind="normal", level=1, height=40, weight=None):
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     return fluent(btn, lambda: fluent_button_qss(kind, level, height, weight))
+
+
+# Button kinds (the consistency spec, .taste-skill/consistency_spec.md): one
+# accent-filled primary per page state at most (40, or 48 large), secondary
+# filled RAISED (40, or COMPACT_H on cards and rows), tertiary bare.
+COMPACT_H = 34
+
+
+def accent_icon(icon):
+    """`icon` (a FluentIcon) drawn in the accent as it is when painted, so it
+    follows Settings > Appearance like the rest: a compact secondary button's
+    sign that it is the item's main action, without a second filled button."""
+    from qfluentwidgets.common.icon import ColoredFluentIcon
+
+    class _AccentIcon(ColoredFluentIcon):
+        def render(self, painter, rect, *args, **kwargs):
+            self.lightColor = self.darkColor = QColor(ACCENT)
+            return super().render(painter, rect, *args, **kwargs)
+    return _AccentIcon(icon, ACCENT, ACCENT)
 
 
 def fluent_tool(btn, level=1, size=40):
@@ -1010,17 +1030,19 @@ class Segments(QFrame):
 class TabStrip(QWidget):
     """A settings page's sections as tabs (design C of .taste-skill/settings_compare):
     the names in a row, the chosen one in full white with an accent bar under it
-    that slides to the next one picked. A coral dot beside a name says that
-    section needs you. Click, or Left/Right once it has the keyboard focus.
-    changed(key) says which section to show."""
+    that slides to the next one picked. An amber dot beside a name says that
+    section needs you (a key missing: attention, not an error). Click, or
+    Left/Right once it has the keyboard focus. changed(key) says which section
+    to show; a tab's tip (what its section is for) shows on hover."""
 
     changed = pyqtSignal(str)
-    PAD, HEIGHT, BAR, DOT, SLIDE_MS = 14, 46, 3, 7, 220
+    PAD, HEIGHT, BAR, DOT, SLIDE_MS = 14, 44, 3, 7, 220
 
     def __init__(self, parent=None):
         from PyQt6.QtCore import QElapsedTimer, QTimer
         super().__init__(parent)
-        self.setFont(font(15, 650))
+        self.setFont(font(15, 600))
+        self.tips = {}
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -1132,6 +1154,7 @@ class TabStrip(QWidget):
         if key != self._hover:
             self._hover = key
             self.setCursor(Qt.CursorShape.PointingHandCursor if key else Qt.CursorShape.ArrowCursor)
+            self.setToolTip(self.tips.get(key, "") if key else "")
             self.update()
 
     def leaveEvent(self, event):
@@ -1170,7 +1193,7 @@ class TabStrip(QWidget):
             if key in self.attention:
                 x = r.x() + self.PAD + fm.horizontalAdvance(self.names[key]) + 8
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(CORAL))
+                p.setBrush(QColor(AMBER))
                 p.drawEllipse(QRectF(x, (self.HEIGHT - 6) / 2 - self.DOT / 2, self.DOT, self.DOT))
                 p.setBrush(Qt.BrushStyle.NoBrush)
             if on and self.hasFocus():
@@ -1195,27 +1218,31 @@ class SectionTabs(QWidget):
         self.setStyleSheet("background: transparent;")
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(0, 0, 0, 0)
-        self.box.setSpacing(18)
+        self.box.setSpacing(16)
         self.strip = TabStrip()
         self.strip.changed.connect(self._show)
         self.box.addWidget(self.strip, 0, Qt.AlignmentFlag.AlignLeft)
         self.pages = {}
 
     def add(self, key, name, desc, body, status=None):
-        """Section `key` under the tab `name`; returns its page."""
+        """Section `key` under the tab `name`; returns its page. No line on what
+        the section is for over its rows (no tab leads, the consistency spec):
+        `desc` is the tab's tip instead, and the rows say the rest. A `status`
+        ("Checking", "On") sits at the right, over the rows."""
         page = QWidget()
         page.setMaximumWidth(GROUP_MAX_W)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(14)
-        lead = QHBoxLayout()
-        lead.setSpacing(16)
+        lay.setSpacing(12)
         page.desc = label(desc or "", 15, 400, MUTED, wrap=True)
-        set_shown(page.desc, bool(desc))
-        lead.addWidget(page.desc, 1)
+        page.desc.hide()
+        if desc:
+            self.strip.tips[key] = desc
         if status is not None:
+            lead = QHBoxLayout()
+            lead.addStretch(1)
             lead.addWidget(status, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
-        lay.addLayout(lead)
+            lay.addLayout(lead)
         lay.addWidget(body)
         self.pages[key] = page
         # In a row with a stretch: a vertical layout asks a capped page for its
@@ -1250,6 +1277,8 @@ class SectionTabs(QWidget):
 # 1080 wide (was 800, 2026-12-09: "make the sections bigger"): the most a
 # 1200 px settings page holds inside its 28 px margins.
 SSET_DESC_W, SSET_GAP, GROUP_MAX_W, GROUP_RADIUS = 250, 44, 1080, 20
+# A group's rows: separate tiles this far apart, each this round.
+ROW_GAP, TILE_RADIUS = 6, 12
 
 
 class GroupPart(QFrame):
@@ -1302,7 +1331,8 @@ class SettingRow(GroupPart):
 
     def __init__(self, text="", hint="", *controls, info=None, grow=False, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(76)
+        # 68 for a name alone; a line under it makes it ~80 by its own height.
+        self.setMinimumHeight(68)
         row = QHBoxLayout(self)
         row.setContentsMargins(24, 16, 24, 16)
         row.setSpacing(28)
@@ -1313,15 +1343,25 @@ class SettingRow(GroupPart):
         head.setSpacing(8)
         self.title = label(text, 16, 600)
         head.addWidget(self.title)
-        if info is not None:
-            head.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-        self.left.addLayout(head)
         if isinstance(hint, QLabel):
             self.hint = hint
         else:
             self.hint = label(hint or "", 14, 400, MUTED, wrap=True)
             set_shown(self.hint, bool(hint))
+        # An info icon (section_panel.HintIcon) becomes the muted line itself,
+        # kept in step with it: every setting says what it does the same way,
+        # in words under its name (the consistency spec), not on hover here and
+        # in a line on the Video player.
+        if info is not None and hasattr(info, "changed") and not hint:
+            def follow(words):
+                self.hint.setText(words)
+                set_shown(self.hint, bool(words))
+            follow(info.text())
+            info.changed.connect(follow)
+        elif info is not None:
+            head.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch(1)
+        self.left.addLayout(head)
         self.left.addWidget(self.hint)
         self.left.addStretch(1)
         row.addLayout(self.left, 0 if grow else 1)
@@ -1356,9 +1396,11 @@ class SettingBlock(GroupPart):
 
 
 class SettingsGroup(QFrame):
-    """A section's rows (the preview's .w-group), 2 px apart, rounded as one
-    sheet. Parts may sit deeper inside (a widget holding rows of its own): every
-    GroupPart below is counted, top to bottom, the hidden ones left out."""
+    """A section's rows (the preview's .w-group): separate tiles, ROW_GAP
+    apart, each rounded on its own. A 2 px seam between rows of one sheet read
+    as a hairline divider (the consistency spec). Parts may sit deeper inside (a
+    widget holding rows of its own): every GroupPart below is counted, top to
+    bottom, the hidden ones left out."""
 
     def __init__(self, *parts, parent=None):
         super().__init__(parent)
@@ -1366,10 +1408,10 @@ class SettingsGroup(QFrame):
         self.setMaximumWidth(GROUP_MAX_W)
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(0, 0, 0, 0)
-        self.box.setSpacing(2)
+        self.box.setSpacing(ROW_GAP)
         self._watched = set()
         self._pending = False
-        self.radius = GROUP_RADIUS    # the group's outer corners
+        self.radius = TILE_RADIUS     # every tile's corners
         self.fill = None              # the parts' colour maker (NamedSheet sets it)
         for part in parts:
             self.add(part)
@@ -1417,10 +1459,8 @@ class SettingsGroup(QFrame):
 
     def round_corners(self):
         self._pending = False
-        parts = self.visible_parts()
-        for i, part in enumerate(parts):
-            part.set_corners(self.radius if i == 0 else 0,
-                             self.radius if i == len(parts) - 1 else 0)
+        for part in self.visible_parts():
+            part.set_corners(self.radius, self.radius)
 
 
 class Column(QWidget):
@@ -1550,6 +1590,25 @@ def sheet_row(widget):
     return row
 
 
+# --- the page template (the consistency spec, .taste-skill/consistency_spec.md) ---
+# Every tab: 28 px side margins inside one shared centred column (PAGE_MAX_W, so
+# all of them start at the same x at any window width), the title 36/700 with an
+# optional muted lead 6 px under it, 20 px to the content, 32 between sections.
+# Collections use the column's width; Settings and Video player cap their
+# forms at GROUP_MAX_W, left-aligned in it.
+PAGE_MAX_W = 2000
+PAGE_MARGIN = 28
+SCROLL_GUTTER = 14          # what a scroll area keeps for its scrollbar, always
+TITLE_PX, TITLE_WEIGHT = 36, 700
+LEAD_GAP = 6
+HEADER_MARGINS = (0, 16, 0, 20)
+
+
+def page_title(text):
+    """A page's title: 36/700, the same on every tab."""
+    return label(text, TITLE_PX, TITLE_WEIGHT)
+
+
 def page_heading(title, lead=""):
     """A page's heading as on the other design A tabs: the 36 px title and a
     muted lead under it."""
@@ -1557,14 +1616,91 @@ def page_heading(title, lead=""):
     box = QWidget()
     box.setStyleSheet("background: transparent;")
     lay = _V(box)
-    lay.setContentsMargins(0, 16, 0, 18)
-    lay.setSpacing(8)
-    box.title = label(title, 36, 800)
+    lay.setContentsMargins(*HEADER_MARGINS)
+    lay.setSpacing(LEAD_GAP)
+    box.title = page_title(title)
     lay.addWidget(box.title)
     box.lead = label(lead, 15, 400, MUTED, wrap=True)
     set_shown(box.lead, bool(lead))
     lay.addWidget(box.lead)
     return box
+
+
+def section_heading(text, count=None):
+    """(row, heading, count label): a section's name 20/600 and, 8 px after,
+    how many it holds in muted 14. Actions go at the row's right (addWidget
+    after the stretch). The count label is None without a count."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(8)
+    heading = label(text, 20, 600)
+    row.addWidget(heading, 0, Qt.AlignmentFlag.AlignVCenter)
+    num = None
+    if count is not None:
+        num = label(str(count), 14, 400, MUTED)
+        row.addWidget(num, 0, Qt.AlignmentFlag.AlignBaseline)
+    row.addStretch(1)
+    return row, heading, num
+
+
+class EmptyState(QWidget):
+    """What a page or list says when it has nothing to show (Search's pattern,
+    used everywhere): a 40 px muted icon, an 18/600 title, a muted hint at most
+    360 wide, and an optional action -- centred, on the page's own ground."""
+
+    def __init__(self, icon=None, title="", hint="", action=None, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("background: transparent;")
+        col = QVBoxLayout(self)
+        col.setContentsMargins(24, 40, 24, 40)
+        col.setSpacing(0)
+        col.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon = IconView(tinted(icon) if icon is not None else None, 40)
+        col.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        col.addSpacing(12)
+        self.title = label(title, 18, 600)
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        col.addWidget(self.title, 0, Qt.AlignmentFlag.AlignHCenter)
+        col.addSpacing(6)
+        self.hint = label(hint, 14, 400, MUTED, wrap=True)
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._fit_hint()
+        col.addWidget(self.hint, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._gap = QWidget()
+        self._gap.setFixedHeight(16)
+        col.addWidget(self._gap)
+        self.action = action
+        if action is not None:
+            col.addWidget(action, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._gap.setVisible(action is not None)
+
+    def set(self, title, hint, icon=None, action_shown=True):
+        """New words (and icon); `action_shown` False hides the action."""
+        self.title.setText(title)
+        set_shown(self.title, bool(title))
+        self.hint.setText(hint)
+        self._fit_hint()
+        if icon is not None:
+            self.icon.set_icon(tinted(icon))
+        if self.action is not None:
+            set_shown(self.action, action_shown)
+            set_shown(self._gap, action_shown)
+
+
+    HINT_W = 360
+
+    def _fit_hint(self):
+        """Size the hint from the font it is drawn in (the stylesheet's, which
+        the label's own fontMetrics don't know yet): one line when it fits, else
+        HINT_W wide and as tall as its lines. A centred wrapped label in a
+        centred layout gets no height for its second line otherwise."""
+        text = self.hint.text()
+        fm = QFontMetrics(font(14))
+        width = min(self.HINT_W, fm.horizontalAdvance(text) + 4)
+        box = fm.boundingRect(QRect(0, 0, width, 10_000),
+                              int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignHCenter), text)
+        self.hint.setFixedSize(width, box.height() + 2)
+        set_shown(self.hint, bool(text))
 
 
 def state_label(text="", color=MUTED):

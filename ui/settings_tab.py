@@ -8,10 +8,10 @@ ui/downloader_tab.py) and shown here. How subtitles look and which audio plays
 live on the Video Player tab.
 
 Design A (ui/theme.py) with the sections as tabs (design C of
-.taste-skill/settings_compare, ui/theme.SectionTabs): one section at a time, a
-line on what it is for, then its rows -- the name (an info icon carries the
-explanation) and the control beside it. A dot on Subtitles says a key is
-missing. Appearance holds the background and the accent colour. The Watchlist's
+.taste-skill/settings_compare, ui/theme.SectionTabs): one section at a time, its
+rows -- the name (an info icon carries the explanation) and the control beside
+it; what a section is for is its tab's tip. An amber dot on Subtitles says a
+key is missing. Appearance holds the background and the accent colour. The Watchlist's
 cloud notifications switch comes into Notifications the same way. The Profile
 Manager (XPaths, automation steps) has no sidebar item: it opens from here.
 """
@@ -59,7 +59,8 @@ class ColourPicker(t.SettingRow):
         # The colour's code, under the hint: "#141414".
         self.lbl_hex = t.label("", 13, 600, t.MUTED)
         self.add_below(self.lbl_hex)
-        self.lbl_warn = t.label(self.WARNING, 13, 400, t.CORAL, wrap=True)
+        # Amber: a choice worth a second look, not a failure (coral is for those).
+        self.lbl_warn = t.label(self.WARNING, 13, 400, t.AMBER, wrap=True)
         self.add_below(self.lbl_warn)
         self._show(self.current())
 

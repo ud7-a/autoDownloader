@@ -256,7 +256,7 @@ class PlayerWidget(QWidget):
         self.switch_play.checkedChanged.connect(self._on_play_switch)
         self.play_row = t.SettingRow(
             "Play downloads in mpv.net",
-            "\"Start Watching\" and History open the full playlist in mpv.net, "
+            "Watch after a download and History open the full playlist in mpv.net, "
             "regardless of your Windows default.", self.switch_play)
 
         # Default player for Explorer: register with Windows, then the user

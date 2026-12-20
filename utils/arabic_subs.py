@@ -1135,17 +1135,20 @@ def needs_arabic(video):
 
 
 def check_subdl(videos, names, season, subdl_key, request=_request, status=lambda text: None,
-                gemini_key="", done=lambda ep, got: None, machine=True):
-    """The Library's "Find Arabic subtitles": SubDL for each {ep: path} in
-    `videos` (episodes needs_arabic() picked), else a Gemini translation for
-    an episode that has none yet, or only an old Google Translate one.
-    Returns {"added": [eps from SubDL], "machine": [eps translated now],
+                gemini_key="", done=lambda ep, got: None, machine=True, borrow=None):
+    """The Library's "Find Arabic subtitles": another release's Arabic track
+    (`borrow`: ep -> [(text, ext)], core/animetosho.py), else SubDL, for each
+    {ep: path} in `videos` (episodes needs_arabic() picked), else a Gemini
+    translation for an episode that has none yet, or only an old Google
+    Translate one. Returns {"borrowed": [eps from another release], "added":
+    [eps from SubDL], "machine": [eps translated now],
     "kept": {ep: "gemini" | "google"} (an earlier machine translation stays),
     "missing": [eps with no Arabic at all], "error": SubDL's error or None,
     "translate_error": why a translation failed, or None}. After a SubDL
     error SubDL isn't asked again in this run -- a refused key or SubDL being
     down fails every episode the same way -- and the rest are translated."""
-    out = {"added": [], "machine": [], "kept": {}, "missing": [], "error": None, "translate_error": None}
+    out = {"borrowed": [], "added": [], "machine": [], "kept": {}, "missing": [], "error": None,
+           "translate_error": None}
     key = subdl_key
     for ep, path in sorted(videos.items()):
         errors = []
@@ -1157,9 +1160,12 @@ def check_subdl(videos, names, season, subdl_key, request=_request, status=lambd
                 out["translate_error"] = text
             status(f"Ep {ep}: {text}")
         got = ensure_arabic(path, names, season, ep, key, "", request=request, status=note,
-                            gemini_key=gemini_key, machine=machine)
+                            gemini_key=gemini_key, machine=machine,
+                            borrow=(lambda ep=ep: borrow(ep)) if borrow else None)
         if got == "gemini":
             out["machine"].append(ep)
+        elif got == "release":
+            out["borrowed"].append(ep)
         elif got:
             out["added"].append(ep)
         else:

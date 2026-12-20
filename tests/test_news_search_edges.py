@@ -247,7 +247,7 @@ class TabSearchBarTests(TabBase):
         texts = [lbl.text() for lbl in w._rows[0].findChildren(QLabel)
                  if lbl.textFormat().name == "PlainText"]
         self.assertIn(name, texts)
-        self.assertIn(f"{name} is airing.", texts)
+        self.assertIn(f"{name} is airing.", w._rows[0].toolTip())     # the news, on hover
 
 
 if __name__ == "__main__":

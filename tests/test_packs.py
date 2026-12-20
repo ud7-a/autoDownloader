@@ -310,6 +310,32 @@ class BorrowedArabicTests(unittest.TestCase):
         self.assertEqual(["btih=" + "aa" * 20, "btih=" + "bb" * 20], asked)
         self.assertFalse(any("show=torrent&id=9" in c for c in calls))          # not read twice
 
+    def test_a_single_files_tracks_listed_on_the_release(self):
+        """AnimeTosho's answer for a release of one file lists its tracks on the
+        release, not the file (Erai-raws' Black Clover S2 12, 2026-12-19: Gemini
+        translated though CR_Arabic was there). A pack's stay on each file."""
+        ara = {"type": "subtitle", "info": {"language_code": "ara", "format": "ASS"}, "url": "https://s/ara.xz"}
+        eng = {"type": "subtitle", "info": {"language_code": "eng", "format": "ASS"}, "url": "https://s/eng.xz"}
+        answers = {
+            "id=1": {"id": 1, "primary_file_id": 11, "attachments": [eng, ara],
+                     "files": [{"id": 11, "filename": "[Erai-raws] Kaguya - 05 [1080p][MultiSub].mkv"}]},
+            "id=2": {"id": 2, "attachments": [ara],                  # no primary named: its only video
+                     "files": [{"id": 21, "filename": "Kaguya.S01E05.1080p-VARYG.mkv"},
+                               {"id": 22, "filename": "info.nfo"}]},
+            "id=3": {"id": 3, "attachments": [ara],                  # two videos, none primary: whose?
+                     "files": [{"id": 31, "filename": "a - 05.mkv"}, {"id": 32, "filename": "a - 06.mkv"}]},
+            "id=4": {"id": 4, "attachments": [eng],                  # a pack's own, per file, win
+                     "files": [{"id": 41, "filename": "a - 05.mkv", "attachments": [ara]}]}}
+
+        def get(url, timeout=None):
+            return json.dumps(answers[url.split("&")[-1]]).encode()
+        tracks = lambda q: [animetosho.arabic_tracks(f) for f in animetosho._release_files(q, get)[1]]  # noqa: E731
+        self.assertEqual([[("https://s/ara.xz", ".ass")]], tracks("id=1"))
+        self.assertEqual([[("https://s/ara.xz", ".ass")], []], tracks("id=2"))
+        self.assertEqual([[], []], tracks("id=3"))
+        self.assertEqual([[("https://s/ara.xz", ".ass")]], tracks("id=4"))
+        self.assertTrue(animetosho._extracted(animetosho._release_files("id=1", get)[1]))
+
     def test_answers_are_reused_for_an_hour_and_unextracted_ones_never(self):
         """Episodes waiting for Arabic are checked again in the same run: a
         release whose tracks AnimeTosho hasn't pulled out yet isn't kept, and

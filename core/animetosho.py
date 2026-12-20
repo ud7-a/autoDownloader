@@ -165,10 +165,24 @@ def _cached(cache, key, make, keep_if=lambda value: True, now=None):
 
 
 def _release_files(query, get):
-    """(AnimeTosho id, files) of one release: query "id=<id>" or "btih=<hash>"."""
+    """(AnimeTosho id, files) of one release: query "id=<id>" or "btih=<hash>".
+
+    A release of one file has its tracks listed on the release now, not on the
+    file (seen 2026-12-19: Erai-raws' Black Clover S2 12 listed CR_Arabic only
+    there, so no release had Arabic and Gemini translated). They are put on its
+    file, the "primary" one, else the only video; a pack's stay on each file."""
     detail = _feed(f"show=torrent&{query}", get)
     detail = detail if isinstance(detail, dict) else {}
-    return detail.get("id"), detail.get("files") or []
+    files = [f for f in detail.get("files") or [] if isinstance(f, dict)]
+    shared = [a for a in detail.get("attachments") or [] if isinstance(a, dict)]
+    if shared and not any(f.get("attachments") for f in files):
+        videos = [f for f in files if str(f.get("filename") or "").lower().endswith(VIDEO)]
+        owner = (next((f for f in files if f.get("id") is not None
+                       and f.get("id") == detail.get("primary_file_id")), None)
+                 or (videos[0] if len(videos) == 1 else None))
+        if owner is not None:
+            files = [dict(f, attachments=shared) if f is owner else f for f in files]
+    return detail.get("id"), files
 
 
 def _extracted(files):
