@@ -1066,7 +1066,7 @@ def solve_captcha_if_present(driver, url):
                     raise Exception(res.get("errorDescription"))
 
         if not task_id:
-            signals.update_status.emit(f"Status: ❌ Captcha Submission Failed.", "#ff4c4c")
+            signals.update_status.emit("Status: ❌ Captcha Submission Failed.", "#ff4c4c")
             return
             
         # 3. Poll for Solution
@@ -2172,13 +2172,13 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             break
                         elif found_data == "BLOB":
                             path_failed = True
-                            signals.update_status.emit(f"Status: ❌ Video is streaming, not a direct file.", "#e74c3c")
+                            signals.update_status.emit("Status: ❌ Video is streaming, not a direct file.", "#e74c3c")
                             break
                         else:
                             # A step that already failed has reported its own reason
                             # (missing button, ad redirect); don't overwrite it.
                             if not path_failed:
-                                signals.update_status.emit(f"Status: ❌ Download never started on the webpage.", "#e74c3c")
+                                signals.update_status.emit("Status: ❌ Download never started on the webpage.", "#e74c3c")
                             path_failed = True
                                 
                     if not path_success: raise Exception("Interception failed")

@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
 # THE UPGRADE: We removed FluentIcon and will use standard Emojis for the menu!
 from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, ComboBox,
                             SmoothScrollArea, MessageBoxBase, SubtitleLabel, MessageBox,
-                            RoundMenu, MenuAnimationType, FluentIcon as FIF, ToolButton, Action,
+                            RoundMenu, MenuAnimationType, ToolButton, Action,
                             InfoBar, InfoBarPosition)
 
 from ui import icons
@@ -120,7 +120,7 @@ class PathTab(QWidget):
         layout.setContentsMargins(0, 5, 0, 0)
         
         from ui import theme as t
-        self.btn_start_picker = t.fluent_button(PushButton(FIF.GLOBE, "Pick the steps in a browser"))
+        self.btn_start_picker = t.fluent_button(PushButton(icons.Regular.WEBSITE, "Pick the steps in a browser"))
         self.btn_start_picker.setToolTip("Opens the site: click your way to the download and each "
                                          "click becomes a step")
         layout.addWidget(self.btn_start_picker, 0, Qt.AlignmentFlag.AlignLeft)
@@ -179,17 +179,17 @@ class SiteManagerWidget(QWidget):
             self.profile_combo.addItems(list(sites_data.keys()))
         self.profile_combo.currentTextChanged.connect(self.load_profile)
 
-        btn_new_profile = t.fluent_button(PushButton(FIF.ADD, "New profile"))
+        btn_new_profile = t.fluent_button(PushButton(icons.Regular.ADD, "New profile"))
         btn_new_profile.clicked.connect(lambda: self.load_profile("New Profile"))
-        self.btn_dup = t.fluent_button(PushButton(FIF.COPY, "Duplicate"))
+        self.btn_dup = t.fluent_button(PushButton(icons.Regular.COPY, "Duplicate"))
         self.btn_dup.clicked.connect(self.duplicate_profile)
         # Import and Export, used rarely, behind ⋯.
         self.btn_more = t.fluent_tool(ToolButton(icons.MORE), level=1)
         self.btn_more.setToolTip("Import or export a profile")
         self.more_menu = RoundMenu(parent=self)
-        self.act_import = Action(FIF.DOWNLOAD, "Import a profile…", self.more_menu)
+        self.act_import = Action(icons.Regular.DOWNLOAD, "Import a profile…", self.more_menu)
         self.act_import.triggered.connect(self.import_profile)
-        self.act_export = Action(FIF.SHARE, "Export this profile…", self.more_menu)
+        self.act_export = Action(icons.Regular.SHARE, "Export this profile…", self.more_menu)
         self.act_export.triggered.connect(self.export_profile)
         self.more_menu.addAction(self.act_import)
         self.more_menu.addAction(self.act_export)
@@ -221,9 +221,9 @@ class SiteManagerWidget(QWidget):
                 t.SettingRow("Next episode button", "The text on the site's \"next episode\" button, "
                                                     "or its XPath.", self.next_entry))))
 
-        btn_add_path = t.fluent_button(PushButton(FIF.ADD, "New path"))
+        btn_add_path = t.fluent_button(PushButton(icons.Regular.ADD, "New path"))
         btn_add_path.clicked.connect(lambda: self.add_new_path())
-        btn_add_step = t.fluent_button(PushButton(FIF.ADD, "Add step"))
+        btn_add_step = t.fluent_button(PushButton(icons.Regular.ADD, "Add step"))
         btn_add_step.setToolTip("A step at the end of the path shown")
         btn_add_step.clicked.connect(self.add_step_to_current)
 
@@ -259,7 +259,7 @@ class SiteManagerWidget(QWidget):
             "Automation paths", "The clicks that reach the download link. The app tries each path in order.",
             t.SettingsGroup(paths), extra=tools), gap=14)
 
-        self.btn_del = PushButton(FIF.DELETE, "Delete profile")
+        self.btn_del = PushButton(icons.Regular.DELETE, "Delete profile")
         t.fluent_danger(self.btn_del)
         self.btn_del.clicked.connect(self.delete_profile)
 

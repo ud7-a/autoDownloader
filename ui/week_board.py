@@ -23,6 +23,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout,
                              QSizePolicy, QVBoxLayout, QWidget)
 
+from ui import icons
 from ui import theme as t
 
 WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -397,8 +398,7 @@ ACTION_TEXT = {"download": ("Download Episode {ep}", "Download"),
 
 
 def action_icon(kind):
-    from qfluentwidgets import FluentIcon as FIF
-    return {"download": FIF.DOWNLOAD, "retry": FIF.SYNC, "watch": FIF.PLAY, "profile": FIF.ADD}[kind]
+    return {"download": icons.Regular.DOWNLOAD, "retry": icons.Regular.REFRESH, "watch": icons.Regular.PLAY, "profile": icons.Regular.ADD}[kind]
 
 
 def small_button(text, kind="normal", icon=None, height=34):

@@ -28,6 +28,54 @@ class Icons(unittest.TestCase):
         self.assertTrue(icons.REFRESH.path(weight="fill").endswith("arrows-clockwise-bold.svg"))
         self.assertTrue(os.path.exists(os.path.join(os.path.dirname(icons.HEART.path()), "LICENSE")))
 
+    def test_the_icons_next_to_text_are_bundled_too(self):
+        from ui import icons
+        regular = [g for g in vars(icons.Regular).values() if isinstance(g, icons.Glyph)]
+        self.assertGreaterEqual(len(regular), 40)
+        for g in regular:
+            self.assertEqual("regular", g.weight, g)
+            self.assertTrue(g.path().endswith(f"{g.name}-regular.svg"), g)
+            self.assertTrue(os.path.exists(g.path()), g)
+
+    def test_the_app_draws_its_own_icons(self):
+        """No Fluent icon left in the app's own screens: only the library's
+        password field keeps its own eye."""
+        import re
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui")
+        left = []
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".py") and name != "secret_field.py":
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    for n, line in enumerate(f, 1):
+                        if re.search(r"\bFIF\.|FluentIcon\.[A-Z]", line):
+                            left.append(f"{name}:{n}")
+        self.assertEqual([], left)
+
+    def test_drawn_areas_get_the_glyph_at_its_box(self):
+        from PyQt6.QtGui import QImage, QPainter
+        from ui import icons, theme as t
+        img = QImage(48, 48, QImage.Format.Format_ARGB32_Premultiplied)
+        p = QPainter(img)
+        try:
+            with mock.patch.object(icons, "paint_glyph") as paint:
+                t.tinted(icons.Regular.LIBRARY).paint(p, 0, 0, 40, 40)
+            self.assertEqual(1, paint.call_args.args[4])               # an empty page's 40 px icon
+            with mock.patch.object(icons, "paint_glyph") as paint:
+                icons.Regular.LIBRARY.icon().paint(p, 0, 0, 16, 16)
+            self.assertEqual(icons.OPTICAL, paint.call_args.args[4])   # in a button: as a 16 px Fluent one
+        finally:
+            p.end()
+        self.assertEqual(1, icons.Regular.LIBRARY.at(1).optical)
+        self.assertEqual(icons.OPTICAL, icons.Regular.LIBRARY.optical)  # the shared one untouched
+
+    def test_accent_icons_follow_the_accent(self):
+        from ui import icons, theme as t
+        glyph = t.accent_icon(icons.Regular.DOWNLOAD)
+        painter = mock.Mock()
+        with mock.patch.object(icons, "paint_glyph") as paint, mock.patch.object(t, "ACCENT", "#123456"):
+            glyph.render(painter, None)
+        self.assertEqual("#123456", paint.call_args.args[3])
+
     def test_drawn_on_whole_screen_pixels(self):
         from PyQt6.QtCore import QRectF
         from PyQt6.QtGui import QImage, QPainter

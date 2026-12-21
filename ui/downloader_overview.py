@@ -9,8 +9,8 @@ directory listing. Past downloads are on the Watchlist tab's history.
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon as FIF
 
+from ui import icons
 from ui import theme as t
 
 MUTED = t.MUTED
@@ -99,7 +99,7 @@ class AnimeOverview(QWidget):
         self.details.setWordWrap(True)
         text.addWidget(self.title)
         text.addWidget(self.details)
-        self.btn_missing = t.make_button("", "normal", FIF.DOWNLOAD)
+        self.btn_missing = t.make_button("", "normal", icons.Regular.DOWNLOAD)
         self.btn_missing.clicked.connect(self._select_missing)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)

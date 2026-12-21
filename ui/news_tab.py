@@ -24,8 +24,7 @@ from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QThread, QTimer, QUr
 from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from qfluentwidgets import (Action, BodyLabel, CardWidget, FluentIcon as FIF,
-                            IndeterminateProgressRing, InfoBar, InfoBarPosition, LineEdit,
+from qfluentwidgets import (Action, BodyLabel, CardWidget, IndeterminateProgressRing, InfoBar, InfoBarPosition, LineEdit,
                             MessageBoxBase, PrimaryPushButton, PushButton, RoundMenu,
                             SmoothScrollArea, SubtitleLabel, ToolButton)
 
@@ -65,9 +64,9 @@ def _find_button(followed, height=t.COMPACT_H):
     downloaded yet, "Find in Search" otherwise. Not filled with the accent: three
     airing cards made three primary buttons on one page (the consistency spec)."""
     if followed:
-        return t.fluent_button(PushButton(t.accent_icon(FIF.DOWNLOAD), "Find to download"), "normal",
+        return t.fluent_button(PushButton(t.accent_icon(icons.Regular.DOWNLOAD), "Find to download"), "normal",
                                level=2, height=height)
-    return t.fluent_button(PushButton(FIF.SEARCH, "Find in Search"), "normal", level=2, height=height)
+    return t.fluent_button(PushButton(icons.Regular.SEARCH, "Find in Search"), "normal", level=2, height=height)
 
 
 def short_date(parts):
@@ -557,7 +556,7 @@ class ResultCard(CardWidget):
         text.addWidget(ElidedLabel(news.candidate_line(m), muted))
         text.addStretch(1)
         row.addLayout(text, 1)
-        self.tick = t.IconView(t.tinted(FIF.ACCEPT, t.ACCENT), 16, box=18)
+        self.tick = t.IconView(t.tinted(icons.CHECK, t.ACCENT), 16, box=18)
         self.tick.setVisible(False)
         row.addWidget(self.tick)
 
@@ -686,7 +685,7 @@ class MatchDialog(MessageBoxBase):
         self.list_col.setSpacing(6)
         self.list_col.setAlignment(Qt.AlignmentFlag.AlignTop)
         # Under the last card, while AniList has more: cards go in above it.
-        self.btn_more = PushButton(FIF.DOWN, "Show more results")
+        self.btn_more = PushButton(icons.Regular.EXPAND, "Show more results")
         self.btn_more.setFixedHeight(40)
         self.btn_more.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_more.clicked.connect(self._load_more)
@@ -912,14 +911,14 @@ class NewsItem(t.HoverRow):
         AniList itself, so it has no match to fix."""
         out = []
         if self.site:
-            out.append((FIF.LINK, "Open on AniList", self.anilist))
+            out.append((icons.Regular.LINK, "Open on AniList", self.anilist))
         if not self.lead_followed:
-            out.append((FIF.EDIT, "Not the right anime?", self.pick))
-        out.append((FIF.SYNC, "Check this show", self.recheck))
+            out.append((icons.Regular.EDIT, "Not the right anime?", self.pick))
+        out.append((icons.Regular.REFRESH, "Check this show", self.recheck))
         if self.pinned:
-            out.append((FIF.UNPIN, "Stop waiting for the next season", self.unpin))
+            out.append((icons.Regular.UNPIN, "Stop waiting for the next season", self.unpin))
         if self.followed:
-            out.append((FIF.REMOVE_FROM, "Stop following", self.unfollow))
+            out.append((icons.Regular.REMOVE, "Stop following", self.unfollow))
         return out
 
     def _menu(self, anchor):
@@ -1239,7 +1238,7 @@ class NewsWidget(QWidget):
         self.spinner.setFixedSize(24, 24)
         self.spinner.hide()
         header.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignBottom)
-        self.btn_check = t.fluent_button(PushButton(FIF.SYNC, "Check now"))
+        self.btn_check = t.fluent_button(PushButton(icons.Regular.REFRESH, "Check now"))
         self.btn_check.setToolTip("Ask AniList about every show now (it is checked once "
                                   "a day on its own)")
         self.btn_check.clicked.connect(lambda: self.check(force=True, manual=True))
@@ -1289,7 +1288,7 @@ class NewsWidget(QWidget):
         # page's ground. Its action follows what would fill the page.
         self.btn_empty = t.fluent_button(PushButton(""))
         self.btn_empty.clicked.connect(self._empty_action)
-        self.empty_box = t.EmptyState(FIF.MEGAPHONE, "", "", self.btn_empty)
+        self.empty_box = t.EmptyState(icons.Regular.NEWS, "", "", self.btn_empty)
         self.empty = self.empty_box.hint
         self.list_col.addWidget(self.empty_box)
         page.addWidget(sections)

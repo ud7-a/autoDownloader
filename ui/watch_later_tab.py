@@ -14,7 +14,7 @@ from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 from qfluentwidgets import (PushButton, PrimaryPushButton, SmoothScrollArea,
-                            ToolButton, FluentIcon as FIF, InfoBar,
+                            ToolButton, InfoBar,
                             InfoBarPosition, MessageBoxBase, SubtitleLabel, BodyLabel,
                             ComboBox, ProgressBar, RoundMenu,
                             Action, IndeterminateProgressRing, CheckBox,
@@ -733,7 +733,7 @@ class _ShortcutRow(QWidget):
         title.setFont(t.font(15, 700))
         head.addWidget(title)
         head.addStretch(1)
-        self.btn_remove = PushButton(FIF.DELETE, "Remove")
+        self.btn_remove = PushButton(icons.Regular.DELETE, "Remove")
         self.btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
         t.set_shown(self.btn_remove, bool(self.current))
         head.addWidget(self.btn_remove)
@@ -1044,13 +1044,13 @@ class EntryDialog(MessageBoxBase):
             from utils import arabic_subs
             no_arabic = sorted(ep for ep, path in files.items() if arabic_subs.needs_arabic(path))
             if no_arabic:
-                btn_subs = PushButton(FIF.FONT, "Find Arabic subtitles")
+                btn_subs = PushButton(icons.Regular.SUBTITLES, "Find Arabic subtitles")
                 btn_subs.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_subs.setToolTip(f"No human Arabic subtitles yet: Ep {compact_episode_spec(no_arabic)}. "
                                     "Looks them up on SubDL, else machine-translates the English ones.")
                 btn_subs.clicked.connect(lambda _c, idx=i: (self.apply(), self.find_subtitles.emit(idx)))
                 head.addWidget(btn_subs)
-            btn = PushButton(FIF.DOWNLOAD, "Download")
+            btn = PushButton(icons.Regular.DOWNLOAD, "Download")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c, idx=i: (self.apply(), self.download_part.emit(idx)))
             head.addWidget(btn)
@@ -1086,7 +1086,7 @@ class EntryDialog(MessageBoxBase):
         hist_head = QHBoxLayout()
         hist_head.addWidget(self._section("History"))
         hist_head.addStretch(1)
-        self.btn_clear_history = PushButton(FIF.DELETE, "Clear history")
+        self.btn_clear_history = PushButton(icons.Regular.DELETE, "Clear history")
         self.btn_clear_history.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_clear_history.setToolTip("Forget this anime's download history. "
                                           "Watched episodes are kept.")
@@ -1120,7 +1120,7 @@ class EntryDialog(MessageBoxBase):
         scroll.setWidget(host)
         self.viewLayout.addWidget(scroll, 1)
 
-        self.btn_refresh = PushButton(FIF.SYNC, "Refresh episodes")
+        self.btn_refresh = PushButton(icons.Regular.REFRESH, "Refresh episodes")
         self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh.clicked.connect(self._on_refresh)
         self.buttonLayout.insertWidget(0, self.btn_refresh)
@@ -1133,14 +1133,14 @@ class EntryDialog(MessageBoxBase):
                      entry, _download_dir(), storage.keep_setting(_settings()),
                      finished_only=False).values() for _ep, path in items])
         size = storage.episode_bytes(found)             # with their subtitles
-        self.btn_free = PushButton(FIF.DELETE, f"Delete watched ({storage.size_text(size)})")
+        self.btn_free = PushButton(icons.Regular.DELETE, f"Delete watched ({storage.size_text(size)})")
         self.btn_free.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_free.setToolTip(f"{len(found)} watched episodes are still on disk")
         t.set_shown(self.btn_free, bool(found))
         self.btn_free.clicked.connect(self._on_free_space)
         self.buttonLayout.insertWidget(1, self.btn_free)
         # Where a click on a row leads: Remove is here too, not only behind ⋯.
-        self.btn_remove = PushButton(FIF.REMOVE_FROM, "Remove from Library")
+        self.btn_remove = PushButton(icons.Regular.REMOVE, "Remove from Library")
         self.btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_remove.setToolTip("Takes it off the list (Undo comes up). Its episodes stay on disk.")
         self.btn_remove.clicked.connect(lambda: (self.remove_entry.emit(), self.reject()))
@@ -1326,7 +1326,7 @@ class ContinueCard(QFrame):
         info.addWidget(self.strip)
         info.addSpacing(16)
         kind = PrimaryPushButton if primary else PushButton
-        self.button = kind(FIF.PLAY if file else FIF.DOWNLOAD, action)
+        self.button = kind(icons.Regular.PLAY if file else icons.Regular.DOWNLOAD, action)
         t.fluent_button(self.button, "primary" if primary else "normal", height=40, weight=700)
         if not file:
             self.button.setToolTip(f"Download Ep {ep} and the rest of its season")
@@ -1672,20 +1672,20 @@ class EntryRow(t.HoverRow):
         status = self._status
         menu = RoundMenu(parent=self)
         if self._watch_label:
-            act = Action(FIF.PLAY, self._watch_label)
+            act = Action(icons.Regular.PLAY, self._watch_label)
             act.triggered.connect(lambda: self.primary.emit(self.url))
             menu.addAction(act)
         if self._download_label:
-            act = Action(FIF.DOWNLOAD, self._download_label)
+            act = Action(icons.Regular.DOWNLOAD, self._download_label)
             act.triggered.connect(lambda: self.download_missing.emit(self.url))
             menu.addAction(act)
-        details = Action(FIF.HISTORY, "Episodes and history")
+        details = Action(icons.Regular.HISTORY, "Episodes and history")
         details.triggered.connect(lambda: self.details.emit(self.url))
         menu.addAction(details)
         menu.addSeparator()
         for key in wl.STATUSES:
             if key != status:
-                act = Action(FIF.RIGHT_ARROW, f"Move to {wl.STATUS_LABELS[key]}")
+                act = Action(icons.Regular.FORWARD, f"Move to {wl.STATUS_LABELS[key]}")
                 act.triggered.connect(lambda _c=False, k=key: self.move.emit(self.url, k))
                 menu.addAction(act)
         menu.addSeparator()
@@ -1700,16 +1700,16 @@ class EntryRow(t.HoverRow):
         label = "Find openings to skip"
         if total:
             label += f"  ({found} / {total} found)"
-        skips = Action(FIF.SKIP_FORWARD, label)
+        skips = Action(icons.Regular.SKIP, label)
         skips.setEnabled(total >= 1)          # under 3 episodes: from AniSkip
         skips.triggered.connect(lambda: self.find_skips.emit(self.url))
         menu.addAction(skips)
-        subs = Action(FIF.FONT, "Find Arabic subtitles")
+        subs = Action(icons.Regular.SUBTITLES, "Find Arabic subtitles")
         subs.setEnabled(total >= 1)
         subs.triggered.connect(lambda: self.find_subtitles.emit(self.url))
         menu.addAction(subs)
         menu.addSeparator()
-        rm = Action(FIF.DELETE, "Remove from Library")
+        rm = Action(icons.Regular.DELETE, "Remove from Library")
         rm.triggered.connect(lambda: self.remove.emit(self.url))
         menu.addAction(rm)
         menu.exec(pos)
@@ -1768,24 +1768,24 @@ class WatchLaterWidget(QWidget):
         tools.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         # The occasional jobs live in More (a ghost button, as the preview);
         # btn_shortcut / btn_storage are its actions and keep their words.
-        self.btn_scan = Action(FIF.FOLDER, "Scan anime folder", self)
+        self.btn_scan = Action(icons.Regular.FOLDER, "Scan anime folder", self)
         self.btn_scan.setToolTip("Add the anime already in your download folder, with what "
                                  "you've watched in mpv.net")
         self.btn_scan.triggered.connect(lambda: self.scan_folder(announce=True))
-        self.btn_shortcut = Action(FIF.LINK, "", self)
+        self.btn_shortcut = Action(icons.Regular.LINK, "", self)
         self.btn_shortcut.triggered.connect(lambda: self.edit_shortcut())
         self._update_shortcut_button()
-        self.btn_storage = Action(FIF.DELETE, "", self)
+        self.btn_storage = Action(icons.Regular.DELETE, "", self)
         self.btn_storage.triggered.connect(lambda: self.edit_storage())
         self._update_storage_button()
         self.more_menu = RoundMenu(parent=self)
         self.more_menu.setToolTipsVisible(True)
         for act in (self.btn_scan, self.btn_shortcut, self.btn_storage):
             self.more_menu.addAction(act)
-        self.btn_more = t.fluent_button(PushButton(FIF.MORE, "More"), level=0)
+        self.btn_more = t.fluent_button(PushButton(icons.Regular.MORE, "More"), level=0)
         self.btn_more.setToolTip("Scan anime folder, keyboard shortcuts, free up space")
         self.btn_more.clicked.connect(self._open_more)
-        btn_add = t.fluent_button(PushButton(FIF.SEARCH, "Add from Search"))
+        btn_add = t.fluent_button(PushButton(icons.Regular.SEARCH, "Add from Search"))
         btn_add.setToolTip("Press the Library button on any Search result to add it here")
         btn_add.clicked.connect(self.search_requested.emit)
         for btn in (self.btn_more, btn_add):
@@ -1826,7 +1826,7 @@ class WatchLaterWidget(QWidget):
         sheet_col.addLayout(self.list_col)
         # A filter with nothing in it: the app's one empty state (theme.EmptyState),
         # under the filters still shown so another is a click away.
-        self.empty_state = t.EmptyState(FIF.LIBRARY)
+        self.empty_state = t.EmptyState(icons.Regular.LIBRARY)
         self.empty = self.empty_state.hint
         sheet_col.addWidget(self.empty_state)
         self.col.addWidget(sheet)
@@ -1841,7 +1841,7 @@ class WatchLaterWidget(QWidget):
         notice.addWidget(t.label("Tracking which episodes you've watched needs mpv.net. "
                                  "Install it from the Video Player tab and the Library "
                                  "ticks episodes off as you watch.", 14, 400, t.MUTED, wrap=True), 1)
-        btn_player = t.fluent_button(PushButton(FIF.VIDEO, "Open Video Player"))
+        btn_player = t.fluent_button(PushButton(icons.Regular.PLAYER, "Open Video Player"))
         btn_player.clicked.connect(self.player_requested.emit)
         notice.addWidget(btn_player)
         self.mpv_notice.hide()

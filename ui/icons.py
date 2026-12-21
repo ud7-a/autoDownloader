@@ -70,52 +70,80 @@ def paint_glyph(painter, rect, path, color, optical=OPTICAL):
     _renderer(path, QColor(color).name()).render(painter, QRectF(at.x(), at.y(), side, side))
 
 
+ACCENT = "accent"       # a Glyph's colour that follows Settings > Appearance when painted
+
+
 def _default_color():
     from ui import theme as t
     return t.TEXT if isDarkTheme() else "#1b1b1b"
 
 
+def _resolve(color):
+    """A Glyph colour as a name: ACCENT is the accent as it is now."""
+    if color == ACCENT:
+        from ui import theme as t
+        return t.ACCENT
+    return QColor(color).name()
+
+
 class Glyph(FluentIconBase):
     """A Phosphor icon by name ("heart", "stack"...), Bold unless `weight` says
-    "fill". `color` fixes its colour; otherwise it is the text's. With
-    `fill_selected`, it is drawn filled in the accent while the sidebar item
-    it sits in is selected (NavigationPushButton.isSelected)."""
+    "regular" (next to text) or "fill" (selected, followed). `color` fixes its
+    colour (ACCENT follows the accent); otherwise it is the text's. With
+    `fill_selected`, it is drawn filled in the accent while the sidebar item it
+    sits in is selected (NavigationPushButton.isSelected). `optical` is how much
+    bigger than its box it is drawn: OPTICAL where it stands in for a 16 px
+    Fluent icon in a button, 1 where its box is a drawn area of its own (an
+    empty page's 40 px icon, a placeholder) that it mustn't spill out of."""
 
-    def __init__(self, name, weight="bold", color=None, fill_selected=False):
+    def __init__(self, name, weight="bold", color=None, fill_selected=False, optical=OPTICAL):
         self.name, self.weight, self.color = name, weight, color
-        self.fill_selected = fill_selected
+        self.fill_selected, self.optical = fill_selected, optical
 
     def __repr__(self):
         return f"Glyph({self.name!r}, {self.weight!r})"
 
+    def _key(self):
+        return self.name, self.weight, self.color, self.optical
+
     def __eq__(self, other):
-        return isinstance(other, Glyph) and (self.name, self.weight, self.color) == (
-            other.name, other.weight, other.color)
+        return isinstance(other, Glyph) and self._key() == other._key()
 
     def __hash__(self):
-        return hash((self.name, self.weight, self.color))
+        return hash(self._key())
+
+    def _with(self, **changes):
+        kw = dict(name=self.name, weight=self.weight, color=self.color,
+                  fill_selected=self.fill_selected, optical=self.optical)
+        kw.update(changes)
+        return Glyph(**kw)
 
     def path(self, theme=Theme.AUTO, weight=None):
         folder = _folder()
         weight = weight or self.weight
         path = os.path.join(folder, f"{self.name}-{weight}.svg")
         if weight != "bold" and not os.path.exists(path):
-            path = os.path.join(folder, f"{self.name}-bold.svg")      # no filled one: the Bold
+            path = os.path.join(folder, f"{self.name}-bold.svg")      # none in that weight: the Bold
         return path
 
     def filled(self, color=None):
-        return Glyph(self.name, "fill", color if color is not None else self.color)
+        return self._with(weight="fill", color=color if color is not None else self.color, fill_selected=False)
 
     def colored_as(self, color):
-        return Glyph(self.name, self.weight, color, self.fill_selected)
+        return self._with(color=color)
+
+    def at(self, optical):
+        """This glyph drawn `optical` times its box (1: exactly its box)."""
+        return self._with(optical=optical)
 
     def render(self, painter, rect, theme=Theme.AUTO, indexes=None, **attributes):
         device = painter.device()
         if self.fill_selected and getattr(device, "isSelected", False):
             from ui import theme as t
-            paint_glyph(painter, rect, self.path(weight="fill"), t.ACCENT)
+            paint_glyph(painter, rect, self.path(weight="fill"), t.ACCENT, self.optical)
             return
-        paint_glyph(painter, rect, self.path(), attributes.get("fill") or self.color or _default_color())
+        color = attributes.get("fill") or (_resolve(self.color) if self.color else _default_color())
+        paint_glyph(painter, rect, self.path(), color, self.optical)
 
     def icon(self, theme=Theme.AUTO, color=None):
         # As a FluentIcon's: Theme.LIGHT is the dark icon (on a light or accent
@@ -137,8 +165,9 @@ class GlyphEngine(QIconEngine):
         if mode == QIcon.Mode.Disabled:
             painter.setOpacity(0.5)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = self.color if self.color is not None else self.glyph.color
         paint_glyph(painter, rect, self.glyph.path(),
-                    QColor(self.color).name() if self.color else (self.glyph.color or _default_color()))
+                    _resolve(color) if color is not None else _default_color(), self.glyph.optical)
         painter.restore()
 
     def scaledPixmap(self, size, mode, state, scale):
@@ -157,8 +186,8 @@ class GlyphEngine(QIconEngine):
         return GlyphEngine(self.glyph, self.color)
 
 
-# The app's icons by what they're for. The sidebar's items fill in the accent
-# when selected.
+# The app's icons by what they're for, Bold: icon-only buttons and the sidebar
+# (whose items fill in the accent when selected, nav()).
 MENU = Glyph("list")
 DOWNLOAD = Glyph("download-simple")
 SEARCH = Glyph("magnifying-glass")
@@ -177,8 +206,59 @@ FORWARD = Glyph("arrow-right")
 PLAY = Glyph("play")
 PAUSE = Glyph("pause")
 CLOSE = Glyph("x")
+CHECK = Glyph("check")
+
+
+class Regular:
+    """Regular weight: the icons next to text (buttons, menus) and the large
+    ones of empty pages and What's new."""
+    ADD = Glyph("plus", "regular")
+    BELL = Glyph("bell", "regular")
+    BRUSH = Glyph("paint-brush", "regular")
+    CHECK = Glyph("check", "regular")
+    CLEAN = Glyph("broom", "regular")
+    CLOSE = Glyph("x", "regular")
+    COPY = Glyph("copy", "regular")
+    DELETE = Glyph("trash", "regular")
+    DOWNLOAD = Glyph("download-simple", "regular")
+    EDIT = Glyph("pencil-simple", "regular")
+    EXPAND = Glyph("caret-down", "regular")
+    EXPANDABLE = Glyph("caret-right", "regular")
+    FASTER = Glyph("gauge", "regular")
+    FIX = Glyph("wrench", "regular")
+    FOLDER = Glyph("folder", "regular")
+    FORWARD = Glyph("arrow-right", "regular")
+    BACK = Glyph("arrow-left", "regular")
+    HEART = Glyph("heart", "regular")
+    HISTORY = Glyph("clock-counter-clockwise", "regular")
+    INFO = Glyph("info", "regular")
+    LIBRARY = Glyph("stack", "regular")
+    LINK = Glyph("link", "regular")
+    LOOK = Glyph("palette", "regular")
+    MORE = Glyph("dots-three", "regular")
+    NEWS = Glyph("megaphone-simple", "regular")
+    NONE = Glyph("minus", "regular")
+    PAUSE = Glyph("pause", "regular")
+    PIN = Glyph("push-pin", "regular")
+    PLAY = Glyph("play", "regular")
+    PLAYER = Glyph("monitor-play", "regular")
+    REFRESH = Glyph("arrows-clockwise", "regular")
+    REMOVE = Glyph("minus-circle", "regular")
+    RESET = Glyph("arrow-counter-clockwise", "regular")
+    SEARCH = Glyph("magnifying-glass", "regular")
+    SETTINGS = Glyph("gear-six", "regular")
+    SHARE = Glyph("share-network", "regular")
+    SKIP = Glyph("skip-forward", "regular")
+    SKIP_OPENING = Glyph("fast-forward", "regular")
+    STOP = Glyph("x-circle", "regular")
+    SUBTITLES = Glyph("text-aa", "regular")
+    TAG = Glyph("tag", "regular")
+    TORRENT = Glyph("cloud-arrow-down", "regular")
+    UNPIN = Glyph("push-pin-slash", "regular")
+    UPDATE = Glyph("arrow-clockwise", "regular")
+    WEBSITE = Glyph("globe", "regular")
 
 
 def nav(glyph):
     """`glyph` for a sidebar item: filled in the accent while it's selected."""
-    return Glyph(glyph.name, glyph.weight, glyph.color, fill_selected=True)
+    return glyph._with(fill_selected=True)

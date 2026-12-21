@@ -14,6 +14,7 @@ import os
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QImage, QPainter, QPainterPath, QPixmap
+from ui import icons
 
 _CACHE = {}
 _CACHE_MAX = 160
@@ -88,7 +89,6 @@ def placeholder(w, h, radius, dpr):
     if cached is not None:
         return cached
     from PyQt6.QtGui import QColor
-    from qfluentwidgets import FluentIcon as FIF
     pw, ph = device_size(w, h, dpr)
     pix = QPixmap(pw, ph)
     pix.setDevicePixelRatio(dpr)
@@ -103,7 +103,7 @@ def placeholder(w, h, radius, dpr):
     # Drawn at this picture's scale. QIcon.pixmap(n) already multiplies n by the
     # app's scale, so asking for side * dpr made it 1.25x too big, off centre.
     from ui.theme import paint_icon
-    paint_icon(p, FIF.VIDEO.icon(color=QColor("#5c5c5c")), (lw - side) / 2, (lh - side) / 2, side)
+    paint_icon(p, icons.Regular.PLAYER.at(1).icon(color=QColor("#5c5c5c")), (lw - side) / 2, (lh - side) / 2, side)
     p.end()
     _cache_put(key, pix)
     return pix

@@ -84,15 +84,63 @@ def names_of(media):
     return out
 
 
-def meta_words(media):
+WEEK = 7 * 86400
+
+
+def next_airing(media, now=None):
+    """(episode, when it airs) for an airing show's next episode, or None. A
+    page kept from earlier may name one that has aired since: the weekly
+    schedule is followed on to the next one still to come, never past the
+    season's last episode."""
+    import time
+    now = time.time() if now is None else now
+    nxt = media.get("nextAiringEpisode") or {}
+    ep, at = nxt.get("episode"), nxt.get("airingAt")
+    if not isinstance(ep, int) or not isinstance(at, (int, float)) or at <= 0:
+        return None
+    if at <= now:
+        weeks = int((now - at) // WEEK) + 1
+        ep, at = ep + weeks, at + weeks * WEEK
+    total = media.get("episodes")
+    if isinstance(total, int) and total > 0 and ep > total:
+        return None
+    return ep, at
+
+
+def airing_when(at, now=None):
+    """When an episode airs, short, in this PC's time: 'today 18:30',
+    'tomorrow 18:30', 'Sun 18:30' within the week, 'Sat 7 Nov' after."""
+    import datetime
+    import time
+    now = time.time() if now is None else now
+    d = datetime.datetime.fromtimestamp(at)
+    days = (d.date() - datetime.datetime.fromtimestamp(now).date()).days
+    clock = d.strftime("%H:%M")
+    if days <= 0:
+        return f"today {clock}"
+    if days == 1:
+        return f"tomorrow {clock}"
+    if days < 7:
+        return f"{d.strftime('%a')} {clock}"
+    return f"{d.strftime('%a')} {d.day} {d.strftime('%b')}"
+
+
+def meta_words(media, now=None):
     """What the show is, in words, short enough for a card: 'Series, 2023, 28
-    episodes', 'Movie, 2016', 'Airing now, 10 of 24 episodes', 'Series, coming soon'."""
+    episodes', 'Movie, 2016', 'Ep 11 of 24, Sun 18:30' (airing, when AniList
+    says when the next one airs), 'Airing now, 10 of 24 episodes', 'Series,
+    coming soon'."""
     kind = _KINDS.get(media.get("format"), "")
     year = media.get("seasonYear")
     status = media.get("status")
     total = media.get("episodes")
     out_now = ((media.get("nextAiringEpisode") or {}).get("episode") or 1) - 1
     if status == "RELEASING":             # this year's, so no kind or year
+        coming = next_airing(media, now)
+        if coming:
+            ep, at = coming
+            of = f" of {total}" if isinstance(total, int) and total > 0 else ""
+            return f"Ep {ep}{of}, {airing_when(at, now)}"
         if out_now and total:
             return f"Airing now, {out_now} of {total} episodes"
         if out_now:
@@ -186,11 +234,14 @@ def search(query, page=1, request=None):
 SEASONS = ("WINTER", "SPRING", "SUMMER", "FALL")
 TOP = "top"
 BROWSE_TTL = 12 * 3600                  # a page is asked again after this many seconds
+# Raised when _BROWSE_FIELDS changes: a page kept from before lacks the new
+# fields, so it's asked again at once (and shown only if AniList can't be reached).
+BROWSE_VERSION = 2                      # 2: nextAiringEpisode.airingAt (2026-12-21)
 
 _BROWSE_FIELDS = """id format status episodes seasonYear
       title { romaji english }
       coverImage { extraLarge large }
-      nextAiringEpisode { episode }
+      nextAiringEpisode { episode airingAt }
       startDate { year month day }"""
 
 SEASON_QUERY = """query ($page: Int, $season: MediaSeason, $year: Int) {
@@ -243,18 +294,25 @@ def browse(key, page=1, request=None, cache_dir=None, now=None):
     anime, most watched first, or the top anime of all time, highest rated
     first. Each result also carries its AniList record ("media") and whether it
     is out yet ("upcoming"). A page asked within BROWSE_TTL comes from
-    `cache_dir`. Raises SearchError."""
+    `cache_dir`. An older one is asked again, and shown when AniList can't be
+    reached: each result then says when it was saved ("saved_at"). Raises
+    SearchError when there's no page to show."""
     import os
     import time
     now = time.time() if now is None else now
     path = os.path.join(cache_dir, f"browse-{key}-{int(page)}.json") if cache_dir else None
-    data = None
+    data = stale = saved_at = None
     if path and os.path.exists(path):
         try:
             with open(path, encoding="utf-8") as f:
                 kept = json.load(f)
-            if now - float(kept.get("at", 0)) < BROWSE_TTL:
+            at = float(kept.get("at", 0))
+            if not isinstance(kept["page"], dict):
+                raise TypeError("no page")
+            if now - at < BROWSE_TTL and kept.get("v") == BROWSE_VERSION:
                 data = kept["page"]
+            else:
+                stale, saved_at = kept["page"], at
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             data = None
     if data is None:
@@ -273,24 +331,51 @@ def browse(key, page=1, request=None, cache_dir=None, now=None):
             if not isinstance(data, dict):
                 raise TypeError("no page")
         except (ValueError, KeyError, TypeError, AttributeError) as e:
-            raise SearchError("AniList answered with something the app can't read. "
-                              "Try again in a few minutes.") from e
+            if stale is None:
+                raise SearchError("AniList answered with something the app can't read. "
+                                  "Try again in a few minutes.") from e
+            data = None
         except Exception as e:              # utils.arabic_subs.SubsError: unreachable
-            raise SearchError(_problem(e)) from e
+            if stale is None:
+                raise SearchError(_problem(e)) from e
+            data = None
+        if data is None:                    # AniList away: the page saved last time
+            return _browse_results(stale, saved_at)
         if path:
             try:
                 os.makedirs(cache_dir, exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
-                    json.dump({"at": now, "page": data}, f)
+                    json.dump({"at": now, "v": BROWSE_VERSION, "page": data}, f)
             except OSError:
                 pass                        # asked again next time, that's all
+    return _browse_results(data)
+
+
+def _browse_results(data, saved_at=None):
     out = []
     for m in data.get("media") or []:
         if isinstance(m, dict) and m.get("id"):
             found = result(m)
             found["upcoming"] = m.get("status") == "NOT_YET_RELEASED"
+            if saved_at is not None:
+                found["saved_at"] = saved_at
             out.append(found)
     return out, bool((data.get("pageInfo") or {}).get("hasNextPage"))
+
+
+def saved_words(at, now=None):
+    """When a page shown from disk was saved: "Saved 3 hours ago", "Saved
+    yesterday", "Saved 4 days ago"."""
+    import time
+    now = time.time() if now is None else now
+    hours = max(0, now - float(at)) / 3600
+    if hours < 1:
+        return "Saved less than an hour ago"
+    if hours < 24:
+        n = int(hours)
+        return f"Saved {n} hour{'s' if n != 1 else ''} ago"
+    days = int(hours // 24)
+    return "Saved yesterday" if days == 1 else f"Saved {days} days ago"
 
 
 def anilist_id_of(url):

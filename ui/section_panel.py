@@ -8,8 +8,8 @@ cloud row) is flattened -- no card inside a card.
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import IconWidget
+from ui import icons
 
 
 class HintIcon(IconWidget):
@@ -23,7 +23,7 @@ class HintIcon(IconWidget):
         # IconWidget's (icon, parent) form calls self.__init__(parent) itself,
         # which re-entered this one forever: the parent-only form, then the icon.
         super().__init__(parent)
-        self.setIcon(FIF.INFO)
+        self.setIcon(icons.Regular.INFO.at(1))
         self.setFixedSize(14, 14)
         self.setCursor(Qt.CursorShape.WhatsThisCursor)
         self.setText(text)

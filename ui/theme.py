@@ -624,9 +624,13 @@ COMPACT_H = 34
 
 
 def accent_icon(icon):
-    """`icon` (a FluentIcon) drawn in the accent as it is when painted, so it
-    follows Settings > Appearance like the rest: a compact secondary button's
-    sign that it is the item's main action, without a second filled button."""
+    """`icon` (a FluentIcon or ui.icons Glyph) drawn in the accent as it is when
+    painted, so it follows Settings > Appearance like the rest: a compact
+    secondary button's sign that it is the item's main action, without a second
+    filled button."""
+    from ui import icons
+    if isinstance(icon, icons.Glyph):
+        return icon.colored_as(icons.ACCENT)
     from qfluentwidgets.common.icon import ColoredFluentIcon
 
     class _AccentIcon(ColoredFluentIcon):
@@ -685,16 +689,20 @@ def fluent_combo(combo, weight=400):
 def search_glass(edit):
     """The magnifier inside a search field, as the preview's .w-field: 16 px at
     its padding, the text 10 px after it. Drawn, not a button."""
-    from qfluentwidgets import FluentIcon
-    glass = IconView(FluentIcon.SEARCH.icon(color=QColor(FAINT)), 16, edit)
-    glass.move(14, (edit.height() - 16) // 2)
+    from ui import icons
+    glass = IconView(tinted(icons.Regular.SEARCH, FAINT), 18, edit)
+    glass.move(13, (edit.height() - 18) // 2)
     m = edit.textMargins()
     edit.setTextMargins(26, m.top(), m.right(), m.bottom())
     return glass
 
 
 def tinted(icon, color=MUTED):
-    """A qfluentwidgets FluentIcon in one colour, as a QIcon."""
+    """A FluentIcon or ui.icons Glyph in one colour, as a QIcon for an
+    IconView or a drawn area: a Glyph fills exactly the box it's given there."""
+    from ui import icons
+    if isinstance(icon, icons.Glyph):
+        icon = icon.at(1)
     return icon.icon(color=QColor(color))
 
 
@@ -1733,10 +1741,10 @@ def fluent_spin(spin, width=120):
 def fluent_danger(btn, level=0):
     """A qfluentwidgets PushButton for a destructive action (the preview's
     .ghost.danger): coral text and icon, no fill until hovered."""
-    from qfluentwidgets import FluentIcon
+    from ui import icons
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-    btn.setIcon(FluentIcon.DELETE.icon(color=QColor(CORAL)))
+    btn.setIcon(icons.Regular.DELETE.colored_as(CORAL))
     return fluent(btn, lambda: fluent_button_qss("normal", level)
                   + f"PushButton, PushButton:hover, PushButton:pressed {{ color: {CORAL}; }}")
 

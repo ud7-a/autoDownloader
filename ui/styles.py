@@ -2,6 +2,7 @@ import os
 from PyQt6.QtCore import Qt, QRectF
 from PyQt6.QtGui import QPixmap, QPainter, QPen, QColor, QPainterPath
 from utils.config import APP_DIR
+from ui import icons
 
 
 _ROUNDED_CACHE = {}
@@ -33,7 +34,6 @@ def placeholder_poster(w, h, radius=6):
     cached = _ROUNDED_CACHE.get(key)
     if cached is not None:
         return cached
-    from qfluentwidgets import FluentIcon as FIF
     scale = render_scale()
     pix = QPixmap(round(w * scale), round(h * scale))
     pix.setDevicePixelRatio(scale)
@@ -46,7 +46,7 @@ def placeholder_poster(w, h, radius=6):
     side = max(12, round(min(w, h) * 0.36))
     # Drawn at this picture's scale: QIcon.pixmap() made it at the app's, shrunk here.
     from ui.theme import paint_icon
-    paint_icon(p, FIF.VIDEO.icon(color=QColor("#5c5c5c")), (w - side) / 2, (h - side) / 2, side)
+    paint_icon(p, icons.Regular.PLAYER.at(1).icon(color=QColor("#5c5c5c")), (w - side) / 2, (h - side) / 2, side)
     p.end()
     if len(_ROUNDED_CACHE) >= _ROUNDED_CACHE_MAX:
         _ROUNDED_CACHE.pop(next(iter(_ROUNDED_CACHE)))

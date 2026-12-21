@@ -11,11 +11,12 @@ from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QFontMetric
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QBoxLayout, QListWidgetItem
 from qfluentwidgets import (BodyLabel, CaptionLabel, SwitchButton, Slider, SearchLineEdit, ListWidget,
                             SegmentedWidget, ColorPickerButton, PushButton, PrimaryPushButton,
-                            FluentIcon as FIF, isDarkTheme)
+                            isDarkTheme)
 from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
 from utils import mpvnet, sub_style
 from utils.config import app_settings
+from ui import icons
 
 MUTED = (QColor(96, 96, 96), QColor(160, 160, 160))   # (light, dark) theme text
 # The font Crunchyroll's subtitles and the app's Arabic files use: what "each
@@ -443,10 +444,10 @@ class SubtitleStyleSection(QWidget):
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
         bottom.addStretch(1)
-        self.btn_reset = PushButton(FIF.CANCEL, "Reset")
+        self.btn_reset = PushButton(icons.Regular.RESET, "Reset")
         self.btn_reset.setToolTip("Back to the default look (white, black outline, each subtitle's own font)")
         self.btn_reset.clicked.connect(self.reset)
-        self.btn_try = PrimaryPushButton(FIF.PLAY, "Try in mpv.net")
+        self.btn_try = PrimaryPushButton(icons.Regular.PLAY, "Try in mpv.net")
         self.btn_try.setToolTip("Opens your most recent download in mpv.net with this style")
         self.btn_try.clicked.connect(self.try_in_player)
         t.fluent_button(self.btn_reset)

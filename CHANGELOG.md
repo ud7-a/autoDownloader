@@ -26,8 +26,12 @@ See [the release guide](docs/RELEASING.md).
   Anime news instead. That tells you when its season starts, or when a new
   season is on the way. Shows followed there keep a small megaphone on their
   poster.
+- A show airing now says which episode comes next and when, in your PC's
+  time: "Ep 11 of 24, Sun 18:30", or "tomorrow 18:00".
 - Clearing the search box brings the seasons back. Each page is kept for
   12 hours, so switching tabs doesn't ask AniList again.
+- When AniList can't be reached, a tab shows the page it saved last time
+  and says how old it is ("Saved 3 hours ago"), instead of an error.
 - Posters show up fast. This season's are fetched a few seconds after the app
   starts, and the other tabs' while you look at one, so a tab opens with its
   posters (about 0.2 s). Posters not fetched yet load about a third faster
@@ -45,6 +49,8 @@ See [the release guide](docs/RELEASING.md).
   moves when the pointer leaves the poster.
 - Library's icon is now a stack and Video Player's is a screen with a play
   sign. Anime news has a simpler megaphone.
+- Buttons with text, menus, empty pages and What's new use the same new
+  icons, in a lighter weight, so every icon in the app matches.
 
 ### 📐 One layout across every page
 <!-- app: Every page now starts at the same left edge, with the same title, section headings, empty states and button sizes. -->

@@ -20,11 +20,12 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout,
                              QWidget)
 
-from qfluentwidgets import (FluentIcon as FIF, MessageBoxBase, PushButton, SmoothScrollArea,
+from qfluentwidgets import (MessageBoxBase, PushButton, SmoothScrollArea,
                             TransparentPushButton)
 
 from utils import changelog
 from utils.config import APP_VERSION, app_settings, config_lock, save_config
+from ui import icons
 from ui import theme as t
 
 
@@ -47,20 +48,20 @@ TARGETS = (
 # The icon a feature gets where it has no picture, by words in its title (the
 # changelog's emoji are not used: Windows draws them poorly). First match wins.
 ICONS = (
-    ("what's new", FIF.TAG),
-    ("settings", FIF.SETTING),
-    ("anime news", FIF.MEGAPHONE),
-    ("skip opening", FIF.PAGE_RIGHT),         # SKIP_FORWARD draws "30 s"
-    ("free up space", FIF.BROOM),
-    ("video player", FIF.VIDEO),
-    ("library", FIF.LIBRARY),
-    ("witanime", FIF.CLOUD_DOWNLOAD),
-    ("download", FIF.DOWNLOAD),
-    ("notification", FIF.RINGER),
-    ("faster", FIF.SPEED_HIGH),
-    ("look", FIF.PALETTE),
-    ("update", FIF.UPDATE),
-    ("fix", FIF.DEVELOPER_TOOLS),
+    ("what's new", icons.Regular.TAG),
+    ("settings", icons.Regular.SETTINGS),
+    ("anime news", icons.Regular.NEWS),
+    ("skip opening", icons.Regular.SKIP_OPENING),
+    ("free up space", icons.Regular.CLEAN),
+    ("video player", icons.Regular.PLAYER),
+    ("library", icons.Regular.LIBRARY),
+    ("witanime", icons.Regular.TORRENT),
+    ("download", icons.Regular.DOWNLOAD),
+    ("notification", icons.Regular.BELL),
+    ("faster", icons.Regular.FASTER),
+    ("look", icons.Regular.LOOK),
+    ("update", icons.Regular.UPDATE),
+    ("fix", icons.Regular.FIX),
 )
 
 PICTURE_DIR = os.path.join("assets", "whats_new")
@@ -77,7 +78,7 @@ def target_for(title):
 
 def icon_for(title):
     low = (title or "").lower()
-    return next((icon for words, icon in ICONS if words in low), FIF.INFO)
+    return next((icon for words, icon in ICONS if words in low), icons.Regular.INFO)
 
 
 def picture_path(name):
@@ -276,7 +277,7 @@ class FeaturePage(QWidget):
         self.button = None
         if target:
             key, label = target
-            self.button = PushButton(FIF.RIGHT_ARROW, label)
+            self.button = PushButton(icons.Regular.FORWARD, label)
             self.button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.button.setMinimumHeight(40)
             self.button.clicked.connect(lambda: self.show_me.emit(key))
@@ -285,7 +286,7 @@ class FeaturePage(QWidget):
         self.details = None
         self.points = []
         if feature.get("points"):
-            self.details_button = TransparentPushButton(FIF.CHEVRON_RIGHT_MED, "More details")
+            self.details_button = TransparentPushButton(icons.Regular.EXPANDABLE, "More details")
             self.details_button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.details_button.setMinimumHeight(40)
             self.details_button.clicked.connect(self.toggle_details)
@@ -322,7 +323,7 @@ class FeaturePage(QWidget):
         self.details.setVisible(show)
         self.picture.setVisible(not show)
         self.details_button.setText("Fewer details" if show else "More details")
-        self.details_button.setIcon(FIF.CHEVRON_DOWN_MED if show else FIF.CHEVRON_RIGHT_MED)
+        self.details_button.setIcon(icons.Regular.EXPAND if show else icons.Regular.EXPANDABLE)
 
 
 class WhatsNewDialog(MessageBoxBase):
@@ -490,7 +491,7 @@ def offer_to_continue(window, versions, open_tab, start, total, since=None):
     left = total - start
     bar = InfoBar.info("What's new", f"{left} more to see.", isClosable=True,
                        position=InfoBarPosition.BOTTOM, duration=-1, parent=window)
-    button = PushButton(FIF.RIGHT_ARROW, "Continue")
+    button = PushButton(icons.Regular.FORWARD, "Continue")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def resume():

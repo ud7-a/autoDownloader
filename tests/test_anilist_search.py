@@ -487,7 +487,7 @@ class Posters(unittest.TestCase):
         import tempfile
         from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt
         from PyQt6.QtGui import QColor, QImage
-        from ui import search_tab as st
+        from ui import anilist_posters as ap, search_tab as st
         img = QImage(46, 65, QImage.Format.Format_RGB32)
         img.fill(QColor("#336699"))
         data = QByteArray()
@@ -508,10 +508,10 @@ class Posters(unittest.TestCase):
         th = st.AniListSearchThread("frieren", request=request)
         th.cover_loaded.connect(lambda link, im: posters.append((link, im.width())),
                                 Qt.ConnectionType.DirectConnection)
-        with mock.patch.object(st, "_covers_cache_dir", return_value=cache):
+        with mock.patch.object(ap, "_covers_cache_dir", return_value=cache):
             th.run()
             self.assertEqual(8, len(posters))
-            self.assertEqual({st.COVER_TIMEOUT}, set(timeouts))
+            self.assertEqual({ap.COVER_TIMEOUT}, set(timeouts))
             self.assertEqual(400, posters[0][1])                 # scaled for high-DPI cards
             # Second time: from the cache, nothing fetched.
             timeouts.clear()

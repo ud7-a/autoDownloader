@@ -10,11 +10,12 @@ codec are looked for in the next episodes, and in Watchlist downloads
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import (BodyLabel, ComboBox, FluentIcon as FIF, IconWidget,
+from qfluentwidgets import (BodyLabel, ComboBox, IconWidget,
                             IndeterminateProgressRing, MessageBoxBase, PushButton,
                             SmoothScrollArea, SubtitleLabel)
 
 from core.release_names import readable_title, speed_words, without_audio
+from ui import icons
 from ui import theme as t
 
 MUTED = t.MUTED
@@ -148,7 +149,7 @@ class ReleaseRow(QFrame):
         row = QHBoxLayout()
         row.setSpacing(6)
         if arabic:
-            icon = IconWidget(FIF.ACCEPT)
+            icon = IconWidget(icons.CHECK.at(1))
             icon.setFixedSize(12, 12)
             row.addWidget(icon)
         sub = QLabel(text)
@@ -239,9 +240,9 @@ class ReleasePickerDialog(MessageBoxBase):
         self.ring.setFixedSize(22, 22)
         self.state_text = BodyLabel(f"Looking for Ep {ep} on SeaDex, Nyaa and Torrentio...")
         self.state_text.setWordWrap(True)
-        self.retry = PushButton(FIF.SYNC, "Try again")
+        self.retry = PushButton(icons.Regular.REFRESH, "Try again")
         self.retry.hide()
-        self.btn_website = PushButton(FIF.GLOBE, "Download from the website")
+        self.btn_website = PushButton(icons.Regular.WEBSITE, "Download from the website")
         self.btn_website.hide()
         self.btn_website.clicked.connect(self._website)
         state.addWidget(self.ring)

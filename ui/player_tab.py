@@ -8,8 +8,9 @@ from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QG
                              QFrame, QLabel)
 from qfluentwidgets import (StrongBodyLabel, PrimaryPushButton, PushButton,
                             HyperlinkButton, IndeterminateProgressBar, InfoBar, InfoBarPosition,
-                            SmoothScrollArea, SwitchButton, ComboBox, FluentIcon as FIF)
+                            SmoothScrollArea, SwitchButton, ComboBox)
 
+from ui import icons
 from ui import theme as t
 from utils import mpvnet
 from utils.config import app_settings, config_lock, save_config
@@ -230,10 +231,10 @@ class PlayerWidget(QWidget):
         self.lbl_install_line = t.label("", 14, 400, t.MUTED, wrap=True)
         self.lbl_install_line.hide()
 
-        self.btn_recheck = t.fluent_button(PushButton(FIF.SYNC, "Check again"))
-        self.btn_open_player = t.fluent_button(PushButton(FIF.PLAY, "Open mpv.net"))
-        self.btn_install = t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Install with winget"), "primary")
-        self.btn_update = t.fluent_button(PrimaryPushButton(FIF.UPDATE, "Update"), "primary")
+        self.btn_recheck = t.fluent_button(PushButton(icons.Regular.REFRESH, "Check again"))
+        self.btn_open_player = t.fluent_button(PushButton(icons.Regular.PLAY, "Open mpv.net"))
+        self.btn_install = t.fluent_button(PrimaryPushButton(icons.Regular.DOWNLOAD, "Install with winget"), "primary")
+        self.btn_update = t.fluent_button(PrimaryPushButton(icons.Regular.UPDATE, "Update"), "primary")
         self.btn_update.hide()
         self.btn_install.clicked.connect(self.install_mpvnet)
         self.btn_update.clicked.connect(self.update_mpvnet)
@@ -262,15 +263,15 @@ class PlayerWidget(QWidget):
         # Default player for Explorer: register with Windows, then the user
         # confirms in Settings (Windows allows no other way).
         self.lbl_default = t.label("", 14, 400, t.MUTED, wrap=True)
-        self.btn_make_default = t.fluent_button(PushButton(FIF.PIN, "Make it the default"))
+        self.btn_make_default = t.fluent_button(PushButton(icons.Regular.PIN, "Make it the default"))
         self.btn_make_default.setToolTip("One permission prompt; Windows switches .mp4 and .mkv "
                                          "to mpv.net at your next sign-in.")
         self.btn_make_default.clicked.connect(self.make_default_player)
-        self.btn_default_now = t.fluent_button(PushButton(FIF.SETTING, "Set it now"))
+        self.btn_default_now = t.fluent_button(PushButton(icons.Regular.SETTINGS, "Set it now"))
         self.btn_default_now.setToolTip("Opens Windows Settings, to skip waiting for the next sign-in: click .mp4 and "
                                         ".mkv on mpv.net's page and choose \"Set default\".")
         self.btn_default_now.clicked.connect(self._open_default_settings)
-        self.btn_stop_default = t.fluent_button(PushButton(FIF.CANCEL, "Stop managing"))
+        self.btn_stop_default = t.fluent_button(PushButton(icons.Regular.STOP, "Stop managing"))
         self.btn_stop_default.setToolTip("Remove the setting that re-applies mpv.net at every "
                                          "sign-in.")
         self.btn_stop_default.clicked.connect(self.stop_managing_default)
@@ -299,8 +300,8 @@ class PlayerWidget(QWidget):
 
     def _build_shader_card(self):
         self.shader_pill = StatusPill()
-        self.btn_open_config = t.fluent_button(PushButton(FIF.FOLDER, "Open config folder"))
-        self.btn_apply = t.fluent_button(PrimaryPushButton(FIF.BRUSH, "Apply shaders"), "primary")
+        self.btn_open_config = t.fluent_button(PushButton(icons.Regular.FOLDER, "Open config folder"))
+        self.btn_apply = t.fluent_button(PrimaryPushButton(icons.Regular.BRUSH, "Apply shaders"), "primary")
         self.btn_open_config.clicked.connect(self.open_config_folder)
         self.btn_apply.clicked.connect(self.apply_shaders)
         shaders = t.SettingRow("Shaders", "The anime profile needs a strong graphics card. Your "

@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedW
 
 # THE UPGRADE: Fluent Components
 from qfluentwidgets import (PushButton, PrimaryPushButton, ProgressBar, SmoothScrollArea,
-                            IndeterminateProgressRing, FluentIcon as FIF, SpinBox, CheckBox,
+                            IndeterminateProgressRing, SpinBox, CheckBox,
                             InfoBar, InfoBarPosition)
 
 from core.signals import signals
@@ -256,9 +256,9 @@ class ProgressTab(QWidget):
         # before it can be acted on.
         done_btns = QHBoxLayout()
         done_btns.setSpacing(10)
-        self.btn_watch = small_button("Start watching", "primary", FIF.PLAY, height=40)
+        self.btn_watch = small_button("Start watching", "primary", icons.Regular.PLAY, height=40)
         self.btn_watch.clicked.connect(self.watch_requested.emit)
-        self.btn_retry_failed = small_button("", "normal", FIF.SYNC, height=40)
+        self.btn_retry_failed = small_button("", "normal", icons.Regular.REFRESH, height=40)
         self.btn_retry_failed.clicked.connect(
             lambda: self.retry_requested.emit(list(self.shown_failed)))
         done_btns.addWidget(self.btn_watch)
@@ -294,22 +294,22 @@ class ProgressTab(QWidget):
         self.btn_layout = QHBoxLayout()
         self.btn_layout.setSpacing(10)
 
-        self.btn_pause = t.fluent_button(PushButton(FIF.PAUSE, "Stop"))
+        self.btn_pause = t.fluent_button(PushButton(icons.Regular.PAUSE, "Stop"))
         self.btn_pause.setEnabled(False)
         self.btn_pause.clicked.connect(self.pause_task)
 
-        self.btn_resume = t.fluent_button(PrimaryPushButton(FIF.PLAY, "Resume"), "primary")
+        self.btn_resume = t.fluent_button(PrimaryPushButton(icons.Regular.PLAY, "Resume"), "primary")
         self.btn_resume.hide()
         self.btn_resume.clicked.connect(self.resume_task)
         # Destructive: the secondary button with its words in CORAL (the spec's
         # one colour for failures and what can't be undone).
-        self.btn_cancel = PushButton(FIF.CLOSE, "Cancel downloading")
+        self.btn_cancel = PushButton(icons.Regular.CLOSE, "Cancel downloading")
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         t.fluent(self.btn_cancel, lambda: t.fluent_button_qss("normal")
                  + f"PushButton, PushButton:hover, PushButton:pressed {{ color: {t.CORAL}; }}"
                  + f"PushButton:disabled {{ color: {t.FAINT}; }}")
-        self.btn_cancel.setIcon(FIF.CLOSE.icon(color=QColor(t.CORAL)))
+        self.btn_cancel.setIcon(icons.Regular.CLOSE.icon(color=QColor(t.CORAL)))
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self.cancel_task)
 

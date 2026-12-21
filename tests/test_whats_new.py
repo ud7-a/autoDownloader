@@ -273,14 +273,14 @@ class WindowTests(Qt):
         dlg.backButton.click()
         self.assertEqual(1, dlg.current)
 
-    def test_fluent_icons_not_emoji(self):
-        from qfluentwidgets import FluentIcon as FIF
+    def test_drawn_icons_not_emoji(self):
+        from ui import icons
         from ui.whats_new import icon_for
-        self.assertIs(FIF.MEGAPHONE, icon_for("New: Anime news tab"))
-        self.assertIs(FIF.PAGE_RIGHT, icon_for("New: skip openings and endings"))
-        self.assertIs(FIF.TAG, icon_for("New: What's new after an update"))
-        self.assertIs(FIF.DEVELOPER_TOOLS, icon_for("Fixes"))
-        self.assertIs(FIF.INFO, icon_for("Something else"))
+        self.assertIs(icons.Regular.NEWS, icon_for("New: Anime news tab"))
+        self.assertIs(icons.Regular.SKIP_OPENING, icon_for("New: skip openings and endings"))
+        self.assertIs(icons.Regular.TAG, icon_for("New: What's new after an update"))
+        self.assertIs(icons.Regular.FIX, icon_for("Fixes"))
+        self.assertIs(icons.Regular.INFO, icon_for("Something else"))
         from PyQt6.QtWidgets import QLabel
         dlg = self.dialog(self.versions())
         texts = " ".join(lbl.text() for lbl in dlg.findChildren(QLabel))

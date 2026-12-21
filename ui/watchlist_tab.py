@@ -8,7 +8,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 from qfluentwidgets import (PushButton, PrimaryPushButton, SimpleCardWidget, SmoothScrollArea,
-                            ToolButton, FluentIcon as FIF, InfoBar, InfoBarPosition,
+                            ToolButton, InfoBar, InfoBarPosition,
                             IndeterminateProgressRing, MessageBoxBase, SubtitleLabel,
                             BodyLabel, CheckBox, SwitchButton)
 
@@ -930,7 +930,7 @@ class WatchCard(t.HoverRow):
         site.setSpacing(6)
         # A show no site has comes from torrents: it says so instead of a site.
         torrent_only = is_torrent_only(entry)
-        icon = FIF.CLOUD_DOWNLOAD.icon() if torrent_only else site_icon(domain)
+        icon = icons.Regular.TORRENT.at(1).icon() if torrent_only else site_icon(domain)
         favicon = t.IconView(icon, SITE_BADGE_PX)
         site.addWidget(favicon)
         from core.schedule import DAY_LABELS
@@ -955,10 +955,10 @@ class WatchCard(t.HoverRow):
         self.btn_select.setToolTip("Pick which of the new episodes to download")
         self.btn_select.clicked.connect(lambda: self.select_episodes.emit(self.url))
         acts.addWidget(self.btn_select)
-        self.btn_download = t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Download new"), "primary")
+        self.btn_download = t.fluent_button(PrimaryPushButton(icons.Regular.DOWNLOAD, "Download new"), "primary")
         self.btn_download.clicked.connect(lambda: self.download_new.emit(self.url))
         acts.addWidget(self.btn_download)
-        self.btn_check = t.fluent_button(PushButton(FIF.SYNC, "Check"), level=3)
+        self.btn_check = t.fluent_button(PushButton(icons.Regular.REFRESH, "Check"), level=3)
         self.btn_check.setToolTip("Look for new episodes of this anime now")
         self.btn_check.clicked.connect(lambda: self.check_one.emit(self.url))
         acts.addWidget(self.btn_check)
@@ -973,11 +973,11 @@ class WatchCard(t.HoverRow):
     def _menu(self, anchor):
         from qfluentwidgets import Action, RoundMenu
         menu = RoundMenu(parent=self)
-        check = Action(FIF.SYNC, "Check now")
+        check = Action(icons.Regular.REFRESH, "Check now")
         check.triggered.connect(lambda: self.check_one.emit(self.url))
         menu.addAction(check)
         menu.addSeparator()
-        stop = Action(FIF.DELETE, "Stop following")
+        stop = Action(icons.Regular.DELETE, "Stop following")
         stop.triggered.connect(lambda: self.remove_one.emit(self.url))
         menu.addAction(stop)
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
@@ -1065,11 +1065,11 @@ class WatchlistWidget(QWidget):
         self.spinner.hide()
         header.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignBottom)
         # Filled, as Anime news' "Check now": the same kind of button on both pages.
-        self.btn_check_all = t.fluent_button(PushButton(FIF.SYNC, "Check all now"))
+        self.btn_check_all = t.fluent_button(PushButton(icons.Regular.REFRESH, "Check all now"))
         self.btn_check_all.setToolTip("Check every followed anime, not just the ones airing today")
         self.btn_check_all.clicked.connect(self.check_all)
         header.addWidget(self.btn_check_all, 0, Qt.AlignmentFlag.AlignBottom)
-        self.btn_download_all = t.fluent_button(PrimaryPushButton(FIF.DOWNLOAD, "Download all new"),
+        self.btn_download_all = t.fluent_button(PrimaryPushButton(icons.Regular.DOWNLOAD, "Download all new"),
                                                 "primary")
         self.btn_download_all.setToolTip("Download the new episodes of every followed anime, one after another")
         self.btn_download_all.clicked.connect(self.download_all_new)
@@ -1104,9 +1104,9 @@ class WatchlistWidget(QWidget):
         # Nothing followed: the app's one empty state (theme.EmptyState), its
         # action straight to Search. The header's actions hide meanwhile: there
         # is nothing to check or download.
-        btn_find = t.fluent_button(PushButton(FIF.SEARCH, "Find anime"))
+        btn_find = t.fluent_button(PushButton(icons.Regular.SEARCH, "Find anime"))
         btn_find.clicked.connect(self.search_requested.emit)
-        self.empty_sheet = t.EmptyState(FIF.HEART, "You're not following any anime yet",
+        self.empty_sheet = t.EmptyState(icons.Regular.HEART, "You're not following any anime yet",
                                         "Load an anime in Search and press its heart.",
                                         btn_find)
         self.empty = self.empty_sheet.hint

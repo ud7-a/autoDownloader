@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDia
 
 # THE UPGRADE: We are using Fluent Widgets for everything!
 from qfluentwidgets import (PushButton, LineEdit, CheckBox,
-                            ComboBox, Slider, SmoothScrollArea, SpinBox, FluentIcon as FIF, ToolButton,
+                            ComboBox, Slider, SmoothScrollArea, SpinBox, ToolButton,
                             InfoBar, InfoBarPosition)
 
 from utils.config import app_settings, sites_data, save_config, config_lock
@@ -344,7 +344,7 @@ class EpisodeRangePicker(QWidget):
 
         # Rides at the end of the last range (moved there as ranges come and go),
         # not on a row of its own under them.
-        self.btn_add = t.make_button("Add range", "normal", FIF.ADD)
+        self.btn_add = t.make_button("Add range", "normal", icons.Regular.ADD)
         self.btn_add.setParent(self)
         self.btn_add.clicked.connect(self._on_add_clicked)
 
@@ -373,7 +373,7 @@ class EpisodeRangePicker(QWidget):
         sp_from.valueChanged.connect(self.changed.emit)
         sp_to.valueChanged.connect(self.changed.emit)
 
-        btn_rm = t.make_button("", "normal", FIF.CLOSE,
+        btn_rm = t.make_button("", "normal", icons.Regular.CLOSE,
                                extra="QPushButton { padding: 0; }")    # the icon centred in 40 x 40
         btn_rm.setFixedSize(40, 40)
         btn_rm.setToolTip("Remove this range")
@@ -703,7 +703,7 @@ class DownloaderWidget(QWidget):
         self._day_timer.timeout.connect(self._new_day)
         self._arm_day_timer()
 
-        self.btn_profile = PushButton(FIF.GLOBE, "Open the app's browser", self)
+        self.btn_profile = PushButton(icons.Regular.WEBSITE, "Open the app's browser", self)
         self.btn_profile.setToolTip("For site logins and browser extensions: the website downloads "
                                     "use this browser's profile.")
         self.btn_profile.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -718,7 +718,7 @@ class DownloaderWidget(QWidget):
         self.txt_dir.setText(app_settings.get("download_dir", r"C:\Downloads"))
         self.txt_dir.setReadOnly(True)
         
-        btn_browse_dir = PushButton(FIF.FOLDER, "Browse")
+        btn_browse_dir = PushButton(icons.Regular.FOLDER, "Browse")
         btn_browse_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_browse_dir.setMinimumWidth(105)
         btn_browse_dir.clicked.connect(self.browse_folder)
@@ -750,7 +750,7 @@ class DownloaderWidget(QWidget):
         self.combo_site.currentTextChanged.connect(self.on_site_select)
         site_row.addWidget(self.combo_site, 1)
 
-        self.btn_goto_profiles = t.make_button("Create Profile", "normal", FIF.ADD)
+        self.btn_goto_profiles = t.make_button("Create Profile", "normal", icons.Regular.ADD)
         self.btn_goto_profiles.setToolTip("Open Profile Manager to add a website profile")
         self.btn_goto_profiles.clicked.connect(self.goto_profiles_signal.emit)
         self.btn_goto_profiles.hide()
@@ -854,13 +854,13 @@ class DownloaderWidget(QWidget):
         self.combo_sound.setFixedHeight(40)
         sound_layout.addWidget(self.combo_sound, 1) 
         
-        self.btn_play_sound = PushButton(FIF.PLAY, "Play")
+        self.btn_play_sound = PushButton(icons.Regular.PLAY, "Play")
         self.btn_play_sound.setFixedHeight(40)
         self.btn_play_sound.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_play_sound.clicked.connect(self.preview_sound)
         sound_layout.addWidget(self.btn_play_sound)
         
-        self.btn_add_sound = PushButton(FIF.ADD, "Add Sound")
+        self.btn_add_sound = PushButton(icons.Regular.ADD, "Add Sound")
         self.btn_add_sound.setFixedHeight(40)
         self.btn_add_sound.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_add_sound.clicked.connect(self.browse_custom_sound)
@@ -976,7 +976,7 @@ class DownloaderWidget(QWidget):
         field.setContentsMargins(16, 0, 16, 0)
         self.lbl_saving_to = t.Elided("", 14, 500, t.TEXT, mode=Qt.TextElideMode.ElideMiddle)
         field.addWidget(self.lbl_saving_to)
-        btn_change_dir = t.make_button("Browse", "normal", FIF.FOLDER)
+        btn_change_dir = t.make_button("Browse", "normal", icons.Regular.FOLDER)
         btn_change_dir.setToolTip("Choose another download folder")
         btn_change_dir.clicked.connect(self.browse_folder)
         where_row = QHBoxLayout()
@@ -990,7 +990,7 @@ class DownloaderWidget(QWidget):
 
         # The page's one action, with what it will do beside it: which episodes
         # (or what's wrong with the choice) and where from.
-        self.btn_start = t.make_button("Start download", "primary", FIF.DOWNLOAD)
+        self.btn_start = t.make_button("Start download", "primary", icons.Regular.DOWNLOAD)
         self.btn_start.clicked.connect(lambda: self.start_task())   # not clicked's `checked`
         self.lbl_ep_feedback = QLabel("")
         self.lbl_ep_feedback.setWordWrap(True)

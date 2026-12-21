@@ -9,8 +9,8 @@ import math
 from PyQt6.QtCore import Qt, QRectF, QSize, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QInputDevice, QPainter, QPen
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy
-from qfluentwidgets import (SmoothScrollArea, LineEdit, PushButton, FluentIcon as FIF,
-                            themeColor, getFont)
+from qfluentwidgets import (SmoothScrollArea, LineEdit, PushButton, themeColor, getFont)
+from ui import icons
 
 CELL_W = 54     # minimum; cells stretch to fill the row
 CELL_H = 30
@@ -258,9 +258,9 @@ class EpisodePicker(QWidget):
         self.lbl_summary.setStyleSheet("color: #dddddd;")
         top.addWidget(self.lbl_summary, 1)
         top.setSpacing(8)
-        self.btn_all = PushButton(FIF.ACCEPT, "All")
+        self.btn_all = PushButton(icons.Regular.CHECK, "All")
         self.btn_all.setToolTip("Keep every episode")
-        self.btn_none = PushButton(FIF.REMOVE, "None")
+        self.btn_none = PushButton(icons.Regular.NONE, "None")
         self.btn_none.setToolTip("Skip every episode")
         for btn in (self.btn_all, self.btn_none):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -47,6 +47,28 @@ class Seasons(unittest.TestCase):
             {"format": "MOVIE", "status": "NOT_YET_RELEASED", "startDate": {"month": 5}}))
         self.assertEqual("Series, coming soon", meta_words({"format": "TV", "status": "NOT_YET_RELEASED"}))
 
+    def test_an_airing_show_says_when_its_next_episode_airs(self):
+        from core import anilist_search as al
+        now = datetime.datetime(2026, 12, 21, 12, 0).timestamp()           # a Monday, noon
+        at = datetime.datetime(2026, 12, 27, 18, 30).timestamp()           # Sunday evening
+        airing = {"format": "TV", "status": "RELEASING", "episodes": 24,
+                  "nextAiringEpisode": {"episode": 11, "airingAt": at}}
+        self.assertEqual("Ep 11 of 24, Sun 18:30", al.meta_words(airing, now=now))
+        self.assertEqual("Ep 11, Sun 18:30", al.meta_words(dict(airing, episodes=None), now=now))
+        self.assertEqual("today 18:30", al.airing_when(at, now=at - 3600))
+        self.assertEqual("tomorrow 18:30", al.airing_when(at, now=at - 86400))
+        self.assertEqual("Sun 27 Dec", al.airing_when(at, now=at - 9 * 86400))
+        # A page kept from before it aired: the week after, the episode after.
+        self.assertEqual((12, at + al.WEEK), al.next_airing(airing, now=at + 60))
+        self.assertEqual((13, at + 2 * al.WEEK), al.next_airing(airing, now=at + al.WEEK + 60))
+        # Never past the last episode: then what's out, as before.
+        last = dict(airing, episodes=11)
+        self.assertIsNone(al.next_airing(last, now=at + 60))
+        self.assertEqual("Airing now, 10 of 11 episodes", al.meta_words(last, now=at + 60))
+        # No time from AniList: as before.
+        self.assertEqual("Airing now, 10 of 24 episodes",
+                         al.meta_words(dict(airing, nextAiringEpisode={"episode": 11}), now=now))
+
     def test_the_heading_says_which_page_it_is(self):
         from ui.search_tab import browse_heading
         self.assertEqual(("Airing now", "Fall 2026, most watched first"), browse_heading("FALL-2026", "FALL-2026"))
@@ -99,14 +121,56 @@ class Browse(unittest.TestCase):
         self.assertEqual(first[0]["id"], again[0]["id"])
         al.browse("FALL-2026", 2, request=request, cache_dir=self.cache, now=1001)     # another page: asked
         self.assertEqual(2, len(calls))
-        later, _ = al.browse("FALL-2026", 1, request=request, cache_dir=self.cache, now=1000 + al.BROWSE_TTL + 1)
+        later_at = 1000 + al.BROWSE_TTL + 1
+        later, _ = al.browse("FALL-2026", 1, request=request, cache_dir=self.cache, now=later_at)
         self.assertEqual(3, len(calls))
         self.assertEqual(3, later[0]["id"])
+        # A page kept by an older app (fewer fields) is asked again at once.
+        with open(os.path.join(self.cache, "browse-FALL-2026-1.json"), "w") as f:
+            json.dump({"at": later_at, "page": {"media": [media(99)]}}, f)
+        newer, _ = al.browse("FALL-2026", 1, request=request, cache_dir=self.cache, now=later_at + 1)
+        self.assertEqual(4, len(calls))
+        self.assertEqual(4, newer[0]["id"])
         # A broken cache file is asked again, not an error.
         with open(os.path.join(self.cache, "browse-top-1.json"), "w") as f:
             f.write("{not json")
         al.browse(al.TOP, 1, request=request, cache_dir=self.cache, now=5000)
-        self.assertEqual(4, len(calls))
+        self.assertEqual(5, len(calls))
+
+    def test_the_page_saved_last_time_when_anilist_cant_be_reached(self):
+        from core import anilist_search as al
+        from utils.arabic_subs import SubsError
+
+        def down(*a, **k):
+            raise SubsError("URLError")
+        al.browse("FALL-2026", 1, request=lambda *a, **k: answer([media(7)], True), cache_dir=self.cache, now=1000)
+        later = 1000 + al.BROWSE_TTL + 3 * 3600
+        results, more = al.browse("FALL-2026", 1, request=down, cache_dir=self.cache, now=later)
+        self.assertEqual([7], [r["id"] for r in results])
+        self.assertTrue(more)
+        self.assertEqual(1000, results[0]["saved_at"])
+        # Back again: asked, and fresh.
+        fresh, _ = al.browse("FALL-2026", 1, request=lambda *a, **k: answer([media(8)]), cache_dir=self.cache,
+                             now=later)
+        self.assertEqual([8], [r["id"] for r in fresh])
+        self.assertNotIn("saved_at", fresh[0])
+        # Nothing saved, or what was saved is broken: the problem, as before.
+        with self.assertRaises(al.SearchError):
+            al.browse("FALL-2026", 2, request=down, cache_dir=self.cache, now=later)
+        with open(os.path.join(self.cache, "browse-top-1.json"), "w") as f:
+            json.dump({"at": 1, "page": "nope"}, f)
+        with self.assertRaises(al.SearchError):
+            al.browse(al.TOP, 1, request=down, cache_dir=self.cache, now=later)
+        with self.assertRaises(al.SearchError):           # unreadable answer, nothing saved
+            al.browse("SPRING-2026", 1, request=lambda *a, **k: b"<html>", cache_dir=self.cache, now=later)
+
+    def test_how_long_ago_it_was_saved(self):
+        from core.anilist_search import saved_words
+        self.assertEqual("Saved less than an hour ago", saved_words(0, now=1800))
+        self.assertEqual("Saved 1 hour ago", saved_words(0, now=3600))
+        self.assertEqual("Saved 13 hours ago", saved_words(0, now=13.5 * 3600))
+        self.assertEqual("Saved yesterday", saved_words(0, now=30 * 3600))
+        self.assertEqual("Saved 4 days ago", saved_words(0, now=4 * 86400 + 5))
 
     def test_problems_say_what_to_do(self):
         from core import anilist_search as al
@@ -170,6 +234,22 @@ class Page(unittest.TestCase):
         self.assertEqual("Airing now", w.lbl_status.text())
         self.assertEqual(3, len(w._cards))
         self.assertFalse(w.browse_tabs.isHidden())
+
+    def test_a_saved_page_says_so(self):
+        from core import anilist_search as al
+        w = self.page()
+        real = al.browse.side_effect
+
+        def saved(key, page=1, request=None, cache_dir=None, now=None):
+            results, more = real(key, page, request, cache_dir, now)
+            for r in results:
+                r["saved_at"] = 0
+            return results, more
+        al.browse.side_effect = saved
+        w.show_browse()
+        self.assertEqual("Airing now", w.lbl_status.text())
+        self.assertIn("AniList can't be reached right now", w.lbl_query.text())
+        self.assertTrue(w.lbl_query.text().startswith("Saved "))
 
     def test_a_tab_and_the_pages(self):
         from core import anilist_search as al
@@ -318,7 +398,7 @@ class Posters(unittest.TestCase):
         return bytes(buf.data())
 
     def test_a_poster_is_kept_whole_and_read_back(self):
-        from ui.search_tab import cached_cover
+        from ui.anilist_posters import cached_cover
         fetched = []
         fetch = lambda url, timeout=None: fetched.append(url) or self.png()   # noqa: E731
         img = cached_cover("https://s4.anilist.co/a.png", self.cache, fetch)
@@ -336,7 +416,7 @@ class Posters(unittest.TestCase):
         self.assertEqual(1, len(os.listdir(self.cache)))
 
     def test_the_tabs_ahead_are_fetched_into_the_caches(self):
-        from ui import search_tab as st
+        from ui import anilist_posters as ap, search_tab as st
         items = [media(i, coverImage={"extraLarge": f"https://s4.anilist.co/{i}.png", "large": ""})
                  for i in (1, 2, 3)]
         posters = []
@@ -346,7 +426,7 @@ class Posters(unittest.TestCase):
                 return answer(items)
             posters.append(url)
             return self.png()
-        with mock.patch.object(st, "_covers_cache_dir", return_value=self.cache):
+        with mock.patch.object(ap, "_covers_cache_dir", return_value=self.cache):
             st.BrowseWarmThread(["WINTER-2027", "top"], request=request).run()
             self.assertEqual(3, len(posters))                   # the same posters on both pages
             self.assertTrue(os.path.exists(os.path.join(self.cache, "browse-WINTER-2027-1.json")))
@@ -361,7 +441,7 @@ class Posters(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.cache, "browse-SPRING-2027-1.json")))
 
     def test_posters_share_an_open_connection(self):
-        from ui import search_tab as st
+        from ui import anilist_posters as ap
         made = []
 
         class Conn:
@@ -380,25 +460,25 @@ class Posters(unittest.TestCase):
 
             def close(self):
                 self.closed = True
-        st._cover_conns.__dict__.clear()
-        self.addCleanup(st._cover_conns.__dict__.clear)
+        ap._cover_conns.__dict__.clear()
+        self.addCleanup(ap._cover_conns.__dict__.clear)
         with mock.patch("http.client.HTTPSConnection", Conn), \
                 mock.patch("core.anilist_search._request", return_value=b"followed") as plain:
-            self.assertEqual(b"img:/a.png", st._cover_bytes("https://s4.anilist.co/a.png"))
-            self.assertEqual(b"img:/b.png?x=1", st._cover_bytes("https://s4.anilist.co/b.png?x=1"))
+            self.assertEqual(b"img:/a.png", ap._cover_bytes("https://s4.anilist.co/a.png"))
+            self.assertEqual(b"img:/b.png?x=1", ap._cover_bytes("https://s4.anilist.co/b.png?x=1"))
             self.assertEqual(1, len(made))                      # one connection for both
             # A redirect goes through the usual request, which follows it.
-            self.assertEqual(b"followed", st._cover_bytes("https://s4.anilist.co/moved.png"))
+            self.assertEqual(b"followed", ap._cover_bytes("https://s4.anilist.co/moved.png"))
             # The server closed the kept connection: once more on a new one.
             made[0].sent.append("/drop")
-            self.assertEqual(b"img:/c.png", st._cover_bytes("https://s4.anilist.co/c.png"))
+            self.assertEqual(b"img:/c.png", ap._cover_bytes("https://s4.anilist.co/c.png"))
             self.assertTrue(made[0].closed)
             self.assertEqual(2, len(made))
             # A new connection that fails: said, not tried again.
             made[1].sent.append("/drop")
             with mock.patch.object(Conn, "request", side_effect=OSError("unreachable")):
                 with self.assertRaises(OSError):
-                    st._cover_bytes("https://other.host/x.png")
+                    ap._cover_bytes("https://other.host/x.png")
             plain.assert_called_once()
 
 
