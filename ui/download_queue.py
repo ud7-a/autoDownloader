@@ -31,6 +31,7 @@ from utils.naming import safe_folder_name
 _log = _get_log(__name__)
 
 SETTING = "download_queue"
+FAILED_SETTING = "failed_downloads"
 # Read from Settings when the download starts, not when it was queued -- and the
 # webhook must not land in the settings file in the clear.
 PREFS = ("headless", "webhook", "selected_sound", "volume", "concurrency")
@@ -86,6 +87,10 @@ class Finished:
         self.failed = sorted(set(report.get("failed") or []) & set(self.episodes))
         self.cancelled = sorted((set(report.get("cancelled") or []) & set(self.episodes))
                                 - set(self.failed))
+
+    def saved(self):
+        return {"item": to_saved([self.item])[0], "episodes": self.episodes, "failed": self.failed,
+                "cancelled": self.cancelled, "folder": self.folder}
 
     @property
     def got(self):
@@ -184,12 +189,37 @@ class DownloadQueue(QObject):
     def _on_report(self, report):
         item = self.running_item or manual_item(self.downloader.last_download_params or {})
         run = Finished(item, report, getattr(self.downloader, "last_download_folder", ""))
+        # What failed is kept in "failed_downloads": not offered as unfinished too.
+        with config_lock:
+            app_settings.pop("unfinished_session", None)
+            save_config()
         if run.got or run.failed:                # not when every episode was cancelled
             self._record(run)
 
     def _record(self, run):
         self.result = run
         self.finished.append(run)
+        self._finished_did_change()
+
+    def _finished_did_change(self):
+        saved = [run.saved() for run in self.failures()]
+        with config_lock:
+            if saved != (app_settings.get(FAILED_SETTING) or []):
+                app_settings[FAILED_SETTING] = saved
+                save_config()
+        self.finished_changed.emit()
+
+    def restore_failures(self):
+        """What failed before the app was closed, not seen since."""
+        for raw in app_settings.get(FAILED_SETTING) or []:
+            try:
+                item = from_saved([raw["item"]])[0]
+                run = Finished(item, raw, str(raw.get("folder") or ""))
+            except Exception:
+                _log.warning("A failed download in the settings couldn't be read")
+                continue
+            if run.failed:
+                self.finished.append(run)
         self.finished_changed.emit()
 
     # -- the runs that have ended
@@ -199,12 +229,12 @@ class DownloadQueue(QObject):
 
     def dismiss(self, run):
         self.finished = [r for r in self.finished if r is not run]
-        self.finished_changed.emit()
+        self._finished_did_change()
 
     def clear_finished(self):
         if self.finished:
             self.finished = []
-            self.finished_changed.emit()
+            self._finished_did_change()
 
     def retry(self, run, episodes=None):
         """Download the episodes of `run` that failed (or `episodes`) once more:
@@ -217,7 +247,7 @@ class DownloadQueue(QObject):
         run.failed = [e for e in run.failed if e not in again]
         run.cancelled = [e for e in run.cancelled if e not in again]
         if run.got or run.failed:
-            self.finished_changed.emit()
+            self._finished_did_change()
         else:
             self.dismiss(run)
         self.start_next()

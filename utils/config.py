@@ -48,6 +48,7 @@ app_settings = {
     # Auto-tune how many episodes download at once from measured speed; the
     # "concurrency" value above stays as the manual setting and the starting point.
     "concurrency_auto": True,
+    "concurrency": 3,
     # Ids of one-time profile migrations already applied (see _PROFILE_MIGRATIONS).
     "migrations_done": [],
     # Windows notifications for finished downloads and new episodes (ui/notifier.py).
@@ -103,6 +104,16 @@ app_settings = {
     "library_hotkey_target": "",
     "play_next_hotkey": "",
     "play_next_hotkey_target": "",
+    # Library > Free up space (utils/storage.py): how many watched episodes to keep
+    # (0: off), and whether the others skip the Recycle Bin.
+    "cleanup_keep": 0,
+    "cleanup_permanent": False,
+    # Episodes open in mpv.net (utils/mpvnet.py), and when its update was last looked for.
+    "play_in_mpvnet": True,
+    "mpvnet_update_checked": 0,
+    # Downloads with episodes that failed, until seen on Active Tasks: the PC may
+    # be shut down when the queue ends (ui/when_done.py).
+    "failed_downloads": [],
     # Downloads waiting behind the running one (ui/download_queue.py), kept so a
     # close or crash doesn't lose them: the resume prompt offers them again.
     "download_queue": [],

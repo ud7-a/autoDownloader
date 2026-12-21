@@ -122,11 +122,11 @@ class QueueRow(QWidget):
         keep = self.btn_up.sizePolicy()
         keep.setRetainSizeWhenHidden(True)       # the first row's Remove stays in the column
         self.btn_up.setSizePolicy(keep)
-        self.btn_up.setVisible(not first)
         self.btn_remove = tool(icons.Regular.CLOSE, "Remove from the queue")
         acts.addWidget(self.btn_up)
         acts.addWidget(self.btn_remove)
         lay.addLayout(acts)
+        self.btn_up.setVisible(not first)         # in its row by now, or it is a window
 
 
 def result_words(run):
@@ -167,8 +167,8 @@ class FinishedRow(QWidget):
         words.addStretch(1)
         lay.addLayout(words, 1)
         self.btn_retry = t.fluent_button(PushButton("Try again"), height=t.COMPACT_H)
+        lay.addWidget(self.btn_retry)             # first: shown without a parent it is a window
         self.btn_retry.setVisible(bool(run.failed))
-        lay.addWidget(self.btn_retry)
         self.btn_dismiss = tool(icons.Regular.CLOSE, "Remove from this list")
         lay.addWidget(self.btn_dismiss)
 

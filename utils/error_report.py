@@ -138,7 +138,11 @@ def install(app_dir):
     threading.excepthook = _thread_excepthook
     try:
         # A hard crash (access violation, abort) can't run Python code afterwards,
-        # but faulthandler, living in C, still writes every thread's stack.
+        # but faulthandler, living in C, still writes the crashing thread's stack.
+        # That thread's only: it also fires on exceptions a library handles itself
+        # (mpv's Lua throws some while openings are looked for), and reading the
+        # other threads' stacks while they run crashed the app right there
+        # (an access violation in the middle of a dump, 2026-12-22).
         native_path = os.path.join(app_dir, NATIVE_NAME)
         # One line per launch adds up; trim it here, before faulthandler holds it open.
         if os.path.exists(native_path) and os.path.getsize(native_path) > MAX_BYTES:
@@ -149,7 +153,7 @@ def install(app_dir):
         _native = open(native_path, "a", encoding="utf-8", buffering=1)
         _native.write(f"--- session started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}, "
                       f"version {_version()}; a stack below this line means it crashed ---\n")
-        faulthandler.enable(file=_native, all_threads=True)
+        faulthandler.enable(file=_native, all_threads=False)
     except Exception:
         _native = None
     return True

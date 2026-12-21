@@ -31,6 +31,13 @@ See [the release guide](docs/RELEASING.md).
   the result, and a run in which every episode failed left nothing to retry.
 - The PC no longer goes to sleep by itself while something downloads or waits
   its turn. The screen still turns off, and it may sleep while paused.
+- "When everything is done" on Active Tasks: put the PC to sleep or shut it down
+  once every download has ended. A one-minute countdown comes first, and the
+  choice is for that time only.
+- Episodes that failed are remembered when the app closes, and Active Tasks
+  offers them again at the next start.
+- Settings that were forgotten at every restart are kept: Free up space in the
+  Library, how many downloads run at once, and opening episodes in mpv.net.
 - The disk space check counts everything still to download before the one you
   add. Watchlist and Discord downloads that may not fit now say so.
 - A profile that is downloading or waiting can't be renamed or deleted, and the

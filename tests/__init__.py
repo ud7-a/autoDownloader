@@ -114,8 +114,15 @@ def dispose_window(w):
         timer.stop()
     # qfluentwidgets keeps one page history for the whole process: closing a page
     # in the next test's window looked it up in this one, deleted by then.
+    # Again once it is deleted: until then it hears the app's signals, and a
+    # download starting in the next test opened its page here too.
     from qfluentwidgets.common.router import qrouter
-    qrouter.stackHistories.pop(w.stackedWidget, None)
-    qrouter.history = [i for i in qrouter.history if i.stacked is not w.stackedWidget]
+    stack = w.stackedWidget
+
+    def forget(*_args):
+        qrouter.stackHistories.pop(stack, None)
+        qrouter.history = [i for i in qrouter.history if i.stacked is not stack]
+    forget()
+    stack.destroyed.connect(forget)
     w.hide()
     w.deleteLater()

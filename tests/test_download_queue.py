@@ -313,6 +313,68 @@ class Ended(QueueCase):
         self.assertEqual(0, self.q.space_needed("C:\\x")[0][2])
 
 
+class FailuresKept(QueueCase):
+    """The PC may be shut down when the queue ends: what failed is saved."""
+
+    def test_saved_until_dismissed_and_read_back(self):
+        import json
+        prefer = {"res": "1080p"}
+        self.q.add([watch("a", "1-3", prefer)])
+        self.q.start_next()
+        self.settle()
+        self.settings["unfinished_session"] = {"episodes": [2]}
+        self.dl.last_download_folder = "C:\\x\\a"
+        self.signals.run_report.emit({"profile": "a", "episodes": [1, 2, 3], "failed": [2], "cancelled": [3]})
+        self.assertNotIn("unfinished_session", self.settings)     # not offered twice
+        saved = json.loads(json.dumps(self.settings["failed_downloads"]))
+        self.settings["failed_downloads"] = saved + [{"item": None}, 4]
+        later = self.dq.DownloadQueue(self.dl)
+        self.addCleanup(later.deleteLater)
+        later.restore_failures()
+        (run,) = later.failures()
+        self.assertEqual(("a", [1], [2], [3], "C:\\x\\a", prefer),
+                         (run.title, run.got, run.failed, run.cancelled, run.folder, run.item[5]))
+        later.clear_finished()
+        self.assertEqual([], self.settings["failed_downloads"])
+
+    def test_a_run_without_failures_isnt_saved(self):
+        self.signals.run_report.emit({"profile": "a", "episodes": [1], "failed": [], "cancelled": []})
+        self.assertEqual(1, len(self.q.finished))
+        self.assertFalse(self.settings.get("failed_downloads"))
+
+    def test_the_webhook_isnt_saved(self):
+        import json
+        self.q.running_item = self.dq.manual_item(params("Mine", (1,)))
+        self.signals.run_report.emit({"profile": "Mine", "episodes": [1], "failed": [1], "cancelled": []})
+        self.assertNotIn("secret", json.dumps(self.settings["failed_downloads"]))
+
+
+class Power(unittest.TestCase):
+    def test_never_for_real_here(self):
+        from utils import power
+        with mock.patch.object(power, "_sleep") as sleep, mock.patch.object(power, "_shut_down") as down:
+            self.assertTrue(power.go(power.SLEEP) and power.go(power.SHUT_DOWN))
+            sleep.assert_not_called()
+            down.assert_not_called()
+
+    def test_for_real_only_what_was_asked(self):
+        from utils import power
+        with mock.patch.object(power.config, "IS_ISOLATED", False), \
+                mock.patch.object(power, "_sleep", return_value=True) as sleep, \
+                mock.patch.object(power, "_shut_down", side_effect=OSError) as down:
+            self.assertFalse(power.go(power.NOTHING))
+            self.assertTrue(power.go(power.SLEEP))
+            down.assert_not_called()
+            self.assertFalse(power.go(power.SHUT_DOWN))          # refused: said, no crash
+            sleep.assert_called_once()
+
+    def test_other_programs_arent_forced_closed(self):
+        from utils import power
+        with mock.patch.object(power.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertTrue(power._shut_down())
+        self.assertEqual(["/s", "/t", "0"], run.call_args.args[0][1:])
+
+
 class KeepAwake(unittest.TestCase):
     def test_asks_windows_once_and_lets_go(self):
         from utils import keep_awake
@@ -524,6 +586,7 @@ class WindowWhileDownloading(unittest.TestCase):
         self.addCleanup(dispose_window, self.w)
         self.addCleanup(signals.task_cancelled.emit)
         self.addCleanup(self.w.queue.clear)
+        self.addCleanup(self.w.queue.clear_finished)
         self.w._build_tabs()
         self.dl = self.w.downloader_interface
         self.dl.last_download_params = params("Show", (1,))
@@ -601,6 +664,70 @@ class WindowWhileDownloading(unittest.TestCase):
                 mock.patch("ui.app_window._episode_files", return_value={1: "f", 2: ""}):
             self.w.on_start_watching()
         self.assertEqual(("C:\\old", [1, 2]), (play.call_args.args[0], play.call_args.args[2]))
+
+    def finish(self, failed=()):
+        with mock.patch.object(self.w.notifier, "notify"):
+            self.signals.run_report.emit({"profile": "Show", "episodes": [1, 2], "failed": list(failed),
+                                          "cancelled": []})
+        self.signals.task_finished.emit(list(failed))
+
+    def test_shuts_down_once_everything_has_ended(self):
+        from utils import keep_awake, power
+        when_done = self.w.progress_interface.when_done
+        with mock.patch.object(power, "go", return_value=True) as go:
+            self.finish()
+            self.assertIsNone(self.w._countdown)                 # nothing was chosen
+            self.signals.task_started.emit()
+            when_done.choose(power.SHUT_DOWN)
+            self.w.queue.items = [watch("next")]                 # one still waits
+            self.finish()
+            self.assertIsNone(self.w._countdown)
+            self.w.queue.items = []
+            self.signals.task_started.emit()
+            self.finish([2])
+            box = self.w._countdown
+            self.assertEqual("Shutting down in 60 seconds", box.heading.text())
+            self.assertTrue(keep_awake.held())                   # or the PC sleeps first
+            go.assert_not_called()
+            box.left = 1
+            box._tick()
+            self.settle(400)
+            go.assert_called_once_with(power.SHUT_DOWN)
+        self.assertEqual((None, power.NOTHING, False),
+                         (self.w._countdown, when_done.choice(), keep_awake.held()))
+
+    def test_the_countdown_can_be_stopped(self):
+        from utils import power
+        when_done = self.w.progress_interface.when_done
+        with mock.patch.object(power, "go") as go:
+            self.signals.task_started.emit()
+            when_done.choose(power.SHUT_DOWN)
+            self.finish()
+            self.signals.task_started.emit()                     # another download
+            self.assertIsNone(self.w._countdown)
+            self.assertEqual(power.SHUT_DOWN, when_done.choice())     # waits for its end
+            self.settle(400)
+            self.finish()
+            self.w._countdown.cancelButton.click()
+            self.settle(400)
+            self.assertEqual((None, power.NOTHING), (self.w._countdown, when_done.choice()))
+            self.signals.task_started.emit()
+            when_done.choose(power.SHUT_DOWN)
+            self.signals.task_cancelled.emit()                   # cancelled by hand
+            self.assertEqual((None, power.NOTHING), (self.w._countdown, when_done.choice()))
+            go.assert_not_called()
+
+    def settle(self, ms):
+        from PyQt6.QtTest import QTest
+        QTest.qWait(ms)
+
+    def test_last_times_failures_are_shown_at_launch(self):
+        from ui.download_queue import Finished
+        self.w.queue.finished = [Finished(watch("Old", "1-2"), {"failed": [2]}, "C:\\old")]
+        self.w._show_last_failures()
+        self.assertTrue(self.w.progress_added)
+        self.assertIsNot(self.w.progress_interface, self.w.stackedWidget.currentWidget())
+        self.assertEqual([2], self.w.progress_interface.shown_failed)
 
     def test_cancelled_episodes_arent_announced_as_downloaded(self):
         with mock.patch.object(self.w.notifier, "notify") as notify:

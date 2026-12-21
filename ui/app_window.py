@@ -401,7 +401,14 @@ class AppWindow(FluentWindow):
         # After the queue's own listener: it asks whether anything still runs.
         signals.task_cancelled.connect(self._on_task_cancelled)
         self.stackedWidget.currentChanged.connect(self._close_task_toasts)
+        # Everything has ended: sleep or shut down, if that was chosen.
+        self._countdown = None
+        for ended in (signals.task_finished, signals.task_cancelled, self.queue.ran_dry):
+            ended.connect(self._on_all_done)
+        signals.task_started.connect(self._stop_countdown)
         self.progress_interface.set_queue(self.queue, self._covers_of)
+        self.queue.restore_failures()
+        self._later(1500, self._show_last_failures)
         self.downloader_interface.queue = self.queue
         # Awake while anything downloads or waits its turn; not while paused.
         for changed in (self.queue.changed, signals.task_finished, signals.task_cancelled,
@@ -625,7 +632,62 @@ class AppWindow(FluentWindow):
     def _sync_awake(self, *_args):
         from core.selenium_engine import pause_event
         from utils import keep_awake
-        keep_awake.hold((self.queue.running or bool(self.queue.items)) and not pause_event.is_set())
+        # The countdown too: Windows' own idle sleep would come before a shutdown.
+        keep_awake.hold(self._countdown is not None
+                        or (self.queue.running or bool(self.queue.items)) and not pause_event.is_set())
+
+    def _on_all_done(self, *_args):
+        """The last download ended: the countdown to what was chosen on Active Tasks."""
+        from utils import power
+        when_done = self.progress_interface.when_done
+        choice = when_done.choice()
+        if choice == power.NOTHING or self._countdown is not None \
+                or self.queue.running or self.queue.items:
+            return
+        if self.queue.result is None:            # cancelled: someone is at the PC
+            when_done.reset()
+            return
+        from ui.when_done import Countdown
+        failed = sum(len(run.failed) for run in self.queue.failures())
+        detail = "Everything has downloaded." if not failed else (
+            f"The downloads have ended. {failed} episode{'s' if failed != 1 else ''} failed: Active Tasks "
+            f"keeps {'them' if failed != 1 else 'it'} to try again, also after a restart.")
+
+        def over():
+            self._countdown = None
+            when_done.reset()
+            self._sync_awake()
+
+        def go():
+            over()
+            if not power.go(choice):
+                self._toast("Windows refused", "The PC couldn't be "
+                            + ("put to sleep." if choice == power.SLEEP else "shut down."), warn=True)
+        self.raise_to_front()
+        self._countdown = Countdown(choice, detail, go, over, self)
+        self._countdown.begin()
+        self._sync_awake()
+
+    def _stop_countdown(self):
+        """A download started meanwhile: the choice waits for that one's end."""
+        if self._countdown is not None:
+            countdown, self._countdown = self._countdown, None
+            countdown.stop()
+            self._sync_awake()
+
+    def _show_last_failures(self):
+        """At launch: what failed before the app closed, with its Try again."""
+        failures = self.queue.failures()
+        if not failures or self.progress_added:   # added: a download already runs, they're under it
+            return
+        self._add_active_tasks()
+        self.progress_interface.show_result(failures[-1])
+        self.on_task_finished()
+        from ui.progress_tab import episodes_words
+        more = len(failures) - 1
+        self._toast("Episodes failed last time", f"{failures[-1].title}: {episodes_words(failures[-1].failed).lower()}"
+                    + (f", and {more} more download{'s' if more != 1 else ''}." if more else "."),
+                    show_button=True, warn=True)
 
     def _toast(self, title, content, ok=False, show_button=False, warn=False):
         from qfluentwidgets import InfoBar, InfoBarPosition, PushButton
@@ -645,7 +707,7 @@ class AppWindow(FluentWindow):
         if self.stackedWidget.currentWidget() is self.progress_interface:
             for bar in self.findChildren(InfoBar):
                 if bar.property("shows_active_tasks"):
-                    bar.hide()       # closes in its own time: several at once crashed Qt
+                    bar.close()
 
     def _queue_remote_downloads(self, items, remote=True):
         """Downloads asked for by Discord, or (`remote` False) the Watchlist: started,

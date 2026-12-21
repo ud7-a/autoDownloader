@@ -208,7 +208,13 @@ class ProgressTab(QWidget):
         layout.setContentsMargins(t.PAGE_MARGIN, 4, t.PAGE_MARGIN, 24)
         layout.setSpacing(0)
         self.header = t.page_heading("Downloading")
-        layout.addWidget(self.header)
+        from ui.when_done import WhenDone
+        self.when_done = WhenDone()
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, t.SCROLL_GUTTER, 0)
+        head.addWidget(self.header, 1)
+        head.addWidget(self.when_done, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(head)
 
         self.stack = QStackedWidget()
         
@@ -515,6 +521,7 @@ class ProgressTab(QWidget):
         self.stack.setCurrentWidget(self.scroll)
         self.header.title.setText("Downloading")
         self.header.show()
+        self.when_done.show()
         self.btn_pause.show()                    # hidden on the last run's finished screen
         self.btn_cancel.show()
         self.btn_resume.hide()
@@ -657,6 +664,7 @@ class ProgressTab(QWidget):
         self._show_paused_panel(False)
         self.stack.setCurrentWidget(self.page_success)
         self.header.hide()                       # the ring and its heading say it
+        self.when_done.hide()
         # Nothing left to stop.
         for b in (self.btn_pause, self.btn_resume, self.btn_cancel):
             b.hide()
