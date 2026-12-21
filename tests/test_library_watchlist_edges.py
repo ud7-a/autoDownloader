@@ -237,20 +237,5 @@ class TransientProfileTests(unittest.TestCase):
             self.assertTrue(dt._is_transient("Show"))
 
 
-class RetryTests(TempDirTest):
-    def test_retry_into_a_missing_folder_says_so(self):
-        from ui.downloader_tab import DownloaderWidget
-        fake = SimpleNamespace(_task_running=False, _warn=mock.Mock(), _begin_download=mock.Mock(),
-                               last_download_params={"site": "Show", "episodes_list": [1],
-                                                     "target_dir": os.path.join(self.tmp, "gone")})
-        with mock.patch("ui.downloader_tab.sites_data", {"Show": {}}):
-            self.assertFalse(DownloaderWidget.retry_episodes(fake, [2]))
-        fake._begin_download.assert_not_called()
-        fake.last_download_params["target_dir"] = self.tmp
-        with mock.patch("ui.downloader_tab.sites_data", {"Show": {}}):
-            self.assertTrue(DownloaderWidget.retry_episodes(fake, [2]))
-        self.assertEqual([2], fake._begin_download.call_args[0][0]["episodes_list"])
-
-
 if __name__ == "__main__":
     unittest.main()

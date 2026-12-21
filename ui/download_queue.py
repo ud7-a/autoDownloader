@@ -69,6 +69,29 @@ def label(item):
     return f"{title_of(item)}, Ep {spec}"
 
 
+def with_episodes(item, episodes):
+    """The same download for `episodes` alone: a retry of those that failed."""
+    if is_manual(item):
+        return dict(item, params=dict(item["params"], episodes_list=sorted(episodes)))
+    return (*item[:4], compact_episode_spec(sorted(episodes)), *item[5:])
+
+
+class Finished:
+    """A run that ended on its own, or never could start, for Active Tasks'
+    "Finished" list. `folder`: where its episodes are."""
+
+    def __init__(self, item, report, folder=""):
+        self.item, self.title, self.folder = item, title_of(item), folder
+        self.episodes = sorted(set(report.get("episodes") or episodes_of(item)))
+        self.failed = sorted(set(report.get("failed") or []) & set(self.episodes))
+        self.cancelled = sorted((set(report.get("cancelled") or []) & set(self.episodes))
+                                - set(self.failed))
+
+    @property
+    def got(self):
+        return [e for e in self.episodes if e not in self.failed and e not in self.cancelled]
+
+
 def _folder(title):
     return (safe_folder_name(title) or "").casefold()
 
@@ -115,6 +138,7 @@ class DownloadQueue(QObject):
     changed = pyqtSignal()             # the waiting items did, or a run began
     item_started = pyqtSignal(object)  # its turn came (not the user's own Start)
     ran_dry = pyqtSignal()             # had items, and not one of them could start
+    finished_changed = pyqtSignal()    # the runs that have ended
 
     BUSY_MS = 250        # how often to look whether the engine has ended
     SETTLE_MS = 60       # then: its last signals are delivered first
@@ -125,12 +149,15 @@ class DownloadQueue(QObject):
         self.downloader = downloader
         self.items = []
         self.running_item = None
+        self.finished = []             # Finished, oldest first, until seen and left
+        self.result = None             # the last run's, once it ended on its own
         self.starting = False          # inside a start of ours: task_started is quiet
         self._waited = 0               # ms spent waiting for the engine to end
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._turn)
         signals.task_started.connect(self._on_started)
+        signals.run_report.connect(self._on_report)     # comes before the run's end
         signals.task_finished.connect(self._on_ended)
         # Cancelled, or a run in which every episode failed: the next one's turn
         # either way. Dropping the queue is the user's answer (ask_cancel), taken
@@ -145,6 +172,7 @@ class DownloadQueue(QObject):
         return self.running_item is not None
 
     def _on_started(self):
+        self.result = None
         if not self.starting:                      # Start, Retry or Resume
             self.running_item = manual_item(self.downloader.last_download_params or {})
         self.changed.emit()
@@ -152,6 +180,65 @@ class DownloadQueue(QObject):
     def _on_ended(self, *_args):
         self.running_item = None
         self.start_next()
+
+    def _on_report(self, report):
+        item = self.running_item or manual_item(self.downloader.last_download_params or {})
+        run = Finished(item, report, getattr(self.downloader, "last_download_folder", ""))
+        if run.got or run.failed:                # not when every episode was cancelled
+            self._record(run)
+
+    def _record(self, run):
+        self.result = run
+        self.finished.append(run)
+        self.finished_changed.emit()
+
+    # -- the runs that have ended
+
+    def failures(self):
+        return [run for run in self.finished if run.failed]
+
+    def dismiss(self, run):
+        self.finished = [r for r in self.finished if r is not run]
+        self.finished_changed.emit()
+
+    def clear_finished(self):
+        if self.finished:
+            self.finished = []
+            self.finished_changed.emit()
+
+    def retry(self, run, episodes=None):
+        """Download the episodes of `run` that failed (or `episodes`) once more:
+        now, or after what is waiting. They leave `run`: the new run reports them."""
+        again = sorted(episodes or run.failed)
+        if not again:
+            return
+        self.add([with_episodes(run.item, again)])
+        run.episodes = [e for e in run.episodes if e not in again]
+        run.failed = [e for e in run.failed if e not in again]
+        run.cancelled = [e for e in run.cancelled if e not in again]
+        if run.got or run.failed:
+            self.finished_changed.emit()
+        else:
+            self.dismiss(run)
+        self.start_next()
+
+    # -- the room they need
+
+    def space_needed(self, default_dir):
+        """What the running download and those waiting still have to download:
+        (target_dir, anime_folder, episodes) for each (utils/disk.check_space)."""
+        import os
+        runs = []
+        if self.running:
+            with config_lock:        # its episodes leave the session as they land
+                left = (app_settings.get("unfinished_session") or {}).get("episodes") or []
+            runs.append((self.running_item, len(left)))
+        runs += [(i, len(episodes_of(i))) for i in self.items]
+        out = []
+        for item, count in runs:
+            target = (item["params"].get("target_dir") if is_manual(item) else "") or default_dir
+            out.append((target, os.path.join(target, safe_folder_name(title_of(item)) or "Anime"), count))
+        return out
 
     def uses_profile(self, name):
         """Whether the run going now, or one waiting, downloads with profile `name`."""
@@ -240,6 +327,8 @@ class DownloadQueue(QObject):
             if self._start(item):
                 self.item_started.emit(item)
                 return
+            # Said in a notice nobody may have seen: kept, to try again.
+            self._record(Finished(item, {"failed": episodes_of(item)}))
         self.ran_dry.emit()
 
     def _start(self, item):

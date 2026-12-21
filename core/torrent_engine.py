@@ -487,7 +487,9 @@ def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
         se.finish_event.clear()
     if not cancelled:
         signals.run_report.emit({"profile": site_key, "episodes": list(episodes_list),
-                                 "failed": sorted(set(failed))})
+                                 "failed": sorted(set(failed)),
+                                 "cancelled": [e for e in se.cancelled_episodes(episodes_list)
+                                               if e not in done]})
     if not cancelled and done:
         signals.task_finished.emit(failed)
     else:

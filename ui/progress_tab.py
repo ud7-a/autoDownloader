@@ -69,14 +69,20 @@ def finished_text(report):
     completed!" even when some had failed."""
     episodes = sorted(set((report or {}).get("episodes") or []))
     failed = sorted(set((report or {}).get("failed") or []) & set(episodes))
-    got = [e for e in episodes if e not in failed]
+    cancelled = sorted((set((report or {}).get("cancelled") or []) & set(episodes)) - set(failed))
+    got = [e for e in episodes if e not in failed and e not in cancelled]
     title = (report or {}).get("profile") or ""
     n = len(episodes)
     if not episodes:
         return {"heading": "Download finished", "detail": "", "note": "", "watch": "Start watching",
                 "retry": "", "got": 0, "total": 0, "failed": []}
-    if failed:
+    if not got:
+        heading = "Nothing was downloaded"
+    elif failed or cancelled:
         heading = f"{len(got)} of {n} episodes downloaded"
+    else:
+        heading = f"{n} episode{'s' if n != 1 else ''} downloaded"
+    if failed:
         note = f"{episodes_words(failed)} failed."
         if len(failed) == 1:
             retry = f"Try episode {failed[0]} again"
@@ -85,7 +91,6 @@ def finished_text(report):
         else:
             retry = f"Try the {len(failed)} failed again"
     else:
-        heading = f"{n} episode{'s' if n != 1 else ''} downloaded"
         note = retry = ""
     detail = f"{episodes_words(episodes)} of {title}." if title else f"{episodes_words(episodes)}."
     return {"heading": heading, "detail": detail, "note": note,
@@ -119,7 +124,13 @@ class DoneRing(QWidget):
         half = self.STROKE / 2 + 1
         r = QRectF(half, half, self.SIZE - 2 * half, self.SIZE - 2 * half)
         failed = self.total - self.got
-        if not failed or not self.total:
+        if self.total and not self.got:
+            p.setPen(QPen(QColor(t.CORAL), self.STROKE))
+            p.drawEllipse(r)
+            p.setPen(QColor(t.TEXT))
+            p.setFont(t.font(20 if self.total < 100 else 15, 800))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, f"0/{self.total}")
+        elif not failed or not self.total:
             p.setPen(QPen(QColor(t.ACCENT), self.STROKE))
             p.drawEllipse(r)
             pen = QPen(QColor(t.ACCENT), 6.4)
@@ -183,7 +194,8 @@ def episode_status_words(text):
 
 class ProgressTab(QWidget):
     watch_requested = pyqtSignal()   # "Watch episode N" pressed on the finished screen
-    retry_requested = pyqtSignal(list)   # "Try ... again": the failed episodes
+    retry_requested = pyqtSignal()   # "Try ... again": the failed episodes of the run shown
+    paused_changed = pyqtSignal()    # Stop, or Resume
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -224,8 +236,15 @@ class ProgressTab(QWidget):
         # Design C of .taste-skill/done_compare: the ring closes in the accent;
         # what landed and what didn't, in words; Watch, and Try again when some failed.
         from ui.week_board import small_button
-        self.page_success = QWidget()
-        s_layout = QVBoxLayout(self.page_success)
+        self.page_success = SmoothScrollArea()   # the runs before it may be many
+        self.page_success.setWidgetResizable(True)
+        self.page_success.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.page_success.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        result = QWidget()
+        result.setObjectName("RunResult")
+        result.setStyleSheet("#RunResult { background: transparent; }")
+        self.page_success.setWidget(result)
+        self.result_layout = s_layout = QVBoxLayout(result)
         s_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         s_layout.setSpacing(0)
         self.ring = DoneRing()
@@ -250,7 +269,7 @@ class ProgressTab(QWidget):
         self.btn_watch.clicked.connect(self.watch_requested.emit)
         self.btn_retry_failed = small_button("", "normal", icons.Regular.REFRESH, height=40)
         self.btn_retry_failed.clicked.connect(
-            lambda: self.retry_requested.emit(list(self.shown_failed)))
+            lambda: self.retry_requested.emit())
         done_btns.addWidget(self.btn_watch)
         done_btns.addWidget(self.btn_retry_failed)
         s_layout.addLayout(done_btns)
@@ -325,10 +344,16 @@ class ProgressTab(QWidget):
     # ---- the run and the queue --------------------------------------------------
     def set_queue(self, queue, covers):
         """The window's DownloadQueue, and covers(titles) -> their cover files."""
-        from ui.queue_view import QueueList
+        from ui.queue_view import FinishedList, QueueList
         self.queue, self._covers = queue, covers
         self.queue_list = QueueList(queue, covers)
         self.run_layout.insertWidget(1, self.queue_list)
+        self.finished_list = FinishedList(queue, covers, "Finished")
+        self.run_layout.insertWidget(2, self.finished_list)
+        # Under the last run's result: the ones before it.
+        self.earlier_list = FinishedList(queue, covers, "Before this one", but_shown=True)
+        self.earlier_list.setFixedWidth(620)
+        self.result_layout.addWidget(self.earlier_list, 0, Qt.AlignmentFlag.AlignHCenter)
         queue.changed.connect(self._name_the_run)
 
     def _name_the_run(self):
@@ -604,18 +629,27 @@ class ProgressTab(QWidget):
     def _remember_report(self, report):
         self._report = dict(report or {})
 
-    def show_success(self, failed=None):
+    def show_result(self, run):
+        """The finished screen for `run` (download_queue.Finished), not the last one."""
+        self._report = {"profile": run.title, "episodes": run.episodes,
+                        "failed": run.failed, "cancelled": run.cancelled}
+        self.show_success(run=run)
+
+    def show_success(self, failed=None, run=None):
+        if self.queue is not None:
+            self.earlier_list.show_all_but(run or self.queue.result)
         report = dict(self._report)
         if failed and not report.get("failed"):
             report["failed"] = list(failed)
         words = finished_text(report)
-        self.ring.set_counts(words["got"] or 1, words["total"] or 1)
+        self.ring.set_counts(*((words["got"], words["total"]) if words["total"] else (1, 1)))
         self.lbl_done.setText(words["heading"])
         self.lbl_done_detail.setText(words["detail"])
         self.lbl_done_detail.setVisible(bool(words["detail"]))
         self.lbl_done_note.setText(words["note"])
         self.lbl_done_note.setVisible(bool(words["note"]))
         self.btn_watch.setText(words["watch"])
+        self.btn_watch.setVisible(bool(words["got"] or not words["total"]))
         self.btn_retry_failed.setText(words["retry"])
         self.btn_retry_failed.setVisible(bool(words["failed"]))
         self.shown_failed = list(words["failed"])
@@ -638,6 +672,7 @@ class ProgressTab(QWidget):
         self.btn_resume.show()
         _kill_aria2()
         self._fill_paused_panel()
+        self.paused_changed.emit()
 
     def resume_task(self):
         # Hand over what was changed while paused first; the engine only continues
@@ -649,6 +684,7 @@ class ProgressTab(QWidget):
         self.header.title.setText("Downloading")
         self.set_status("Resuming downloads...", "")
         pause_event.clear()
+        self.paused_changed.emit()
         if self._resume_note:
             # The status line is overwritten by the engine within a second, so the
             # confirmation of what changed goes in a toast that stays a few seconds.

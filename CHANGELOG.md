@@ -26,6 +26,13 @@ See [the release guide](docs/RELEASING.md).
   one, or the queue too.
 - The queue survives closing the app or a crash: the next launch offers it
   together with the unfinished download.
+- What has finished stays listed on Active Tasks while the queue goes on, with
+  the episodes that failed and "Try again". Before, the next download replaced
+  the result, and a run in which every episode failed left nothing to retry.
+- The PC no longer goes to sleep by itself while something downloads or waits
+  its turn. The screen still turns off, and it may sleep while paused.
+- The disk space check counts everything still to download before the one you
+  add. Watchlist and Discord downloads that may not fit now say so.
 - A profile that is downloading or waiting can't be renamed or deleted, and the
   app's browser can't be opened, until the download is done.
 ### 📅 Search shows the seasons before you type

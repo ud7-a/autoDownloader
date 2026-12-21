@@ -1,9 +1,10 @@
-"""Active Tasks' two parts (design A of .taste-skill/queue_compare, 2026-12-22):
-RunPanel, the show downloading now with its episodes, and QueueList, "Up next":
-the downloads waiting behind it (ui/download_queue.py)."""
+"""Active Tasks' parts (design A of .taste-skill/queue_compare, 2026-12-22):
+RunPanel, the show downloading now with its episodes; QueueList, "Up next": the
+downloads waiting behind it (ui/download_queue.py); and FinishedList, the runs
+that have ended, with what failed in them."""
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from ui import icons
 from ui import theme as t
@@ -126,6 +127,93 @@ class QueueRow(QWidget):
         acts.addWidget(self.btn_up)
         acts.addWidget(self.btn_remove)
         lay.addLayout(acts)
+
+
+def result_words(run):
+    """(what landed, what didn't) of a finished run, each "" when there is none."""
+    from ui.progress_tab import episodes_words
+    good = ""
+    if run.got:
+        good = (f"{len(run.got)} of {len(run.episodes)} downloaded." if len(run.got) < len(run.episodes)
+                else f"{episodes_words(run.got)} downloaded.")
+    if run.cancelled:
+        good = f"{good} {episodes_words(run.cancelled)} cancelled.".strip()
+    return good, f"{episodes_words(run.failed)} failed." if run.failed else ""
+
+
+class FinishedRow(QWidget):
+    def __init__(self, run, cover, parent=None):
+        super().__init__(parent)
+        from qfluentwidgets import PushButton
+        self.run = run
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 7, 0, 7)
+        lay.setSpacing(16)
+        lay.addWidget(Poster(cover, 38, 54, 8))
+        words = QVBoxLayout()
+        words.setSpacing(1)
+        words.addStretch(1)
+        words.addWidget(t.Elided(run.title, 15, 600))
+        good, bad = result_words(run)
+        line = QHBoxLayout()
+        line.setSpacing(5)
+        if good:
+            line.addWidget(t.label(good, 14, 400, t.MUTED))
+        if bad:
+            line.addWidget(t.Elided(bad, 14, 600, t.CORAL), 1)
+        else:
+            line.addStretch(1)
+        words.addLayout(line)
+        words.addStretch(1)
+        lay.addLayout(words, 1)
+        self.btn_retry = t.fluent_button(PushButton("Try again"), height=t.COMPACT_H)
+        self.btn_retry.setVisible(bool(run.failed))
+        lay.addWidget(self.btn_retry)
+        self.btn_dismiss = tool(icons.Regular.CLOSE, "Remove from this list")
+        lay.addWidget(self.btn_dismiss)
+
+
+class FinishedList(QWidget):
+    """The runs that have ended, newest first, each with what failed and Try
+    again. The next queued download takes over the page the moment one ends."""
+
+    def __init__(self, queue, covers, title, but_shown=False, parent=None):
+        """`but_shown`: on the finished screen, less the run it is about."""
+        super().__init__(parent)
+        self.setObjectName("FinishedList")
+        self.setStyleSheet("#FinishedList { background: transparent; }")
+        self.queue, self.covers, self.rows = queue, covers, []
+        self.but_shown, self.shown = but_shown, None
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)     # rows stay together
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 26, 0, 0)
+        lay.setSpacing(8)
+        head, _heading, self.lbl_count = t.section_heading(title, 0)
+        lay.addLayout(head)
+        self.list = QVBoxLayout()
+        self.list.setSpacing(0)
+        lay.addLayout(self.list)
+        queue.finished_changed.connect(self.fill)
+        self.fill()
+
+    def show_all_but(self, run):
+        self.shown = run
+        self.fill()
+
+    def fill(self):
+        for row in self.rows:
+            self.list.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        runs = [r for r in reversed(self.queue.finished) if not (self.but_shown and r is self.shown)]
+        covers = self.covers([r.title for r in runs]) if runs else []
+        self.rows = [FinishedRow(run, cover) for run, cover in zip(runs, covers)]
+        for row in self.rows:
+            row.btn_retry.clicked.connect(lambda _=False, r=row.run: self.queue.retry(r))
+            row.btn_dismiss.clicked.connect(lambda _=False, r=row.run: self.queue.dismiss(r))
+            self.list.addWidget(row)
+        self.lbl_count.setText(str(len(runs)))
+        self.setVisible(bool(runs))
 
 
 class QueueList(QWidget):

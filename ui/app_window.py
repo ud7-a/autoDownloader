@@ -370,6 +370,7 @@ class AppWindow(FluentWindow):
         
         # --- THE FIX: Wiring up our signals ---
         self._await_finish_dismiss = False   # finished tab is waiting to be dismissed
+        self._finish_seen = False            # ...once it has been looked at
 
         # Whether a download is running right now. progress_added can't say: the
         # Active Tasks tab deliberately stays open after a download finishes.
@@ -379,7 +380,6 @@ class AppWindow(FluentWindow):
         signals.task_cancelled.connect(lambda *_: setattr(self, "_download_running", False))
 
         signals.task_started.connect(self.show_active_tasks)
-        signals.task_cancelled.connect(self._on_task_cancelled)
 
         # When downloads finish the tab stays put; it closes on "Start Watching" or
         # as soon as the user navigates elsewhere.
@@ -398,7 +398,15 @@ class AppWindow(FluentWindow):
         self.queue = DownloadQueue(self.downloader_interface, self)
         self.queue.item_started.connect(self._on_queued_started)
         self.queue.ran_dry.connect(self._on_queue_ran_dry)
+        # After the queue's own listener: it asks whether anything still runs.
+        signals.task_cancelled.connect(self._on_task_cancelled)
+        self.stackedWidget.currentChanged.connect(self._close_task_toasts)
         self.progress_interface.set_queue(self.queue, self._covers_of)
+        self.downloader_interface.queue = self.queue
+        # Awake while anything downloads or waits its turn; not while paused.
+        for changed in (self.queue.changed, signals.task_finished, signals.task_cancelled,
+                        self.queue.ran_dry, self.progress_interface.paused_changed):
+            changed.connect(self._sync_awake)
         self.downloader_interface.queue_requested.connect(self._on_queue_requested)
         self.downloader_interface.queue_restored.connect(self._on_queue_restored)
 
@@ -614,16 +622,30 @@ class AppWindow(FluentWindow):
             _get_log(__name__).exception("Finding the queue's covers failed")    # placeholders, then
             return [""] * len(titles)
 
-    def _toast(self, title, content, ok=False, show_button=False):
+    def _sync_awake(self, *_args):
+        from core.selenium_engine import pause_event
+        from utils import keep_awake
+        keep_awake.hold((self.queue.running or bool(self.queue.items)) and not pause_event.is_set())
+
+    def _toast(self, title, content, ok=False, show_button=False, warn=False):
         from qfluentwidgets import InfoBar, InfoBarPosition, PushButton
-        bar = (InfoBar.success if ok else InfoBar.info)(
-            title, content, parent=self, position=InfoBarPosition.TOP, duration=5000)
+        bar = (InfoBar.warning if warn else InfoBar.success if ok else InfoBar.info)(
+            title, content, parent=self, position=InfoBarPosition.TOP, duration=10000 if warn else 5000)
         if show_button:
+            bar.setProperty("shows_active_tasks", True)
             btn = PushButton("Show")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda: (bar.close(), self.progress_added
                                          and self.switchTo(self.progress_interface)))
             bar.addWidget(btn)
+
+    def _close_task_toasts(self, _index=None):
+        """On Active Tasks, the notices that point to it only cover it."""
+        from qfluentwidgets import InfoBar
+        if self.stackedWidget.currentWidget() is self.progress_interface:
+            for bar in self.findChildren(InfoBar):
+                if bar.property("shows_active_tasks"):
+                    bar.hide()       # closes in its own time: several at once crashed Qt
 
     def _queue_remote_downloads(self, items, remote=True):
         """Downloads asked for by Discord, or (`remote` False) the Watchlist: started,
@@ -645,6 +667,7 @@ class AppWindow(FluentWindow):
                         f"{dq.waiting_words(fresh)}: next after what is downloading now.")
         elif remote:
             self._toast("Download started from Discord", dq.waiting_words(fresh), ok=True)
+        self._warn_if_too_big()
         self.queue.start_next()
 
     def on_watch_download_all(self, items):
@@ -669,10 +692,17 @@ class AppWindow(FluentWindow):
                         + (". It's next." if n == 1 else f". Number {n} in the queue."), ok=True)
         self.queue.start_next()
 
+    def _warn_if_too_big(self):
+        too_big = self.downloader_interface.queue_too_big()
+        if too_big:
+            self._toast("The downloads may not fit", too_big, warn=True)
+
     def _on_queue_restored(self, items):
         """The launch prompt: Resume (what was waiting) or Discard ([])."""
         if not self.queue.add(items):
             self.queue.save()                    # the old list goes from the settings
+        else:
+            self._warn_if_too_big()
         self.queue.start_next()
 
     def _on_queued_started(self, item):
@@ -682,14 +712,22 @@ class AppWindow(FluentWindow):
             self._toast("Downloading", dq.label(item), show_button=True)
 
     def _on_task_cancelled(self):
-        """The Active Tasks page goes, unless a queued download takes it over."""
-        if not self.queue.items:
+        """The Active Tasks page goes, unless a queued download takes it over, or
+        something failed: a run that got nothing ends here too, as if cancelled."""
+        if self.queue.items or self.queue.running:
+            return
+        failures = self.queue.failures()
+        if not failures:
             self.hide_active_tasks()
+            return
+        self._add_active_tasks()                 # gone, when nothing could even start
+        self.progress_interface.show_result(self.queue.result or failures[-1])
+        self.on_task_finished()
 
     def _on_queue_ran_dry(self):
         """None of the waiting downloads could start (each said why)."""
         if not self._await_finish_dismiss:       # a finished run's result stays
-            self.hide_active_tasks()
+            self._on_task_cancelled()
 
     def profile_in_use(self, name):
         """Profile `name` is downloading, or a queued download needs it."""
@@ -1368,6 +1406,7 @@ class AppWindow(FluentWindow):
     def hide_active_tasks(self, switch_away=True):
         """Hides the Active Tasks tab completely"""
         self._await_finish_dismiss = False
+        self.queue.clear_finished()
         if self.progress_added:
             # Only pull the user back to the Downloader if they are still standing on
             # the tab being removed -- otherwise leave them where they navigated to.
@@ -1384,27 +1423,37 @@ class AppWindow(FluentWindow):
         if hasattr(self, 'hide_timer') and self.hide_timer:
             self.hide_timer.stop()
             
+        self._add_active_tasks()
+        if not self.queue.starting:
+            self.switchTo(self.progress_interface)
+
+    def _add_active_tasks(self):
         if not self.progress_added:
             self.addSubInterface(self.progress_interface, icons.nav(icons.REFRESH), "Active Tasks")
             self.progress_added = True
-            
-        if not self.queue.starting:
-            self.switchTo(self.progress_interface)
 
     def on_task_finished(self, _results=None):
         """Downloads finished: KEEP the Active Tasks tab open.
 
         It used to vanish on a 2s timer, which threw the result away before it could
         be acted on. Now it stays until the user either presses "Start Watching" or
-        navigates to another tab.
+        has seen it and navigates to another tab.
         """
         self._await_finish_dismiss = True
+        self._finish_seen = self.stackedWidget.currentWidget() is self.progress_interface
 
     def _on_run_report(self, report):
         """Every run that ended on its own -- including one where everything failed."""
-        self.notifier.notify(*finished_message(report.get("profile", ""),
-                                               report.get("episodes", []),
-                                               report.get("failed", [])))
+        cancelled = set(report.get("cancelled") or []) - set(report.get("failed") or [])
+        episodes = [e for e in report.get("episodes", []) if e not in cancelled]
+        if episodes or not cancelled:            # nothing to say of a run cancelled whole
+            self.notifier.notify(*finished_message(report.get("profile", ""), episodes,
+                                                   report.get("failed", [])))
+        failed = report.get("failed") or []
+        if failed and self.stackedWidget.currentWidget() is not self.progress_interface:
+            from ui.progress_tab import episodes_words
+            self._toast(f"{report.get('profile') or 'Download'}: {episodes_words(failed).lower()} failed",
+                        "Try again from Active Tasks.", show_button=True, warn=True)
         # What was just downloaded is no longer new in the Watchlist, wherever
         # the download was started from.
         if self.watchlist_interface is not None:
@@ -1414,11 +1463,15 @@ class AppWindow(FluentWindow):
                 pass
 
     def _dismiss_finished_tab_on_navigate(self, _index=None):
-        """Drop the finished Active Tasks tab once the user moves somewhere else."""
+        """Drop the finished Active Tasks tab once the user has seen it and moves
+        somewhere else. A download can finish while another page is open."""
         if not getattr(self, "_await_finish_dismiss", False):
             return
         if self.stackedWidget.currentWidget() is self.progress_interface:
+            self._finish_seen = True
             return   # still looking at the result
+        if not self._finish_seen:
+            return
         self._await_finish_dismiss = False
         self.hide_active_tasks(switch_away=False)
 
@@ -1438,11 +1491,13 @@ class AppWindow(FluentWindow):
         except Exception:
             pass   # never let a dropdown sync block tab navigation
 
-    def on_retry_failed(self, episodes):
+    def on_retry_failed(self):
         """"Try ... again" on the finished screen: download the failed episodes of
         that run once more (the Active Tasks tab carries on with them)."""
-        self._await_finish_dismiss = False
-        self.downloader_interface.retry_episodes(episodes)
+        run = self.progress_interface.earlier_list.shown
+        if run is not None:
+            self._await_finish_dismiss = False
+            self.queue.retry(run)
 
     def on_start_watching(self):
         """Play the episodes that were just downloaded, then close the finished tab.
@@ -1450,8 +1505,12 @@ class AppWindow(FluentWindow):
         If part of the download never landed, ask first -- watching from a gap-ridden
         folder is rarely what the user wants, and retrying is usually one click.
         """
-        folder = getattr(self.downloader_interface, "last_download_folder", "")
-        episodes = getattr(self.downloader_interface, "last_download_episodes", [])
+        run = self.progress_interface.earlier_list.shown
+        if run is not None:              # may be one before the last download
+            folder, episodes = run.folder, run.episodes
+        else:
+            folder = getattr(self.downloader_interface, "last_download_folder", "")
+            episodes = getattr(self.downloader_interface, "last_download_episodes", [])
         missing = [ep for ep, path in _episode_files(folder, episodes).items() if not path]
         # The finished screen already named these failures and offers to try
         # them again beside "Watch": pressing Watch means watch.
@@ -1460,9 +1519,9 @@ class AppWindow(FluentWindow):
         if missing and not set(missing) <= named:
             dlg = MissingEpisodesDialog(missing, len(episodes), self)
             dlg.exec()
-            if dlg.choice == "retry":
+            if dlg.choice == "retry" and run is not None:
                 self._await_finish_dismiss = False
-                self.downloader_interface.retry_episodes(missing)
+                self.queue.retry(run, missing)
                 return
             if dlg.choice != "start":
                 # Cancel: leave the finished tab and go back to the Downloader.
@@ -1471,9 +1530,11 @@ class AppWindow(FluentWindow):
                 self.switchTo(self.downloader_interface)
                 return
 
-        self._await_finish_dismiss = False
-        self.hide_active_tasks(switch_away=False)
-        self.switchTo(self.downloader_interface)
+        # Failures of the runs before it stay on Active Tasks, to try again.
+        if not any(r is not run for r in self.queue.failures()):
+            self._await_finish_dismiss = False
+            self.hide_active_tasks(switch_away=False)
+            self.switchTo(self.downloader_interface)
         _play_first_video(folder, self, episodes)
 
     def closeEvent(self, event):

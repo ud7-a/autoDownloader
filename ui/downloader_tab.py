@@ -14,7 +14,7 @@ from qfluentwidgets import (PushButton, LineEdit, CheckBox,
 
 from utils.config import app_settings, sites_data, save_config, config_lock
 from core.signals import signals
-from core.selenium_engine import run_selenium_task, launch_visible_browser
+from core.selenium_engine import pause_event, run_selenium_task, launch_visible_browser
 from ui import icons
 from ui import theme as t
 from ui.styles import apply_danger_style
@@ -142,7 +142,7 @@ class DownloaderWidget(QWidget):
         self.last_download_folder = ""    # set per task, used by "Start Watching"
         self.last_download_episodes = []  # episode numbers of the most recent task
         self.last_download_params = None  # full task args, for retrying failed episodes
-        self.last_watch_meta = None       # (title, template, domain) of a Watchlist task
+        self.queue = None                 # ui/download_queue.py; the window sets it
 
         # Debounced config saver -- coalesces rapid setting edits into one disk write.
         self._save_timer = QTimer(self)
@@ -560,7 +560,7 @@ class DownloaderWidget(QWidget):
         self._engine_thread = None
         signals.task_started.connect(self._note_download_started)
         # Whether a run is going: the Start button's state also means "this range
-        # is all filler", so it can't say so (download_from_board, retry_episodes).
+        # is all filler", so it can't say so (download_from_board).
         self._task_running = False
         signals.task_started.connect(lambda: setattr(self, "_task_running", True))
         signals.task_finished.connect(lambda *_a: setattr(self, "_task_running", False))
@@ -1490,44 +1490,6 @@ class DownloaderWidget(QWidget):
             return
         threading.Thread(target=launch_visible_browser, daemon=True).start()
 
-    def retry_episodes(self, episodes):
-        """Re-download just `episodes` from the most recent task.
-
-        A Watchlist download runs against a transient profile that is discarded when
-        the task ends, so in that case the task is rebuilt from the stored template
-        rather than looked up by name.
-        """
-        episodes = sorted(set(episodes or []))
-        if not episodes:
-            return False
-        if getattr(self, "_task_running", False):
-            # The batch's next show already runs: a second run would take its
-            # task id, and it would stop as if cancelled.
-            self._warn("A download is running", "Try these episodes again once it has finished.")
-            return False
-        params = self.last_download_params
-        if not params:
-            self._warn("Nothing to Retry", "The previous download's details are no longer available.")
-            return False
-
-        if params["site"] not in sites_data:
-            meta = self.last_watch_meta
-            if not meta:
-                self._warn("Nothing to Retry",
-                           "That download used a temporary profile that no longer exists.")
-                return False
-            title, template, domain = meta
-            return bool(self.start_watch_download(title, template, domain, compact_episode_spec(episodes),
-                                                  getattr(self, "last_watch_prefer", None)))
-
-        if not os.path.isdir(params.get("target_dir") or ""):
-            self._warn("Can't retry", f"The download folder isn't there: {params.get('target_dir')}.")
-            return False
-        retry = dict(params)
-        retry["episodes_list"] = episodes
-        self._begin_download(retry)
-        return True
-
     def _warn(self, title, content):
         InfoBar.warning(title=title, content=content, orient=Qt.Orientation.Horizontal,
                         isClosable=True, position=InfoBarPosition.TOP, duration=4000,
@@ -1556,9 +1518,6 @@ class DownloaderWidget(QWidget):
 
         # Folder / lookup key = the anime name (so videos land in a sensible folder).
         site_key = safe_folder_name(title) or "Anime"
-        # Kept so a retry can rebuild the transient profile after it is cleaned up.
-        self.last_watch_meta = (title, template, domain)
-        self.last_watch_prefer = prefer          # a retry follows the same pick
 
         from core.anilist_search import anilist_id_of
         if anilist_id_of(template):
@@ -1845,8 +1804,7 @@ class DownloaderWidget(QWidget):
         with config_lock:
             app_settings["torrent_pick"] = params["prefer"]          # Watchlist follows it
         save_config()
-        if self._confirm_disk_space(params):
-            self._launch(params)
+        self._launch(params)
 
     def _pick_release(self, site, ep):
         """The release chosen in the picker for the first episode, or None."""
@@ -1885,8 +1843,6 @@ class DownloaderWidget(QWidget):
                 duration=5000,
                 parent=self
             )
-            return
-        if not self._confirm_disk_space(params):
             return
         self._launch(params)
 
@@ -2028,38 +1984,56 @@ class DownloaderWidget(QWidget):
                 app_settings[hd_choice.SETTING] = self._hd_choices[index]
             save_config()
 
-    def _confirm_disk_space(self, p):
-        """Before a Start: warn when the run likely won't fit on the drive.
-        True to go ahead. (Watchlist and Discord downloads aren't asked -- nobody
-        may be at the PC to answer.)"""
+    def _download_dir(self):
+        return self.txt_dir.text().strip() or app_settings.get("download_dir", "")
+
+    def _drives_short(self, runs):
+        """(typical episode size of the last of `runs`, the drives they would all
+        together overfill). `runs`: (target_dir, anime_folder, episodes) each."""
         import tempfile
-        from qfluentwidgets import MessageBox
-        from utils.disk import check_space, human
+        from utils.disk import check_space
         from core.concurrency import ConcurrencyController
-        safe = safe_folder_name(p["site"])
         # Auto concurrency may climb to its maximum, so plan for that many at once.
         parallel = (ConcurrencyController.MAX_LIMIT if app_settings.get("concurrency_auto", True)
-                    else int(p.get("concurrency") or 1))
-        per_ep, short = check_space(p["target_dir"], os.path.join(p["target_dir"], safe),
-                                    len(p["episodes_list"]), temp_dir=tempfile.gettempdir(),
-                                    parallel=parallel)
+                    else int(app_settings.get("concurrency") or 1))
+        return check_space(*runs[-1], temp_dir=tempfile.gettempdir(), parallel=parallel, ahead=runs[:-1])
+
+    def queue_too_big(self):
+        """"D: needs about 24.0 GB, only 10.0 GB free." when what is running and
+        waiting won't fit, else "". For downloads nobody is asked about."""
+        from utils.disk import human
+        runs = self.queue.space_needed(self._download_dir())
+        short = self._drives_short(runs)[1] if runs else []
+        return " ".join(f"{drive} needs about {human(needed)}, only {human(free)} free."
+                        for drive, needed, free in short)
+
+    def _confirm_disk_space(self, p, ahead=()):
+        """Before a Start: warn when the run likely won't fit on the drive, after
+        the downloads `ahead` of it. True to go ahead. (Watchlist and Discord
+        downloads aren't asked -- nobody may be at the PC to answer.)"""
+        from qfluentwidgets import MessageBox
+        from utils.disk import human
+        folder = os.path.join(p["target_dir"], safe_folder_name(p["site"]))
+        n = len(p["episodes_list"])
+        per_ep, short = self._drives_short([*ahead, (p["target_dir"], folder, n)])
         if not short:
             return True
-        n = len(p["episodes_list"])
         lines = []
         for drive, needed, free in short:
             role = ("the download folder's drive"
                     if drive == os.path.splitdrive(os.path.abspath(p["target_dir"]))[0].upper()
-                    else "the temporary folder's drive (episodes download there first)")
-            lines.append(f"{drive} — {role}: needs about {human(needed)}, "
+                    else "used by the downloads before it, or while downloading")
+            lines.append(f"{drive} ({role}) needs about {human(needed)}, "
                          f"only {human(free)} free.")
+        before = sum(count for _dir, _folder, count in ahead)
         box = MessageBox(
             "Not enough disk space",
-            f"{n} episode{'s' if n != 1 else ''} at ~{human(per_ep)} each:\n"
-            + "\n".join(lines)
+            f"{n} episode{'s' if n != 1 else ''} at about {human(per_ep)} each"
+            + (f", after {before} still to download before {'them' if n != 1 else 'it'}" if before else "")
+            + ":\n" + "\n".join(lines)
             + "\n\nFree up space, pick fewer episodes, or choose another download folder.",
             self.window())
-        box.yesButton.setText("Start anyway")
+        box.yesButton.setText("Add anyway" if ahead else "Start anyway")
         box.cancelButton.setText("Cancel")
         return bool(box.exec())
 
@@ -2081,9 +2055,15 @@ class DownloaderWidget(QWidget):
             if mode is None:
                 return
         elif not self._engine_alive():
-            self._begin_download(params)
+            if self._confirm_disk_space(params):
+                self._begin_download(params)
             return
-        self.queue_requested.emit(params, mode)
+        # Queued: everything before it needs room too. In the running one's
+        # place: it goes first, so only itself has to fit.
+        ahead = (self.queue.space_needed(self._download_dir())
+                 if self.queue is not None and mode == dq.QUEUE else [])
+        if self._confirm_disk_space(params, ahead):
+            self.queue_requested.emit(params, mode)
 
     def begin_queued(self, params):
         """A download queued from this page: its turn. False when it can't start."""
@@ -2137,6 +2117,7 @@ class DownloaderWidget(QWidget):
             }
             save_config()
 
+        pause_event.clear()              # a run paused as it ended leaves it set
         signals.update_buttons.emit(False, True, False)
         signals.task_started.emit()
         if p.get("source") == "torrent":

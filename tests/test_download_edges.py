@@ -201,17 +201,6 @@ class BoardAndRetryTests(unittest.TestCase):
             DownloaderWidget.download_from_board(fake, "Show", [3])
         fake.start_task.assert_called_once_with()
 
-    def test_retry_waits_for_a_running_download(self):
-        # Retry on the finished screen while the batch's next show already runs:
-        # a second run took the task id and the running one stopped as cancelled.
-        from ui.downloader_tab import DownloaderWidget
-        fake = SimpleNamespace(_task_running=True, last_download_params={"site": "Show", "episodes_list": [1]},
-                               _warn=mock.Mock(), _begin_download=mock.Mock())
-        with mock.patch("ui.downloader_tab.sites_data", {"Show": {}}):
-            self.assertFalse(DownloaderWidget.retry_episodes(fake, [2]))
-        fake._begin_download.assert_not_called()
-        fake._warn.assert_called_once()
-
 
 class FillerLookupRaceTests(unittest.TestCase):
     def test_no_start_while_the_first_filler_list_is_looked_up(self):

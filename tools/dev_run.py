@@ -165,6 +165,9 @@ def seed(root):
 
 # ------------------------------------------------------------- fake downloads
 
+FAIL_EPISODES = set()        # these fail, in every pretend download
+
+
 def make_fake_download(clip):
     def fake_download(site_key, episodes_list, download_dir, headless, webhook_url,
                       selected_sound, volume, concurrency, step_paths_override=None, ask_hd=False):
@@ -213,6 +216,9 @@ def make_fake_download(clip):
                 time.sleep(STEP_SECONDS)
             if stopped():
                 break
+            if ep in FAIL_EPISODES:
+                signals.remove_active_download.emit(ep)
+                continue
             shutil.copyfile(clip, os.path.join(folder, eng.episode_filename(name, ep, ".mp4")))
             # As the real engine does: a finished episode leaves the session that
             # "resume after a crash" offers.
@@ -246,8 +252,15 @@ def make_fake_download(clip):
             signals.task_cancelled.emit()
         else:
             signals.update_status.emit("Status: 🎉 [sandbox] All episodes 'downloaded'.", "#2ecc71")
-            signals.run_report.emit({"profile": site_key, "episodes": episodes, "failed": []})
-            signals.task_finished.emit([])
+            failed = [ep for ep in episodes if ep not in done]
+            signals.run_report.emit({"profile": site_key, "episodes": episodes, "failed": failed,
+                                     "cancelled": []})
+            if done:
+                signals.task_finished.emit(failed)
+            else:                        # as the real engines end a run that got nothing
+                time.sleep(2)
+                if eng.CURRENT_TASK_ID == task:
+                    signals.task_cancelled.emit()
     return fake_download
 
 

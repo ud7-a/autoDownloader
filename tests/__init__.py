@@ -112,5 +112,10 @@ def dispose_window(w):
     w._tabs_built = True              # the 1.5 s fallback must not build them later
     for timer in w.findChildren(QTimer):
         timer.stop()
+    # qfluentwidgets keeps one page history for the whole process: closing a page
+    # in the next test's window looked it up in this one, deleted by then.
+    from qfluentwidgets.common.router import qrouter
+    qrouter.stackHistories.pop(w.stackedWidget, None)
+    qrouter.history = [i for i in qrouter.history if i.stacked is not w.stackedWidget]
     w.hide()
     w.deleteLater()

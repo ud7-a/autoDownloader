@@ -167,7 +167,6 @@ class StartWithPickTests(unittest.TestCase):
         p = self.begun[-1]
         self.assertEqual(("torrent", prefer), (p["source"], p["prefer"]))
         self.assertIn("site_fallback", p)                   # what no torrent has: the site's
-        self.assertEqual(prefer, self.tab.last_watch_prefer)     # a retry follows it
 
     def test_the_website_picked_instead(self):
         self.settings["watchlist_source"] = "torrent"

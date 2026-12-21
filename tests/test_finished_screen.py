@@ -12,6 +12,15 @@ from ui.progress_tab import episodes_words, finished_text  # noqa: E402
 
 
 class FinishedScreenTests(unittest.TestCase):
+    def test_cancelled_episodes_werent_downloaded(self):
+        w = finished_text({"profile": "A", "episodes": [1, 2, 3], "failed": [3], "cancelled": [1]})
+        self.assertEqual(("1 of 3 episodes downloaded", "Watch episode 2"), (w["heading"], w["watch"]))
+
+    def test_nothing_landed(self):
+        w = finished_text({"profile": "A", "episodes": [1, 2], "failed": [1, 2]})
+        self.assertEqual(("Nothing was downloaded", 0), (w["heading"], w["got"]))
+        self.assertEqual("Try 1 and 2 again", w["retry"])
+
     def test_episode_words(self):
         self.assertEqual("Episode 12", episodes_words([12]))
         self.assertEqual("Episodes 9 to 12", episodes_words([12, 9, 10, 11]))

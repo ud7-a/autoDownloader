@@ -800,6 +800,11 @@ def _lookup_pids():
     return pids
 
 
+def cancelled_episodes(episodes):
+    """Those the user cancelled one by one (the X on their line)."""
+    return [ep for ep in episodes if ep_cancel_events.get(ep) and ep_cancel_events[ep].is_set()]
+
+
 def kill_stuck_chrome_processes(started_before=None):
     """Kill browsers this app owns: its SeleniumProfile, anything headless, chromedriver.
 
@@ -2388,7 +2393,8 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
         if task_started and not (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id):
             # episodes_list already excludes episodes skipped while paused.
             signals.run_report.emit({"profile": site_key, "episodes": list(episodes_list),
-                                     "failed": sorted(set(failed_eps))})
+                                     "failed": sorted(set(failed_eps)),
+                                     "cancelled": cancelled_episodes(episodes_list)})
         if not (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id) and (len(failed_eps) + cancelled_count < len(episodes_list)):
             signals.task_finished.emit(failed_eps)
         else:

@@ -764,6 +764,23 @@ class DiskSpaceTests(unittest.TestCase):
             self.assertEqual([], short)
 
 
+    def test_the_downloads_before_it_need_room_too(self):
+        from unittest import mock
+        from utils import disk
+        gb = 1024 ** 3
+        with mock.patch.object(disk, "typical_episode_bytes", return_value=gb), \
+                mock.patch.object(disk, "free_bytes", return_value=20 * gb):
+            run = ("C:\\x", "C:\\x\\A", 8)
+            self.assertEqual([], disk.check_space(*run)[1])                   # each fits alone
+            self.assertEqual([("C:", 24 * gb, 20 * gb)], disk.check_space(*run, ahead=[run, run])[1])
+            # Another drive's downloads don't count here -- but pass through the
+            # temp drive, one run at a time.
+            other = ("D:\\y", "D:\\y\\B", 9)
+            self.assertEqual([], disk.check_space(*run, ahead=[other])[1])
+            _per, short = disk.check_space(*run, ahead=[run, other, other], temp_dir="C:\\T", parallel=5)
+            self.assertEqual([("C:", 21 * gb, 20 * gb)], short)
+
+
 class FinalEpisodeTests(unittest.TestCase):
     def test_detects_witanime_final_marker(self):
         from core.selenium_engine import is_final_text

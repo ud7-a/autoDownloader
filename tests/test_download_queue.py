@@ -246,13 +246,95 @@ class Waiting(QueueCase):
         self.assertFalse(self.q.uses_profile("Other"))
 
 
+class Ended(QueueCase):
+    """What failed stays, with its retry, when the next download takes over."""
+
+    def report(self, title, episodes, failed=(), cancelled=()):
+        self.signals.run_report.emit({"profile": title, "episodes": list(episodes),
+                                      "failed": list(failed), "cancelled": list(cancelled)})
+
+    def run_first(self, *items):
+        self.q.add(items)
+        self.q.start_next()
+        self.settle()
+
+    def test_a_failure_outlives_the_next_start_and_is_retried(self):
+        prefer = {"res": "1080p"}
+        self.run_first(watch("a", "1-4", prefer), watch("b"))
+        self.report("a", [1, 2, 3, 4], [2, 4])
+        self.signals.task_finished.emit([2, 4])
+        self.settle()
+        self.assertEqual("b", self.q.running_item[0])
+        run = self.q.failures()[0]
+        self.assertEqual(("a", [1, 3], [2, 4]), (run.title, run.got, run.failed))
+        self.q.retry(run)
+        # After what runs now, by the same release; the rest of it stays listed.
+        self.assertEqual([watch("a", "2, 4", prefer)], self.q.items)
+        self.assertEqual(([1, 3], []), (self.q.finished[0].episodes, self.q.failures()))
+
+    def test_a_manual_one_is_retried_with_its_own_settings(self):
+        item = self.dq.manual_item(params("Mine", (1, 2), prefer={"group": "G"}))
+        self.run_first(item)
+        self.report("Mine", [1, 2], [1, 2])
+        self.signals.task_cancelled.emit()             # nothing landed: ends as cancelled
+        self.assertIs(self.q.failures()[0], self.q.result)
+        self.q.retry(self.q.result)
+        self.assertEqual([], self.q.finished)          # nothing of it left to list
+        self.settle()
+        self.assertEqual(([1, 2], {"group": "G"}),
+                         (self.dl.started[-1]["episodes_list"], self.dl.started[-1]["prefer"]))
+
+    def test_one_that_cant_start_is_kept(self):
+        self.dl.cant = {"gone"}
+        self.run_first(watch("gone", "5-6"), watch("good"))
+        self.assertEqual([("gone", [5, 6])], [(r.title, r.failed) for r in self.q.failures()])
+        self.assertIsNone(self.q.result)               # "good" is running
+        self.signals.task_cancelled.emit()
+        self.q.retry(self.q.failures()[0])
+        self.settle()
+        self.assertEqual([[5, 6]], [r.failed for r in self.q.failures()])     # still there
+
+    def test_a_run_cancelled_whole_isnt_listed(self):
+        self.run_first(watch("a", "1-2"))
+        self.report("a", [1, 2], cancelled=[1, 2])
+        self.assertEqual([], self.q.finished)
+        self.report("a", [1, 2], cancelled=[1])
+        self.assertEqual(([2], [1]), (self.q.finished[0].got, self.q.finished[0].cancelled))
+
+    def test_the_room_still_needed(self):
+        self.q.add([watch("a", "1-4"), self.dq.manual_item(params("Mine", (9, 10), target_dir="D:\\y")),
+                    watch("b", "7")])
+        self.q.start_next()
+        self.settle()
+        self.settings["unfinished_session"] = {"episodes": [3, 4]}       # 1 and 2 have landed
+        self.assertEqual([("C:\\x", "C:\\x\\a", 2), ("D:\\y", "D:\\y\\Mine", 2), ("C:\\x", "C:\\x\\b", 1)],
+                         self.q.space_needed("C:\\x"))
+        self.settings.pop("unfinished_session")                          # all of it has
+        self.assertEqual(0, self.q.space_needed("C:\\x")[0][2])
+
+
+class KeepAwake(unittest.TestCase):
+    def test_asks_windows_once_and_lets_go(self):
+        from utils import keep_awake
+        with mock.patch.object(keep_awake, "_held", False), \
+                mock.patch.object(keep_awake, "_request", return_value=True) as ask:
+            for on in (True, True, False, False):
+                keep_awake.hold(on)
+            self.assertEqual([0x80000001, 0x80000000], [c.args[0] for c in ask.call_args_list])
+            ask.return_value = 0                       # refused: asked again next time
+            keep_awake.hold(True)
+            self.assertFalse(keep_awake.held())
+
+
 class StartWhileRunning(unittest.TestCase):
-    def launch(self, running, alive=False, answer=None):
+    def launch(self, running, alive=False, answer=None, fits=True):
         from ui.downloader_tab import DownloaderWidget
         _app()
         fake = SimpleNamespace(_task_running=running, _engine_alive=lambda: alive, window=lambda: None,
                                last_download_params=params("Running"), _begin_download=mock.Mock(),
-                               queue_requested=mock.Mock())
+                               queue_requested=mock.Mock(), _download_dir=lambda: "C:\\x",
+                               queue=SimpleNamespace(space_needed=lambda _d: ["before it"]),
+                               _confirm_disk_space=mock.Mock(return_value=fits))
         with mock.patch("ui.download_queue.ask_busy_start", return_value=answer) as ask:
             DownloaderWidget._launch(fake, params())
         return fake, ask
@@ -269,6 +351,16 @@ class StartWhileRunning(unittest.TestCase):
             fake.queue_requested.emit.assert_called_once_with(params(), answer)
         fake, _ask = self.launch(True, answer=None)
         fake.queue_requested.emit.assert_not_called()
+
+    def test_a_queued_one_has_to_fit_after_those_before_it(self):
+        fake, _ask = self.launch(True, answer="queue")
+        fake._confirm_disk_space.assert_called_once_with(params(), ["before it"])
+        fake, _ask = self.launch(True, answer="replace")         # it goes first
+        fake._confirm_disk_space.assert_called_once_with(params(), [])
+        for running in (True, False):
+            fake, _ask = self.launch(running, answer="queue", fits=False)
+            fake.queue_requested.emit.assert_not_called()
+            fake._begin_download.assert_not_called()
 
     def test_a_cancelled_run_still_ending_is_waited_for(self):
         fake, ask = self.launch(False, alive=True)
@@ -464,6 +556,60 @@ class WindowWhileDownloading(unittest.TestCase):
         entry = {"title": "Show: Two", "url": "https://x/2", "cover": __file__}
         with mock.patch("ui.app_window.get_watchlist", return_value=[entry]):
             self.assertEqual([__file__, ""], self.w._covers_of(["Show: Two", "Unknown"]))
+
+    def test_awake_only_while_something_downloads(self):
+        from core.selenium_engine import pause_event
+        from utils import keep_awake
+        self.addCleanup(pause_event.clear)
+        self.signals.task_started.emit()
+        self.assertTrue(keep_awake.held())
+        with mock.patch("ui.progress_tab._kill_aria2"):
+            self.w.progress_interface.pause_task()
+        self.assertFalse(keep_awake.held())
+        with mock.patch.object(self.w.progress_interface, "_apply_paused_panel", return_value=True):
+            self.w.progress_interface.resume_task()
+        self.assertTrue(keep_awake.held())
+        self.signals.task_finished.emit([])
+        self.assertFalse(keep_awake.held())
+
+    def test_a_run_that_got_nothing_stays_until_seen(self):
+        self.signals.task_started.emit()
+        self.w.open_tab("news_interface")
+        with mock.patch.object(self.w.notifier, "notify"):
+            self.signals.run_report.emit({"profile": "Show", "episodes": [1], "failed": [1], "cancelled": []})
+        self.signals.task_cancelled.emit()
+        self.w.show_library()                               # not looked at yet
+        tab = self.w.progress_interface
+        self.assertTrue(self.w.progress_added)
+        self.assertEqual("Nothing was downloaded", tab.lbl_done.text())
+        with mock.patch.object(self.w.queue, "retry") as retry:
+            tab.btn_retry_failed.click()
+        retry.assert_called_once_with(self.w.queue.finished[0])
+        self.w._await_finish_dismiss = True
+        self.w.switchTo(tab)
+        self.w.show_library()
+        self.assertFalse(self.w.progress_added)
+        self.assertEqual([], self.w.queue.finished)
+
+    def test_watch_plays_the_run_shown_not_the_last_download(self):
+        from ui.download_queue import Finished
+        run = Finished(watch("Old", "1-2"), {"episodes": [1, 2], "failed": [2]}, "C:\\old")
+        self.w.queue.finished = [run]
+        self.dl.last_download_folder = "C:\\new"
+        self.w._on_task_cancelled()                         # the one after it, cancelled
+        with mock.patch("ui.app_window._play_first_video") as play, \
+                mock.patch("ui.app_window._episode_files", return_value={1: "f", 2: ""}):
+            self.w.on_start_watching()
+        self.assertEqual(("C:\\old", [1, 2]), (play.call_args.args[0], play.call_args.args[2]))
+
+    def test_cancelled_episodes_arent_announced_as_downloaded(self):
+        with mock.patch.object(self.w.notifier, "notify") as notify:
+            self.w._on_run_report({"profile": "Show", "episodes": [1, 2], "failed": [], "cancelled": [2]})
+            self.assertIn("1 episode downloaded", notify.call_args.args[1])
+            notify.reset_mock()
+            self.w._on_run_report({"profile": "Show", "episodes": [1], "failed": [], "cancelled": [1]})
+            notify.assert_not_called()
+
     def test_a_queued_start_leaves_the_page(self):
         self.w.open_tab("news_interface")
         with mock.patch.object(self.dl, "start_watch_download",
