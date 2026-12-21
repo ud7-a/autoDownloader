@@ -52,6 +52,23 @@ See [the release guide](docs/RELEASING.md).
 - Buttons with text, menus, empty pages and What's new use the same new
   icons, in a lighter weight, so every icon in the app matches.
 
+### ⌨️ Keyboard shortcuts, and a log when something goes wrong
+<!-- app: Ctrl+F opens Search, Ctrl+1 to Ctrl+7 open the pages and F5 checks the page again. The app also tells you when something goes wrong. -->
+- Ctrl+F opens Search, ready to type. Ctrl+1 to Ctrl+7 open the pages in
+  the sidebar's order (the sidebar's tooltips say which). F5 checks the open
+  page again: Search, the Watchlist, Anime news, or the Library's folder scan.
+  Esc empties the Search box. They do nothing while a download runs, since
+  the sidebar is locked then.
+- When something goes wrong unexpectedly, the app keeps going and now tells
+  you, with a button to the folder holding the details. It tells you at most
+  once every ten minutes.
+- The app now keeps a log, app.log, of what it did in this session and what
+  failed along the way: a site that didn't answer, a poster that didn't load,
+  a download step. Before, these left no trace. Settings has a new Help
+  section listing the shortcuts, with a button that opens the folder.
+- A download that stops on an unexpected error now says where to look
+  instead of "Check console", which the installed app doesn't have.
+
 ### 📐 One layout across every page
 <!-- app: Every page now starts at the same left edge, with the same title, section headings, empty states and button sizes. -->
 - Every page shares one width, so the title and content no longer move left

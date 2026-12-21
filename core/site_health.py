@@ -29,6 +29,9 @@ import os
 import threading
 import time
 from urllib.parse import urlparse
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 STATE_FILE = "site_health.json"
 
@@ -131,8 +134,8 @@ def _save():
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_state, f, indent=2, ensure_ascii=False, sort_keys=True)
         os.replace(tmp, path)
-    except Exception:
-        pass
+    except Exception as e:
+        _log.info("Couldn't save what the app learned about the sites: %s", e)
 
 
 def reset_for_tests():
@@ -202,7 +205,7 @@ def record_detection(url, anchor_count, found):
             rec["anchors"] = anchor_count
             _save()
     except Exception:
-        pass
+        _log.exception("Noting a site's page that stopped working failed")
 
 
 # ---------------------------------------------------------------- consumers

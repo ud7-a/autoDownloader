@@ -6,6 +6,9 @@ import tempfile
 import threading
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 
 def _prune_cover_cache(cache_dir, max_files=800):
@@ -134,7 +137,8 @@ def cached_cover(url, cache_dir, fetch=None, scale_to=(400, 560), stop=None, kee
     try:
         # A bounded wait: closing the app waits for the posters being fetched.
         data = (fetch or _cover_bytes)(url, timeout=COVER_TIMEOUT)
-    except Exception:
+    except Exception as e:
+        _log.info("A poster didn't load (%s): %s", url, e)
         return None
     if not img.loadFromData(data) or img.isNull():
         return None

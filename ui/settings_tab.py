@@ -212,6 +212,8 @@ class SettingsWidget(QWidget):
         self.accent = AccentPicker()
         self.sections.add("appearance", "Appearance", "The colours of every screen.",
                           t.SettingsGroup(self.background, self.accent))
+        self.sections.add("help", "Help", "Keys that save a click, and what to send when "
+                                          "something doesn't work.", self._help())
         lay.addWidget(self.sections)
         lay.addStretch(1)
 
@@ -294,6 +296,25 @@ class SettingsWidget(QWidget):
         name = "When SubDL has no Arabic subtitles yet"
         rows.append(t.SettingRow(name, "", d.combo_translate, info=hint_icon(d.subtitle_settings, name)))
         return t.SettingsGroup(*rows)
+
+    def _help(self):
+        from ui import keys
+        shortcuts = t.SettingRow(
+            "Keyboard shortcuts",
+            f"{keys.SEARCH_KEY}: Search. Ctrl+1 to Ctrl+{len(keys.PAGES)}: the pages, in the "
+            f"sidebar's order. {keys.REFRESH_KEY}: check the page again. Esc: clear the search.")
+        self.btn_logs = _button(PushButton(icons.Regular.FOLDER, "Open folder"))
+        self.btn_logs.setToolTip("Opens the app folder in Explorer")
+
+        def open_folder():
+            from ui.app_window import open_app_folder
+            open_app_folder()
+        self.btn_logs.clicked.connect(open_folder)
+        logs = t.SettingRow(
+            "Logs and error reports",
+            "app.log says what the app did this session and what failed along the way. "
+            "last_errors.txt keeps unexpected errors from every session.", self.btn_logs)
+        return t.SettingsGroup(shortcuts, logs)
 
     def _notifications(self, d, watchlist):
         t.fluent_combo(d.combo_sound)

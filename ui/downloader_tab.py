@@ -3,7 +3,7 @@ import threading
 import sys
 from urllib.parse import unquote
 
-from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QIntValidator
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDialog, QSizePolicy)
 
@@ -20,6 +20,9 @@ from ui import theme as t
 from ui.styles import apply_danger_style
 from ui.secret_field import SecretLineEdit
 from utils.naming import safe_folder_name
+from ui.download_threads import FillerLookupThread, ConnectionCheckThread, ProfileCoverThread
+from ui.episode_range import (compact_episode_spec, episodes_phrase, spec_to_ranges,
+                              opening_spec, EpisodeRangePicker)
 
 
 # Sentinel stored in selected_sound to mean "no finish sound". Distinct from ""
@@ -27,144 +30,10 @@ from utils.naming import safe_folder_name
 SOUND_NONE = "__none__"
 
 
-class FillerLookupThread(QThread):
-    """A profile's filler episode numbers, once: from animefillerlist.com by the
-    anime's names (the profile's, and its AniList names), whatever it downloads
-    from; from its download site only when that list hasn't got the anime.
-
-    Both sites list every episode of the show on any single episode page -- witanime
-    badges them "فيلر", animerco writes "- فلر" into the list item -- so one page is
-    enough, whichever episode it is. Runs off the GUI thread because witanime's page
-    is ~900 KB.
-    """
-    done = pyqtSignal(list, str, str)   # (episode numbers, error message, source site)
-    LIST_NAME = "animefillerlist.com"
-
-    def __init__(self, url_template, title="", parent=None, names=()):
-        super().__init__(parent)
-        self.url_template = url_template or ""
-        self.title = title or ""
-        self.names = [self.title] + [n for n in names or () if n]
-
-    def run(self):
-        from core.anilist_search import anilist_id_of
-        from core.filler import fillerlist_filler
-        problem = ""
-        try:
-            found = fillerlist_filler(self.names)
-        except Exception as err:
-            found, problem = None, f"{self.LIST_NAME} couldn't be reached ({type(err).__name__})"
-        if found is not None:
-            self.done.emit(list(found[0]), "", self.LIST_NAME)
-            return
-        url = self.url_template.replace("{x}", "1")
-        if not url.startswith("http") or anilist_id_of(url) or self.isInterruptionRequested():
-            # No download site to ask (a show from torrents): the list was the answer.
-            self.done.emit([], problem, self.LIST_NAME)
-            return
-        self._from_sites(url)
-
-    def _from_sites(self, url):
-        from core.filler import parse_filler_episodes
-        from ui.search_tab import site_display_name, extract_domain
-        here = site_display_name(extract_domain(url))
-        try:
-            episodes = parse_filler_episodes(self._page(url))
-        except Exception as err:
-            self.done.emit([], f"{type(err).__name__}: {err}", "")
-            return
-        # Ask the other site as well, and merge -- filler numbering belongs to the
-        # anime, so both lists describe the same episodes.
-        #
-        # "Only when this site found nothing" was the obvious rule and it is wrong:
-        # animerco marks 2 of Bleach's 366 episodes where witanime marks 163, so a
-        # non-empty answer there is not a complete one. An animerco profile
-        # therefore always asks witanime (one fetch, about a second, far better
-        # data), while a witanime profile only bothers when it came up empty --
-        # animerco needs a browser, takes ~5 s, and rarely adds anything.
-        from core.filler import wants_other_site
-        want_other = wants_other_site(url, episodes)
-        other, source = [], ""
-        if want_other and not self.isInterruptionRequested():
-            try:
-                other, source = self._from_other_site(url)
-            except Exception:
-                other, source = [], ""      # a failed fallback is just "none found"
-
-        merged = sorted(set(episodes) | set(other))
-        if episodes and other:
-            label = f"{here} + {source}"
-        elif other:
-            label = source
-        else:
-            label = here
-        self.done.emit(merged, "", label if merged else here)
-
-    def _page(self, url):
-        """The page's HTML, fetched the way the app already reaches that site."""
-        if "witanime" in url:
-            from ui.search_tab import fetch_anime_page
-            return fetch_anime_page(url)
-        # animerco serves this list to a normal headless browser.
-        from ui.search_tab import _make_headless_driver
-        driver = _make_headless_driver()
-        try:
-            driver.get(url)
-            return driver.page_source
-        finally:
-            try:
-                driver.quit()
-            except Exception:
-                pass
-
-    def _from_other_site(self, url):
-        """(episodes, site name) for the same anime on the other supported site."""
-        from urllib.parse import quote
-        from core.filler import parse_filler_episodes, pick_cross_site_match
-        from ui.search_tab import (SUPPORTED_SITES, fetch_anime_page,
-                                   parse_witanime_results, site_display_name,
-                                   page_anchors, _make_headless_driver)
-        if not self.title or self.isInterruptionRequested():
-            return [], ""
-
-        if "witanime" in url:               # witanime profile -> ask animerco
-            domain = "eta.animerco.org"
-            search = SUPPORTED_SITES[domain].replace("{query}", quote(self.title))
-            driver = _make_headless_driver()
-            try:
-                driver.get(search)
-                rows = [{"title": (r.get("title") or r.get("text") or "").strip(),
-                         "link": r.get("href", "")}
-                        for r in page_anchors(driver) if "/animes/" in (r.get("href") or "")]
-                hit = pick_cross_site_match(self.title, rows)
-                if not hit:
-                    return [], ""
-                driver.get(hit["link"])
-                page = driver.page_source
-            finally:
-                try:
-                    driver.quit()
-                except Exception:
-                    pass
-            # animerco marks filler on EPISODE pages, so follow the first episode.
-            first = self._first_animerco_episode(page)
-            return (parse_filler_episodes(self._page(first)) if first else []), "animerco"
-
-        domain = "witanime.site"            # animerco profile -> ask witanime
-        search = SUPPORTED_SITES[domain].replace("{query}", quote(self.title))
-        hit = pick_cross_site_match(self.title, parse_witanime_results(fetch_anime_page(search)))
-        if not hit:
-            return [], ""
-        return parse_filler_episodes(fetch_anime_page(hit["link"])), site_display_name(domain)
-
-    @staticmethod
-    def _first_animerco_episode(html):
-        import re
-        found = re.search(r'''href=['"]([^'"]*/episodes/[^'"]+)['"]''', html or "", re.I)
-        return found.group(1) if found else ""
-
-
 from ui.section_panel import setting_label  # noqa: E402  (shared with Settings)
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 
 def builtin_sound_path():
@@ -241,71 +110,6 @@ def _is_transient(site_key):
         return site_key not in sites_data or bool((sites_data.get(site_key) or {}).get("_transient"))
 
 
-def compact_episode_spec(nums):
-    """Collapse a list of episode numbers into a compact spec string ('1-5, 8-12')."""
-    nums = sorted(set(nums))
-    out, i = [], 0
-    while i < len(nums):
-        j = i
-        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
-            j += 1
-        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
-        i = j + 1
-    return ", ".join(out)
-
-
-def episodes_phrase(nums):
-    """What a download would fetch, as the Downloader says it: "Episode 7",
-    "4 episodes: 9, 10, 11 and 12", "24 episodes: 1 to 24". Runs of five or more
-    are given as "from to", shorter ones listed."""
-    nums = sorted(set(nums))
-    if not nums:
-        return "No episodes chosen"
-    if len(nums) == 1:
-        return f"Episode {nums[0]}"
-    parts = []
-    for token in compact_episode_spec(nums).split(", "):
-        a, _, b = token.partition("-")
-        if not b:
-            parts.append(a)
-        elif int(b) - int(a) >= 4:
-            parts.append(f"{a} to {b}")
-        else:
-            parts.extend(str(n) for n in range(int(a), int(b) + 1))
-    listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
-    return f"{len(nums)} episodes: {listed}"
-
-
-def spec_to_ranges(text):
-    """Parse a spec string ('1-5, 8-12', '5') into a list of (from, to) tuples.
-    Tolerant -- unparseable tokens are skipped. Used to seed the range picker."""
-    ranges = []
-    for tok in (text or "").split(","):
-        tok = tok.strip().replace("–", "-").replace("—", "-")   # normalize en/em dashes
-        if not tok:
-            continue
-        if "-" in tok:
-            parts = [p.strip() for p in tok.split("-")]
-            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                ranges.append((int(parts[0]), int(parts[1])))
-        elif tok.isdigit():
-            ranges.append((int(tok), int(tok)))
-    return ranges
-
-
-def opening_spec(stored, missing):
-    """The episodes shown chosen when an anime is opened in the Downloader: the
-    ones remembered from last time -- unless nothing is remembered, or all of it
-    is downloaded already while the Library knows of episodes that aren't. Then
-    the first of those (it offered episode 1 of a show watched up to 5 and
-    downloaded up to 8)."""
-    if missing:
-        remembered = {ep for a, b in spec_to_ranges(stored) for ep in range(a, min(b, a + 5000) + 1)}
-        if not remembered & set(missing):
-            return str(min(missing))
-    return stored or "1"
-
-
 def library_missing(profile, download_dir):
     """The episodes of `profile`'s season the Library knows of but that aren't
     downloaded; [] when it isn't in the Library (or the Library can't be read)."""
@@ -315,305 +119,6 @@ def library_missing(profile, download_dir):
         return describe(entry, part, download_dir)[2] if entry is not None else []
     except Exception:
         return []
-
-
-class EpisodeRangePicker(QWidget):
-    """Pick episodes as one or more inclusive From/To ranges.
-
-    One range is always shown; 'Add range' (at the end of the last range) adds
-    more so gaps are possible (e.g. 1-5 and 8-12). No syntax for the user to get
-    wrong -- the number boxes can't hold letters or negatives. Emits `changed`
-    on any edit, and serializes to/from the compact spec string used elsewhere.
-    """
-    changed = pyqtSignal()
-    LABEL_W = 80                   # the Download form's label column: "Episodes" / "and" / "Save to"
-    ROW_SPACING = 12
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._rows = []
-        self._limits = None        # (first, last) episode the anime has, if known
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        self._rows_box = QVBoxLayout()
-        self._rows_box.setSpacing(8)
-        root.addLayout(self._rows_box)
-
-        # Rides at the end of the last range (moved there as ranges come and go),
-        # not on a row of its own under them.
-        self.btn_add = t.make_button("Add range", "normal", icons.Regular.ADD)
-        self.btn_add.setParent(self)
-        self.btn_add.clicked.connect(self._on_add_clicked)
-
-        self._add_row()   # always start with one range
-
-    def _on_add_clicked(self):
-        self._add_row()
-        self.changed.emit()
-
-    def _add_row(self, a=1, b=1):
-        row = QWidget()
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(self.ROW_SPACING)
-
-        # "Episodes [− 9 +] to [− 12 +]", and "and [..] to [..]" for each extra range.
-        lbl_from = t.label("Episodes", 14, 600)
-        lbl_from.setFixedWidth(self.LABEL_W)
-        sp_from = t.Stepper()
-        sp_to = t.Stepper()
-        for sp, val in ((sp_from, a), (sp_to, b)):
-            self._apply_limits(sp)
-            sp.setValue(val)          # clamped into the anime's episodes when known
-            sp.setFixedWidth(136)
-        lbl_to = t.label("to", 14, 400, t.MUTED)
-        sp_from.valueChanged.connect(self.changed.emit)
-        sp_to.valueChanged.connect(self.changed.emit)
-
-        btn_rm = t.make_button("", "normal", icons.Regular.CLOSE,
-                               extra="QPushButton { padding: 0; }")    # the icon centred in 40 x 40
-        btn_rm.setFixedSize(40, 40)
-        btn_rm.setToolTip("Remove this range")
-
-        h.addWidget(lbl_from)
-        h.addWidget(sp_from)
-        h.addWidget(lbl_to)
-        h.addWidget(sp_to)
-        h.addWidget(btn_rm)
-        h.addStretch(1)
-
-        entry = {"widget": row, "from": sp_from, "to": sp_to, "rm": btn_rm, "label": lbl_from}
-        btn_rm.clicked.connect(lambda: self._remove_row(entry))
-        self._rows.append(entry)
-        self._rows_box.addWidget(row)
-        self._update_remove_buttons()
-        return entry
-
-    def _remove_row(self, entry):
-        if len(self._rows) <= 1:
-            return
-        self._rows.remove(entry)
-        self._drop_row(entry["widget"])
-        self._update_remove_buttons()
-        self.changed.emit()
-
-    def _drop_row(self, widget):
-        # Hidden and deleted in place. setParent(None) made the row a window of
-        # its own, and the show Qt queued when it joined the layout then opened it
-        # as an empty "python" window (set_spec runs twice in a row on a load).
-        if self.btn_add.parent() is widget:      # 'Add range' lives on; the row doesn't
-            widget.layout().removeWidget(self.btn_add)
-            self.btn_add.setParent(self)
-        self._rows_box.removeWidget(widget)
-        widget.hide()
-        widget.deleteLater()
-
-    def _update_remove_buttons(self):
-        # No point removing the only range -- hide its ✕.
-        only = len(self._rows) <= 1
-        for i, e in enumerate(self._rows):
-            e["rm"].setVisible(not only)
-            e["label"].setText("Episodes" if i == 0 else "and")
-        self._dock_add_button()
-
-    def _dock_add_button(self):
-        """Put 'Add range' after the last range's boxes (and its ✕)."""
-        if not self._rows:
-            return
-        row = self._rows[-1]["widget"]
-        if self.btn_add.parent() is row:
-            return
-        old = self.btn_add.parentWidget()
-        if old is not None and old is not self and old.layout() is not None:
-            old.layout().removeWidget(self.btn_add)
-        h = row.layout()
-        h.insertWidget(h.count() - 1, self.btn_add)      # before the row's stretch
-        self.btn_add.show()
-
-    def _apply_limits(self, sp):
-        if self._limits:
-            first, last = self._limits
-            sp.setRange(first, last)
-            sp.setToolTip(f"This anime has episodes {first}–{last}.")
-        else:
-            sp.setRange(0, 99999)
-            sp.setToolTip("")
-
-    def set_limits(self, limits):
-        """Cap every box to (first, last) -- the anime's real episodes -- or lift
-        the cap with None. Values already outside are pulled inside."""
-        self._limits = tuple(limits) if limits else None
-        for e in self._rows:
-            for sp in (e["from"], e["to"]):
-                self._apply_limits(sp)
-
-    def limits(self):
-        return self._limits
-
-    def ranges(self):
-        return [(e["from"].value(), e["to"].value()) for e in self._rows]
-
-    def episodes(self):
-        """Return (sorted_unique_episode_list, None) or ([], error_message)."""
-        eps = set()
-        for a, b in self.ranges():
-            if a > b:
-                return [], f"{a} to {b} runs backwards. Put the smaller number first."
-            eps.update(range(a, b + 1))
-        if not eps:
-            return [], "Pick at least one episode."
-        return sorted(eps), None
-
-    def spec(self):
-        """Compact spec string for saving/history; falls back to raw ranges if invalid."""
-        eps, err = self.episodes()
-        if not err:
-            return compact_episode_spec(eps)
-        return ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in self.ranges())
-
-    def set_spec(self, text):
-        """Fill the boxes with a spec ("1-5, 8-12").
-
-        A spec handed in -- a saved range, a History re-download -- names episodes
-        that do exist (they were picked or downloaded before), so it widens the
-        limits rather than being bent to fit them: replacing it once turned a "25-26"
-        re-download into all 24 episodes. The limits only stop typing past them.
-        """
-        ranges = spec_to_ranges(text) or [(1, 1)]
-        if self._limits:
-            first, last = self._limits
-            lo = min([first] + [a for a, _b in ranges])
-            hi = max([last] + [b for _a, b in ranges])
-            if (lo, hi) != (first, last):
-                self.set_limits((lo, hi))
-        for e in list(self._rows):
-            self._drop_row(e["widget"])
-        self._rows.clear()
-        for a, b in ranges:
-            self._add_row(a, b)
-        self._update_remove_buttons()
-
-
-def encode_check_url(url):
-    """Percent-encode a Base URL's path/query so it can be requested.
-
-    These profiles' Base URLs often hold raw Arabic (…/episode/one-piece-الحلقة-444/),
-    and urllib's Request() raises UnicodeEncodeError on a non-ASCII URL before any
-    request goes out. Already-encoded URLs pass through unchanged ('%' stays safe), so
-    this is idempotent.
-    """
-    import urllib.parse
-    sp = urllib.parse.urlsplit(url or "")
-    return urllib.parse.urlunsplit((
-        sp.scheme,
-        sp.netloc,
-        urllib.parse.quote(sp.path, safe="/%~"),
-        urllib.parse.quote(sp.query, safe="=&%~"),
-        "",
-    ))
-
-
-class ConnectionCheckThread(QThread):
-    """Check a profile's Base URL is reachable, off the UI thread -- so clicking
-    Start never freezes the window while the network connection times out."""
-    result = pyqtSignal(bool, str)   # (ok, error_message)
-
-    def __init__(self, url):
-        super().__init__()
-        self.url = url
-
-    def run(self):
-        ok, err = False, ""
-        try:
-            import urllib.request, urllib.parse, ssl, socket
-            from urllib.error import HTTPError
-            # Encode first: a raw-Arabic Base URL would otherwise raise
-            # UnicodeEncodeError here and skip both reachability tiers below.
-            check_url = encode_check_url(self.url)
-            req = urllib.request.Request(
-                check_url,
-                headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                         'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
-            )
-            if self.isInterruptionRequested():
-                self.result.emit(False, "cancelled")
-                return
-            try:
-                # Tier 1: standard TLS-verified reach.
-                with urllib.request.urlopen(req, timeout=5.0):
-                    ok = True
-            except HTTPError:
-                ok = True   # any HTTP status means the server is alive
-            except Exception as first_err:
-                s = str(first_err).lower()
-                if any(w in s for w in ["ssl", "cert", "handshake", "verification", "untrusted"]):
-                    # Tier 2: only if it failed on TLS validation, retry unverified.
-                    try:
-                        ctx = ssl._create_unverified_context()
-                        with urllib.request.urlopen(req, timeout=5.0, context=ctx):
-                            ok = True
-                    except HTTPError:
-                        ok = True
-                    except Exception as fb:
-                        err = str(fb)
-                else:
-                    err = str(first_err)
-            # Tier 3: DNS resolves -> site is up even if Cloudflare reset the socket.
-            if not ok:
-                host = urllib.parse.urlsplit(self.url).netloc.split(':')[0]
-                try:
-                    if host:
-                        socket.gethostbyname(host)
-                        ok = True
-                except Exception as dns_err:
-                    # Tier 4: the machine's resolver is the problem, not the site. ISP
-                    # resolvers routinely return NXDOMAIN for these domains, and every
-                    # tier above this one goes through that same resolver, so the check
-                    # failed while the download would have worked: all three browsers
-                    # pass --host-resolver-rules built from Google Public DNS (see
-                    # utils.browser_flags). Ask the same resolver they use before
-                    # blocking Start over a name the browser can resolve fine.
-                    resolved = False
-                    if host:
-                        try:
-                            from utils.browser_flags import google_resolve
-                            resolved = bool(google_resolve(host))
-                        except Exception:
-                            resolved = False
-                    if resolved:
-                        ok = True
-                    else:
-                        err = f"DNS resolution failed: {dns_err}"
-        except Exception as e:
-            # Any unexpected failure must still report back, or Start stays disabled.
-            err = str(e)
-        self.result.emit(ok, err)
-
-
-class ProfileCoverThread(QThread):
-    """AniList covers for profiles with none (utils/profile_covers.py), one at a
-    time; found() after each one saved."""
-    found = pyqtSignal()
-
-    def __init__(self, profiles):
-        super().__init__()
-        self.profiles = profiles
-
-    def run(self):
-        from core.torrent import show_names
-        from utils import profile_covers
-        for name in self.profiles:
-            if self.isInterruptionRequested():
-                return
-            try:
-                names, _season = show_names(name)
-                if profile_covers.fetch(name, names):
-                    self.found.emit()
-            except Exception:
-                continue
 
 
 class DownloaderWidget(QWidget):
@@ -1084,7 +589,7 @@ class DownloaderWidget(QWidget):
             self.overview.set_profile(profile, self.txt_dir.text(),
                                       day=watch.get("release_day") or "", cover=watch.get("cover") or "")
         except Exception:
-            pass                         # a broken Library file must not break the Downloader
+            _log.exception("The Downloader couldn't show %s from the Library", profile)
         if hasattr(self, "_carousel_apply"):
             self._sync_choices()
         self._refresh_bar()
@@ -1176,7 +681,7 @@ class DownloaderWidget(QWidget):
         try:
             self._fetch_profile_covers(names, covers)
         except Exception:
-            pass                         # covers are a nicety: never in the way
+            _log.exception("Fetching the profiles' covers failed")   # a nicety: never in the way
 
     def _arm_day_timer(self, now=None):
         """Fire the day timer a few seconds after the next midnight."""
@@ -1213,6 +718,7 @@ class DownloaderWidget(QWidget):
                                   lambda e: profile_for(e, profiles), downloaded,
                                   lambda name: self._failed.get(name, set()))
         except Exception:
+            _log.exception("Building the week board failed")
             week = {"days": [], "unknown": []}
         followed = bool(watchlist) and bool(week["days"])
         self.week.setVisible(followed)
@@ -1319,6 +825,7 @@ class DownloaderWidget(QWidget):
         try:
             self.ep_bar.set_episodes(self._bar_episodes(profile))
         except Exception:
+            _log.exception("The Downloader couldn't read %s's episodes from the Library", profile)
             self.ep_bar.set_episodes([])     # a broken Library file must not break the page
             return
         chosen, err = self.ep_picker.episodes()

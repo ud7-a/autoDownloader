@@ -998,7 +998,7 @@ class DeferredTabsTests(unittest.TestCase):
         from ui import theme as t
         from ui.section_panel import HintIcon
         panels = [f for f in s.findChildren(QFrame) if f.objectName() == "SettingsSection"]
-        self.assertEqual(5, len(panels))     # Downloads, Subtitles, Notifications, Websites, Appearance
+        self.assertEqual(6, len(panels))     # Downloads, Subtitles, Notifications, Websites, Appearance, Help
         self.assertEqual([], [h for h in s.findChildren(HintIcon) if h.isVisibleTo(s)])
         rows = {r.title.text(): r for r in s.findChildren(t.SettingRow)}
         self.assertIn("aistudio.google.com", rows["Natural machine translation: Gemini key"].hint.text())

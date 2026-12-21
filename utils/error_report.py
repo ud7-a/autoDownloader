@@ -16,6 +16,9 @@ install() changes both halves of that:
     via faulthandler -- is appended with its traceback to last_errors.txt in the app
     folder. Not a .log file on purpose: the clear-on-start deletes *.log, and a
     crash report that vanishes on the next launch would be useless.
+
+The window is told too (on_error), so the user hears that something went wrong
+instead of a button that quietly did nothing.
 """
 
 import datetime
@@ -34,6 +37,30 @@ MAX_BYTES = 256 * 1024          # keeps the newest errors; old ones are trimmed 
 _path = None
 _native = None                  # kept open: faulthandler writes to it on a hard crash
 _lock = threading.Lock()
+_listener = None                # on_error(): called with a one-line summary
+
+
+def on_error(listener):
+    """Call `listener(summary)` after each unexpected error is recorded (None
+    stops it). It may run on any thread: the window hands it to its own."""
+    global _listener
+    _listener = listener
+
+
+def summary(exc_type, exc):
+    """One line for an error: "KeyError: 'cover'"."""
+    text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    return f"{exc_type.__name__}: {text}" if text else exc_type.__name__
+
+
+def _tell(exc_type, exc):
+    listener = _listener
+    if listener is None:
+        return
+    try:
+        listener(summary(exc_type, exc))
+    except Exception:
+        pass                    # the window may be gone (closing)
 
 
 def _version():
@@ -80,6 +107,7 @@ def _excepthook(exc_type, exc, tb):
         sys.__excepthook__(exc_type, exc, tb)
         return
     record("unhandled error", "".join(traceback.format_exception(exc_type, exc, tb)))
+    _tell(exc_type, exc)
     # Still show it when there is a console (running from source).
     if sys.stderr is not None:
         try:
@@ -94,6 +122,7 @@ def _thread_excepthook(args):
     name = getattr(args.thread, "name", "?")
     record(f"unhandled error in thread {name!r}",
            "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+    _tell(args.exc_type, args.exc_value)
 
 
 def install(app_dir):

@@ -17,6 +17,25 @@ from utils.naming import VIDEO_EXTENSIONS
 # Small enough for a 1080p laptop at 150% scaling (1280x720 usable) or 1280x720
 # at 125%; every tab is laid out to fit this (see ui/responsive.py).
 MIN_WIDTH, MIN_HEIGHT = 860, 520
+# An unexpected error is said at most this often (seconds): one that repeats
+# (a timer failing every second) must not bury the window in notices.
+ERROR_NOTICE_GAP = 600
+
+
+def open_app_folder():
+    """The app folder in Explorer: app.log, last_errors.txt and the rest."""
+    import os
+    from utils.config import APP_DIR
+    try:
+        os.startfile(APP_DIR)
+    except OSError:
+        pass
+
+
+def error_notice_due(last_shown, now, gap=ERROR_NOTICE_GAP):
+    """Whether to tell the user about an error recorded `now`, when the last
+    notice went up at `last_shown` (None: none yet this session)."""
+    return last_shown is None or now - last_shown >= gap
 
 
 def place_window(settings, screens, primary):
@@ -230,11 +249,18 @@ def _play_first_video(folder, parent=None, episodes=None):
 class AppWindow(FluentWindow):
     # A keyboard shortcut needs the user (from main.py's startup check thread).
     shortcut_warning = pyqtSignal(str)
+    # An unexpected error was written to last_errors.txt (utils/error_report.py),
+    # from any thread: its one-line summary.
+    error_recorded = pyqtSignal(str)
 
     def __init__(self, autostart_commands: list | None = None, open_library: bool = False,
                  download_next: bool = False):
         super().__init__()
         self.shortcut_warning.connect(self._show_shortcut_warning)
+        self._error_notice_at = None
+        self.error_recorded.connect(self._show_error_notice)
+        from utils import error_report
+        error_report.on_error(self.error_recorded.emit)
         # The keyboard shortcuts' messages from a second launch (utils/instance.py).
         from utils.instance import open_library_message_id, message_id, DOWNLOAD_NEXT_MESSAGE
         self._open_library_msg = open_library_message_id()
@@ -303,6 +329,9 @@ class AppWindow(FluentWindow):
         self.progress_added = False
 
         self.init_navigation()
+        # Ctrl+F, Ctrl+1..7 and F5 (ui/keys.py).
+        from ui import keys
+        keys.install(self)
         # Started by the Library shortcut (--library): the Library is built now and
         # shown first; every other tab still waits for the first paint.
         self._first_page = self._ensure_library() if open_library else self.downloader_interface
@@ -1157,6 +1186,26 @@ class AppWindow(FluentWindow):
         from qfluentwidgets import InfoBar, InfoBarPosition
         InfoBar.warning("Keyboard shortcut", message, position=InfoBarPosition.TOP,
                         duration=12000, parent=self)
+
+    def _show_error_notice(self, summary):
+        """An unexpected error was caught and written down: the app carries on,
+        but what the user just did may not have finished. Say so, with the way to
+        the report -- at most every ERROR_NOTICE_GAP seconds."""
+        import time
+        now = time.monotonic()
+        if not error_notice_due(self._error_notice_at, now):
+            return
+        self._error_notice_at = now
+        from qfluentwidgets import InfoBar, InfoBarPosition, PushButton
+        bar = InfoBar.warning(
+            "Something went wrong",
+            f"The app kept going, but what you just did may not have finished ({summary}). "
+            "The details are in last_errors.txt in the app folder.",
+            position=InfoBarPosition.TOP, duration=15000, parent=self)
+        btn = PushButton("Open folder")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(open_app_folder)
+        bar.addWidget(btn)
 
     def show_library(self):
         """The Library shortcut, with the app already open. While a download runs

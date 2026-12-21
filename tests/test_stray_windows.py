@@ -203,7 +203,7 @@ class StrayWindows(unittest.TestCase):
     def test_rows_that_depend_on_the_data(self):
         """Buttons that show only for some anime: a set shortcut, a download
         history, watched episodes still on disk."""
-        from ui.watch_later_tab import _ShortcutRow
+        from ui.library_shortcuts import _ShortcutRow
         host = self.host()
         shown = self.watch()
         with_key, without = _ShortcutRow("library", "Ctrl+Alt+K"), _ShortcutRow("library", "")

@@ -835,6 +835,12 @@ class WeekBoard(QWidget):
                     day.shows.addWidget(self._button(item))
                 day.empty.setVisible(not items)
             self.grid.addWidget(day, 0, i)
+            # Shown now: a widget added to a parent already on screen is only
+            # shown on the event loop's next pass, and until then the layout
+            # leaves it out. At start-up (the Downloader's showEvent) that left
+            # the board without its days for as long as the other tabs took to
+            # build.
+            day.show()
             # Today twice as wide (and a bit) when it has something to show.
             if lit:
                 self._lit_col = i
@@ -850,6 +856,7 @@ class WeekBoard(QWidget):
                 b = self._button(item)
                 b.setFixedWidth(220)
                 row.addWidget(b)
+                b.show()                         # as the days above
             host.setVisible(bool(items))
         self.set_selected(self._selected)
 

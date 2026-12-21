@@ -1115,8 +1115,9 @@ class SubtitleCheckTests(Tmp):
         from PyQt6.QtWidgets import QApplication, QWidget
         from ui import watch_later_tab as wlt
         app = QApplication.instance() or QApplication([])
-        self.assertEqual((0.1, False), wlt.subtitle_step("Ep 8: Looking for Arabic subtitles on SubDL..."))
-        self.assertEqual((0.2, True), wlt.subtitle_step("Translating the English subtitles to Arabic (Gemini)..."))
+        from ui.library_subtitles import subtitle_step
+        self.assertEqual((0.1, False), subtitle_step("Ep 8: Looking for Arabic subtitles on SubDL..."))
+        self.assertEqual((0.2, True), subtitle_step("Translating the English subtitles to Arabic (Gemini)..."))
         win = QWidget()
         dlg = wlt.SubsProgressDialog("Show II", 2, win)
         self.addCleanup(win.deleteLater)

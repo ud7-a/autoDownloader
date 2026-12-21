@@ -3,6 +3,9 @@ import sqlite3
 import threading
 from datetime import datetime
 from utils.config import APP_DIR, DB_FILE
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 db_lock = threading.RLock()
 HISTORY_ROWS_KEPT = 1000
@@ -44,7 +47,7 @@ def log_history(profile, episodes_str, status, notes):
             from utils.watch_later import record_download
             record_download(profile, episodes_str, status, notes)
         except Exception as e:
-            print(f"Watch later history error: {e}")
+            _log.warning("Couldn't add the download to the Library's history: %s", e)
         signals.history_updated.emit()
     except Exception as e:
-        print(f"Database Error: {e}")
+        _log.warning("Couldn't save the download history: %s", e)

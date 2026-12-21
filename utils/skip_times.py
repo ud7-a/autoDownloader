@@ -19,7 +19,9 @@ without loading any of that.
 import json
 import os
 import threading
-import traceback
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 SKIP_FILE = ".aed-skip.json"
 SETTINGS_FILE = os.path.join("script-opts", "aed-skip.conf")
@@ -235,4 +237,4 @@ def _run():
                 from utils import aniskip
                 aniskip.fill_folder(folder, force=force, should_stop=_stop.is_set)
         except Exception:
-            traceback.print_exc()
+            _log.exception("Opening and ending times for %s failed", folder)

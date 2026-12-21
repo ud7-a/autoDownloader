@@ -12,6 +12,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 __import__("tests")
+# Several classes here patch utils.config.sites_data. A module first imported
+# under that patch keeps the test's dict for the rest of the run (it does
+# `from utils.config import sites_data`): the Downloader, first imported inside
+# one of these tests, broke the Downloader tests run after it.
+__import__("ui.downloader_tab")
 
 FRIEREN_2 = {"id": 182255, "format": "TV", "status": "RELEASING", "episodes": 10, "seasonYear": 2026,
              "synonyms": ["Frieren 2", "葬送のフリーレン 第2期"],

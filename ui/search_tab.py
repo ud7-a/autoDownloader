@@ -25,6 +25,9 @@ from ui.anilist_posters import (_prune_cover_cache, _covers_cache_dir, core_star
 # The built-in flows live in core/site_flows.py (shared with the config migration);
 # imported here so `from ui.search_tab import DEFAULT_SITE_FLOWS` keeps working.
 from core.site_flows import DEFAULT_SITE_FLOWS, site_of
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 # Fixed list of supported websites (domain -> search URL template). The Search tab
 # only allows these; users cannot add arbitrary sites.
@@ -951,8 +954,8 @@ def download_covers(driver, img_urls, cache_dir=None, on_image=None):
                         f.write(raw)
                     paths[i] = p
                     written.append(p)
-                except Exception:
-                    pass
+                except OSError as e:
+                    _log.info("Couldn't save a poster: %s", e)
         _warm_cover_files(written)
     return paths
 
@@ -1305,7 +1308,8 @@ class SiteLookupThread(QThread):
                     return
                 try:
                     results = self._site_results(query, domain)
-                except Exception:
+                except Exception as e:
+                    _log.warning("%s didn't answer the search for %s: %s", domain, query, e)
                     down = True
                     break                   # the site is down: its other queries would wait too
                 if results and not fallback[0]:
@@ -1345,6 +1349,7 @@ class SiteBackupThread(QThread):
         try:
             page = self._find_page()
         except Exception:
+            _log.exception("Finding the show's page on the sites failed")
             page = None
         if not page or self.isInterruptionRequested():
             return
@@ -1353,6 +1358,7 @@ class SiteBackupThread(QThread):
             entries = (self.detect or (lambda url: AnimeDetailsThread("").detect_entries(
                 url, want_covers=False, should_cancel=self.isInterruptionRequested)))(link)
         except Exception:
+            _log.exception("Reading the episodes on %s failed", link)
             entries = []
         season = pick_season(entries, self.names)
         if self.isInterruptionRequested():
@@ -1514,8 +1520,8 @@ class AnimeDetailsThread(QThread):
                             covers = download_covers(driver, [e["poster"] for e in entries])
                             for e, cov in zip(entries, covers):
                                 e["cover"] = cov
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            _log.info("The seasons' posters didn't load: %s", err)
                     record_detection(anime_url, len(anchors), len(entries))
                     return entries
 
@@ -2144,6 +2150,9 @@ class AnimeSearchWidget(QWidget):
         self.txt_query.setPlaceholderText("Anime title")
         self.txt_query.returnPressed.connect(self.perform_search)
         self.txt_query.textChanged.connect(self._on_query_edited)
+        # Esc empties the box: the seasons again (ui/keys.py).
+        from ui.keys import clear_on_escape
+        clear_on_escape(self.txt_query)
         t.search_glass(self.txt_query)
         bar.addWidget(self.txt_query, 1)
 

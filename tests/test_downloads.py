@@ -15,8 +15,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 __import__("tests")
 
-from ui.downloader_tab import (compact_episode_spec, spec_to_ranges,  # noqa: E402
-                               encode_check_url)
+from ui.episode_range import compact_episode_spec, spec_to_ranges  # noqa: E402
+from ui.download_threads import encode_check_url  # noqa: E402
 from ui.search_tab import DEFAULT_SITE_FLOWS  # noqa: E402
 from core.selenium_engine import (_format_eta, _aria_convert_unit,  # noqa: E402
                                   parse_smart_xpath, episode_url_variants,
@@ -1497,6 +1497,31 @@ class DesignADownloaderTests(unittest.TestCase):
         self.assertFalse(row.btn.isHidden())                       # another anime's row
         board.set_live("", {})
         self.assertFalse(spot.btn.isHidden())
+
+    def test_board_refilled_on_screen_keeps_its_days(self):
+        # The Downloader refills the board in its showEvent, with the board on
+        # screen. Its new day columns (and finished shows) must count in the
+        # layout at once, not on the event loop's next pass: at start-up that
+        # pass waited for the other tabs to build, and the board showed no days.
+        import datetime
+        from PyQt6.QtWidgets import QApplication
+        from ui.week_board import WeekBoard, build_week
+        today = datetime.date(2026, 12, 21)
+        wl = [{"title": "Thu", "release_day": "thursday", "latest_max": 12, "seen_max": 11},
+              {"title": "Done", "finished": True, "latest_max": 12, "seen_max": 12}]
+        week = build_week(wl, today, lambda e: e["title"], lambda p: set(), lambda p: set())
+        board = WeekBoard()
+        self.addCleanup(board.deleteLater)
+        board.resize(1600, 600)
+        board.show()
+        QApplication.processEvents()
+        board.set_week(week)                       # no processEvents() after this
+        days = [board.grid.itemAt(i).widget() for i in range(board.grid.count())]
+        self.assertEqual(7, len(days))
+        self.assertFalse(any(d.isHidden() for d in days))
+        self.assertGreater(board.grid_host.sizeHint().height(), 0)
+        row = board.finished_row
+        self.assertFalse(any(row.itemAt(i).widget().isHidden() for i in range(row.count())))
 
     def test_download_from_board_starts_those_episodes(self):
         from types import SimpleNamespace

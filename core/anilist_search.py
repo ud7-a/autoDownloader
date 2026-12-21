@@ -12,6 +12,9 @@ uses (core/filler.pick_cross_site_match): same title, same season.
 import html
 import json
 import re
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 API_URL = "https://graphql.anilist.co"
 PER_PAGE = 24
@@ -340,14 +343,15 @@ def browse(key, page=1, request=None, cache_dir=None, now=None):
                 raise SearchError(_problem(e)) from e
             data = None
         if data is None:                    # AniList away: the page saved last time
+            _log.warning("AniList: %s page %s not reached, showing the one saved earlier", key, page)
             return _browse_results(stale, saved_at)
         if path:
             try:
                 os.makedirs(cache_dir, exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump({"at": now, "v": BROWSE_VERSION, "page": data}, f)
-            except OSError:
-                pass                        # asked again next time, that's all
+            except OSError as e:
+                _log.info("Couldn't keep the %s page: %s", key, e)   # asked again next time
     return _browse_results(data)
 
 

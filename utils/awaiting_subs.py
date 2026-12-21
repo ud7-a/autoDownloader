@@ -22,7 +22,9 @@ import json
 import os
 import threading
 import time
-import traceback
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 FOLDER = ".aed-awaiting-subs"
 MANIFEST = "awaiting.json"
@@ -174,7 +176,7 @@ def restore_missing(download_dir, profile, eps):
             try:
                 _move_in(download_dir, key, record)
             except OSError:
-                traceback.print_exc()
+                _log.exception("Couldn't move a waiting episode into its folder")
                 continue
             data.pop(key)
             restored.append(record["ep"])
@@ -235,7 +237,7 @@ def swap_all(download_dir, find=None, recycle=None, now=None, stop=lambda: False
         try:
             found = find(video, record)
         except Exception:
-            traceback.print_exc()
+            _log.exception("Looking for a waiting episode's Arabic subtitles failed")
             found = False
         if found:
             if not all(recycle(p) for p in site):
@@ -243,7 +245,7 @@ def swap_all(download_dir, find=None, recycle=None, now=None, stop=lambda: False
             try:
                 _move_in(download_dir, key, record)
             except OSError:
-                traceback.print_exc()
+                _log.exception("Couldn't move a waiting episode into its folder")
                 continue
             finished.add(key)
             out["swapped"].append((record["profile"], record["ep"]))

@@ -15,6 +15,9 @@ RETRY_DAYS.
 """
 
 import time
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 RETRY_DAYS = 7
 
@@ -170,7 +173,8 @@ def link_all(search=None, now=None, stop=lambda: False, gap=0.7):
             profile = profile_for(w, dict(sites_data))
         try:
             aid, names = answer(w.get("title") or "", [profile] if profile else [])
-        except Exception:
+        except Exception as e:
+            _log.info("AniList: %s not linked this time: %s", w.get("title"), e)
             continue                    # AniList unreachable: asked again next time
         if aid is None:
             update_watch(w["url"], anilist_tried=now)
@@ -190,7 +194,8 @@ def link_all(search=None, now=None, stop=lambda: False, gap=0.7):
         profiles = [p.get("profile") for p in e.get("parts") or [] if p.get("profile")]
         try:
             aid, names = answer(e.get("title") or "", profiles)
-        except Exception:
+        except Exception as err:
+            _log.info("AniList: %s not linked this time: %s", e.get("title"), err)
             continue
         if aid is None:
             wl.update(e["url"], anilist_tried=now)

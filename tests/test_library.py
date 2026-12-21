@@ -1645,7 +1645,7 @@ class LibraryShortcutTests(unittest.TestCase):
                             "Another program has already claimed Ctrl+Alt+T."]
                         if hk == "Ctrl+Alt+T" else []), \
                 mock.patch("utils.shortcut.app_warnings", return_value=[]), \
-                mock.patch.object(tab._HotkeyProbe, "hold", return_value=True):
+                mock.patch("ui.library_shortcuts._HotkeyProbe.hold", return_value=True):
             dlg = tab.ShortcutDialog({}, host)
             lib, nxt = dlg.row("library"), dlg.row("play_next")
             dlg.show()
@@ -1732,7 +1732,7 @@ class LibraryShortcutTests(unittest.TestCase):
         self.assertEqual([(False, False, True, ord("K"))], got[1:])
 
     def test_key_box_follows_the_keys_as_they_are_held(self):
-        from ui.watch_later_tab import KeyCaptureEdit
+        from ui.library_shortcuts import KeyCaptureEdit
         box = KeyCaptureEdit("")
         self.addCleanup(box.deleteLater)
         got = []
@@ -1777,7 +1777,7 @@ class LibraryShortcutTests(unittest.TestCase):
         import time
         from PyQt6.QtWidgets import QApplication
         from utils.shortcut import is_taken, to_win32
-        from ui.watch_later_tab import _HotkeyProbe
+        from ui.library_shortcuts import _HotkeyProbe
         hotkey = "Ctrl+Alt+Shift+F22"                  # no keyboard has F22: nothing else uses it
         if is_taken(hotkey):
             self.skipTest(f"{hotkey} is taken on this PC")

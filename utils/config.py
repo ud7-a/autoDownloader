@@ -3,6 +3,9 @@ import json
 import sys
 import threading
 import time
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 # --- GLOBAL CONSTANTS ---
 # Everything the app persists lives under APP_DIR. Setting AED_APP_DIR before import
@@ -325,7 +328,7 @@ def load_config():
                 save_config()
 
         except Exception as e:
-            print(f"Error loading config: {e}")
+            _log.warning("Couldn't read the settings file: %s", e)
             # The app goes on with its defaults, and its next save writes them
             # over this file: a copy keeps the profiles and Watchlist it had.
             try:
@@ -691,7 +694,7 @@ def set_windows_autostart(enabled: bool) -> bool:
                     pass
         return True
     except Exception as e:
-        print(f"Failed to set Windows autostart: {e}")
+        _log.warning("Couldn't set the app to start with Windows: %s", e)
         return False
 
 
@@ -848,4 +851,4 @@ def save_config():
                                                 indent=4, ensure_ascii=False))
     except Exception as e:
         # A disk/permission failure must never crash a UI slot that called save.
-        print(f"Error saving config: {e}")
+        _log.warning("Couldn't save the settings: %s", e)

@@ -20,7 +20,6 @@ import shutil
 import subprocess
 import threading
 import time
-import traceback
 
 from core import release_names
 from core import selenium_engine as se
@@ -28,6 +27,9 @@ from core import torrent
 from core.signals import signals
 from utils.config import ARIA2C_PATH, app_settings, config_lock
 from utils.naming import safe_folder_name
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 CREATE_NO_WINDOW = 0x08000000
 STALL_SECONDS = 60           # no progress at all for this long: give up on the release
@@ -318,7 +320,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     borrow=lambda: animetosho.arabic_subtitles(names, season, ep, get,
                                                                donors=torrent.arabic_donors(release)))
             except Exception:
-                traceback.print_exc()
+                _log.exception("Ep %s: getting Arabic subtitles failed", ep)
                 subs_from[ep] = None
             if subs_from[ep] is None and site_fallback is not None and _set_aside(download_dir, site_key, ep,
                                                                                   target, release):
@@ -345,8 +347,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 status(f"🎉 Done. {subtitle_summary(subs_from)}", "#2ecc71")
                 _finish_alerts(site_key, failed, webhook_url, selected_sound, volume)
     except Exception:
-        status("❌ Critical Error Occurred. Check console.", "#e74c3c")
-        traceback.print_exc()
+        status("❌ The download stopped on an unexpected error. What happened is in app.log (Settings > Help).", "#e74c3c")
+        _log.exception("The torrent download run stopped on an unexpected error")
     finally:
         try:
             if os.path.isdir(temp_root) and not os.listdir(temp_root):
@@ -385,7 +387,7 @@ def _set_aside(download_dir, site_key, ep, video, release):
         awaiting_subs.park(download_dir, site_key, ep, video, (release or {}).get("group", ""),
                            donors=torrent.arabic_donors(release or {}))
     except OSError:
-        traceback.print_exc()
+        _log.exception("Ep %s: couldn't set the episode aside until its Arabic subtitles come", ep)
         return False
     return True
 
@@ -396,14 +398,14 @@ def _restore_missing(download_dir, site_key, eps):
     try:
         back = awaiting_subs.restore_missing(download_dir, site_key, eps)
     except Exception:
-        traceback.print_exc()
+        _log.exception("Couldn't bring back episodes waiting for Arabic subtitles")
         return
     if back:
         try:
             from utils.watch_later import note_downloaded
             note_downloaded(site_key, back)
         except Exception:
-            traceback.print_exc()
+            _log.exception("Couldn't mark the episodes downloaded in the Library")
 
 
 def subtitle_summary(subs_from):
@@ -435,8 +437,8 @@ def _finish_alerts(site_key, failed, webhook_url, selected_sound, volume):
                                                   "User-Agent": "Mozilla/5.0"})
             try:
                 urllib.request.urlopen(req, timeout=5)
-            except Exception:
-                pass
+            except Exception as e:
+                _log.warning("The Discord message wasn't sent: %s", e)
         threading.Thread(target=send, daemon=True).start()
     try:
         if selected_sound and os.path.exists(selected_sound):
@@ -455,12 +457,12 @@ def _after_download(site_key, done, folder):
         from utils.watch_later import note_downloaded
         note_downloaded(site_key, done)         # the site's notes (template) stay as they are
     except Exception:
-        traceback.print_exc()
+        _log.exception("Couldn't mark the episodes downloaded in the Library")
     try:
         from utils.skip_times import queue_folder
         queue_folder(folder)
     except Exception:
-        traceback.print_exc()
+        _log.exception("Couldn't queue the folder for opening and ending times")
 
 
 def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history):

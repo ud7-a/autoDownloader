@@ -413,6 +413,15 @@ if __name__ == "__main__":
                       + (f", in use: {', '.join(_busy)}" if _busy else ""))
     except Exception as _log_err:
         print(f"[logs] could not clear old logs: {type(_log_err).__name__}: {_log_err}")
+    # The app's own log (utils/app_log.py): what failed quietly this session.
+    # After the clearing above, so it starts empty like the rest.
+    try:
+        from utils.config import APP_DIR as _APP_DIR, APP_VERSION as _VERSION
+        from utils import app_log
+        app_log.setup(_APP_DIR)
+        app_log.get("main").info("Version %s started", _VERSION)
+    except Exception:
+        pass
 
     # Launched at login with --autostart: stay only if a remote download command is
     # waiting, so this one launch has to ask the cloud before showing anything. A

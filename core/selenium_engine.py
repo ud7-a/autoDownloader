@@ -2,7 +2,6 @@ import os
 import time
 import json
 import shutil
-import traceback
 import ctypes
 import re
 import collections
@@ -17,6 +16,9 @@ from core.signals import signals
 from utils.config import PROFILE_DIR, ARIA2C_PATH, UNRAR_PATH, APP_DIR, sites_data, app_settings, config_lock, progress_lock, migrate_witanime_url
 from utils.naming import safe_folder_name, VIDEO_EXTENSIONS as _VIDEO_EXTENSIONS
 from utils.database import log_history
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 # --- GLOBAL THREAD EVENTS ---
 CURRENT_TASK_ID = 0
@@ -1110,7 +1112,7 @@ def solve_captcha_if_present(driver, url):
                         elif status == "processing":
                             continue
             except Exception as e:
-                print(f"[CAPTCHA] Poll error: {e}")
+                _log.warning("Captcha: asking for the answer failed: %s", e)
                 
         if not solution_token:
             signals.update_status.emit("Status: ❌ Captcha Solve Timeout.", "#ff4c4c")
@@ -1564,7 +1566,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                     extract_success = True
                                     break 
                                 except Exception as zip_err:
-                                    print(f"Extraction locked. Retrying in 2s... ({zip_err})")
+                                    _log.info("Ep %s: the archive is locked, trying again in 2 s: %s", x, zip_err)
                                     time.sleep(2)
                                     
                             if not extract_success:
@@ -1581,7 +1583,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                 main_video = found_videos[0]
                                 place_video(main_video, os.path.splitext(main_video)[1])
                         except Exception as e:
-                            print(f"Extraction failed for Ep {x}: {e}")
+                            _log.warning("Ep %s: unpacking the download failed: %s", x, e)
                             
                     elif os.path.isdir(src_item):
                         found_videos = []
@@ -1599,7 +1601,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                         
                 shutil.rmtree(temp_dir)
             except Exception as e:
-                print(f"Error processing Ep {x}: {e}")
+                _log.warning("Ep %s: placing the downloaded file failed: %s", x, e)
 
         signals.update_status.emit("Status: Cleaning up...", "#f39c12")
         kill_stuck_chrome_processes()
@@ -1718,7 +1720,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                     f"trying another server...", "#f39c12")
             
             url = url_template.replace("{x}", str(x))
-            print(f"\nProcessing Ep {x}")
+            _log.info("Ep %s: opening %s", x, url)
             
             for attempt in range(3):
                 if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id) or path_success: break
@@ -1754,7 +1756,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                     try:
                         solve_captcha_if_present(driver, driver.current_url)
                     except Exception as captcha_err:
-                        print(f"Captcha solving failed: {captcha_err}")
+                        _log.warning("Captcha solving failed: %s", captcha_err)
 
                     # witanime answers the hidden browser with its "session expired,
                     # reload the page" screen and leaves out the player and the
@@ -2029,7 +2031,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                 try:
                                     solve_captcha_if_present(driver, driver.current_url)
                                 except Exception as captcha_err:
-                                    print(f"Captcha solving failed on tab switch: {captcha_err}")
+                                    _log.warning("Captcha solving failed on a new tab: %s", captcha_err)
                         
                         if not path_failed and not found_data:
                             signals.update_status.emit(f"Status: Intercepting Ep {x} (Waiting up to 35s)...", "#f39c12")
@@ -2262,8 +2264,8 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                     except Exception: pass
             
     except Exception:
-        signals.update_status.emit("Status: ❌ Critical Error Occurred. Check console.", "#e74c3c")
-        traceback.print_exc()
+        signals.update_status.emit("Status: ❌ The download stopped on an unexpected error. What happened is in app.log (Settings > Help).", "#e74c3c")
+        _log.exception("The download run stopped on an unexpected error")
 
     finally:
         if driver:
@@ -2316,13 +2318,13 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                    os.path.join(download_dir, safe_folder_name(site_key)),
                                    final=max(finals) if finals else None)
                 except Exception:
-                    traceback.print_exc()
+                    _log.exception("Couldn't record where the episodes came from")
                 # New episodes: find their openings/endings in the background.
                 try:
                     from utils.skip_times import queue_folder
                     queue_folder(os.path.join(download_dir, safe_folder_name(site_key)))
                 except Exception:
-                    traceback.print_exc()
+                    _log.exception("Couldn't queue the folder for opening and ending times")
 
         if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id):
             signals.update_status.emit("Status: ❌ Download Cancelled.", "#e74c3c")

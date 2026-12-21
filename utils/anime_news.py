@@ -37,6 +37,9 @@ import urllib.error
 import urllib.request
 
 from utils.config import APP_DIR, APP_VERSION
+from utils.app_log import get as _get_log
+
+_log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 API_URL = "https://graphql.anilist.co"
 FILE = os.path.join(APP_DIR, "anime_news.json")
@@ -719,6 +722,7 @@ def check(entries, force=False, fetch=post, gap=REQUEST_GAP, now=None, progress=
         except Exception as e:
             # Odd data in AniList's answer for one show (a date out of range, a
             # field missing): that show fails, the rest are still checked.
+            _log.exception("Anime news: checking %s failed", title)
             errors.append((title, f"{type(e).__name__}: {e}"))
             continue
         new["checked_at"] = now
