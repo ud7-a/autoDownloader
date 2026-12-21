@@ -584,7 +584,9 @@ def _make_headless_driver():
     apply_dns_flags(options)
     service = Service()
     service.creation_flags = CREATE_NO_WINDOW
-    driver = webdriver.Chrome(options=options, service=service)
+    # Listed, so a download starting meanwhile doesn't sweep it away.
+    from core.selenium_engine import open_lookup_browser
+    driver = open_lookup_browser(lambda: webdriver.Chrome(options=options, service=service))
     try:
         driver.execute_cdp_cmd('Page.addScriptToEvaluateOnNewDocument', {
             'source': "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"

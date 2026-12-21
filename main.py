@@ -497,7 +497,8 @@ if __name__ == "__main__":
             for message in warnings:
                 window.shortcut_warning.emit(message)
         except Exception:
-            pass
+            from utils.app_log import get as _get_log
+            _get_log("main").exception("Checking the keyboard shortcuts failed")
     threading.Thread(target=_check_shortcuts, daemon=True).start()
 
     # Start the watcher NOW rather than on the way out. It is what reports this PC as

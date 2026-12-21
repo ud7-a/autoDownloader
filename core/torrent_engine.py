@@ -479,10 +479,12 @@ def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
                 notes + " (torrent, Nyaa)")
     if done:
         _after_download(site_key, done, folder)
-    if cancelled:
-        signals.update_status.emit("Status: ❌ Download Cancelled.", "#e74c3c")
-    signals.update_buttons.emit(True, False, True)
-    se.finish_event.clear()
+    # A run another one has replaced says nothing more: the page is that one's.
+    if se.CURRENT_TASK_ID == task_id:
+        if cancelled:
+            signals.update_status.emit("Status: ❌ Download Cancelled.", "#e74c3c")
+        signals.update_buttons.emit(True, False, True)
+        se.finish_event.clear()
     if not cancelled:
         signals.run_report.emit({"profile": site_key, "episodes": list(episodes_list),
                                  "failed": sorted(set(failed))})

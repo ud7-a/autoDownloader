@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedW
 
 # THE UPGRADE: Fluent Components
 from qfluentwidgets import (PushButton, PrimaryPushButton, ProgressBar, SmoothScrollArea,
-                            IndeterminateProgressRing, SpinBox, CheckBox,
+                            SpinBox, CheckBox,
                             InfoBar, InfoBarPosition)
 
 from core.signals import signals
@@ -173,6 +173,14 @@ def status_words(text, color):
     return words, tone
 
 
+def episode_status_words(text):
+    """How an episode is going, from what the engines send ("⚡ 8.0 MB/s   •   45%
+    of 400 MB"): "8.0 MB/s, 45% of 400 MB"."""
+    import re
+    words = re.sub(r"^[^\w\[(]+", "", text or "")
+    return re.sub(r"\s*•\s*", ", ", words).replace("...", "…").strip()
+
+
 class ProgressTab(QWidget):
     watch_requested = pyqtSignal()   # "Watch episode N" pressed on the finished screen
     retry_requested = pyqtSignal(list)   # "Try ... again": the failed episodes
@@ -192,45 +200,27 @@ class ProgressTab(QWidget):
 
         self.stack = QStackedWidget()
         
-        # --- PAGE 0: Loading Spinner ---
-        self.page_loading = QWidget()
-        l_layout = QVBoxLayout(self.page_loading)
-        l_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        
-        # Fluent Progress Ring
-        self.spinner = IndeterminateProgressRing()
-        self.spinner.setFixedSize(60, 60)
-        l_layout.addWidget(self.spinner, alignment=Qt.AlignmentFlag.AlignCenter)
-        
-        l_layout.addSpacing(16)
-        lbl_wait = t.label("Starting the downloads…", 15, 400, t.MUTED)
-        l_layout.addWidget(lbl_wait, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.stack.addWidget(self.page_loading)
-
-        # --- PAGE 1: Active Downloads ---
-        self.page_active = QWidget()
-        a_layout = QVBoxLayout(self.page_active)
-        a_layout.setContentsMargins(0,0,0,0)
-        
-        self.scroll = SmoothScrollArea()
+        # --- The run: the show downloading now, and "Up next" under it, in one
+        # scroll (a small window, or six episodes at once, needs it).
+        from ui.queue_view import RunPanel
+        self.scroll = SmoothScrollArea()         # by this name: smooth_scroll.FastPages
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        
-        # Make scroll area transparent for Mica Glass!
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        
         self.content = QWidget()
-        self.content.setStyleSheet("QWidget { background: transparent; }")
-        self.active_tasks_layout = QVBoxLayout(self.content)
-        self.active_tasks_layout.setContentsMargins(0, 0, 0, 0)    # the scroll area keeps the gutter
-        self.active_tasks_layout.setSpacing(t.ROW_GAP)
-        self.active_tasks_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        
+        self.content.setObjectName("RunContent")
+        self.content.setStyleSheet("#RunContent { background: transparent; }")
+        self.run_layout = QVBoxLayout(self.content)
+        self.run_layout.setContentsMargins(0, 0, 0, 0)    # the scroll area keeps the gutter
+        self.run_layout.setSpacing(0)
+        self.run_panel = RunPanel()
+        self.active_tasks_layout = self.run_panel.rows
+        self.run_layout.addWidget(self.run_panel)
+        self.run_layout.addStretch(1)
         self.scroll.setWidget(self.content)
-        a_layout.addWidget(self.scroll)
-        self.stack.addWidget(self.page_active)
+        self.stack.addWidget(self.scroll)
 
-        # --- PAGE 2: Success Checkmark ---
+        # --- The finished screen ---
         # Design C of .taste-skill/done_compare: the ring closes in the accent;
         # what landed and what didn't, in words; Watch, and Try again when some failed.
         from ui.week_board import small_button
@@ -277,20 +267,14 @@ class ProgressTab(QWidget):
         layout.addLayout(mid, 1)
 
         self.active_cards = {}
+        self.queue = None        # the downloads waiting (ui/download_queue.py): set_queue
+        self._covers = None
 
-        # Under the cards, ending where they end: the run's bar and count, then
-        # its status on the left and Stop / Resume / Cancel on the right.
+        # Under the list, ending where it ends: the status on the left and
+        # Stop / Resume / Cancel on the right.
         bottom = QVBoxLayout()
         bottom.setContentsMargins(0, 16, t.SCROLL_GUTTER, 0)
         bottom.setSpacing(8)
-        self.progress = ProgressBar()
-        self.progress.hide()
-        self.lbl_prog = t.label("", 14, 400, t.MUTED)
-        self.lbl_prog.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.lbl_prog.hide()
-        bottom.addWidget(self.progress)
-        bottom.addWidget(self.lbl_prog)
-
         self.btn_layout = QHBoxLayout()
         self.btn_layout.setSpacing(10)
 
@@ -313,8 +297,8 @@ class ProgressTab(QWidget):
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self.cancel_task)
 
-        # Top to bottom: downloads (swapped for the paused panel while paused),
-        # progress, then status and the Stop/Resume/Cancel buttons pinned to the bottom.
+        # Top to bottom: the run and the queue (swapped for the paused panel while
+        # paused), then status and the Stop/Resume/Cancel buttons pinned to the bottom.
         self.lbl_status = QLabel()
         self.lbl_status.setFont(t.font(14, 600))
         self.lbl_status.setMinimumWidth(1)          # a long status gives way, never pushes the buttons off
@@ -338,13 +322,30 @@ class ProgressTab(QWidget):
         signals.run_report.connect(self._remember_report)
         signals.task_finished.connect(self.show_success)
 
+    # ---- the run and the queue --------------------------------------------------
+    def set_queue(self, queue, covers):
+        """The window's DownloadQueue, and covers(titles) -> their cover files."""
+        from ui.queue_view import QueueList
+        self.queue, self._covers = queue, covers
+        self.queue_list = QueueList(queue, covers)
+        self.run_layout.insertWidget(1, self.queue_list)
+        queue.changed.connect(self._name_the_run)
+
+    def _name_the_run(self):
+        from ui import download_queue as dq
+        item = self.queue.running_item
+        if item is None:
+            return                               # over: its result stays as it is
+        eps, title = dq.episodes_of(item), dq.title_of(item)
+        self.run_panel.set_run(title, episodes_words(eps) if eps else "", self._covers([title])[0])
+
     # ---- settings that can change while paused ---------------------------------
     def _build_paused_panel(self, layout):
         """Shown only while paused: concurrency, browser mode, episodes not yet begun.
 
-        The rest of the app is locked during a download (navigation is disabled), so
-        this is the one place these can be changed without cancelling. Nothing is
-        applied until Resume.
+        A run takes its settings when it starts, so this is the one place they can
+        be changed for the running one without cancelling. Nothing is applied until
+        Resume.
         """
         from ui import theme as t
         panel = QFrame()
@@ -410,7 +411,11 @@ class ProgressTab(QWidget):
     def _show_paused_panel(self, on):
         """While paused the panel takes the downloads area's place (the spinner or
         the paused cards have nothing to show then); everything else comes back
-        on Resume, Cancel or the next run."""
+        on Resume, Cancel or the next run. The heading says what is paused."""
+        from ui import theme as t
+        panel = self.run_panel
+        self.header.lead.setText(f"{panel.title.full_text}. {panel.detail.full_text}")
+        t.set_shown(self.header.lead, on and bool(panel.title.full_text))
         self.paused_panel.setVisible(on)
         self.stack.setVisible(not on)
 
@@ -481,63 +486,45 @@ class ProgressTab(QWidget):
             if w:
                 w.deleteLater()
         self.active_cards.clear()
-        self.stack.setCurrentIndex(0)
+        self.run_panel.reset()
+        self.stack.setCurrentWidget(self.scroll)
         self.header.title.setText("Downloading")
         self.header.show()
         self.btn_pause.show()                    # hidden on the last run's finished screen
         self.btn_cancel.show()
         self.btn_resume.hide()
-        self.progress.hide()
-        self.lbl_prog.hide()
-        self.lbl_prog.setText("")
 
     def add_active_card(self, ep_num):
         # Never stack a second card for the same episode -- replace the old one,
         # otherwise repeated add signals (retries/resume) leave orphan cards piling up.
         if ep_num in self.active_cards:
             self.remove_active_card(ep_num)
-        if self.stack.currentIndex() != 1:
-            self.stack.setCurrentIndex(1)
-            
-        # A tile as the setting rows are (theme.SettingRow): SHEET, TILE_RADIUS
-        # round, no border; the episode in the row's 16/600, its state muted.
+        self.run_panel.set_waiting(False)
+
+        # A line in the run's panel: the episode, its bar, how it is going, its buttons.
         from ui import theme as t
-        card = QFrame()
+        from ui.queue_view import tool
+        card = QWidget()
         card.setObjectName("ActiveEpisode")
-        t.rounded_panel(card, "SHEET", t.TILE_RADIUS)
+        card.setStyleSheet("#ActiveEpisode { background: transparent; }")
+        card.setFixedHeight(42)
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        title = t.label(f"Episode {ep_num}", 15, 600)
+        title.setMinimumWidth(92)
+        stats = t.Elided("Starting…", 14, 400, t.MUTED)
+        stats.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        stats.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        stats.setFixedWidth(270)
 
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(24, 12, 16, 16)
-        layout.setSpacing(8)
-
-        header_layout = QHBoxLayout()
-        header_layout.setSpacing(4)
-        title = t.label(f"Episode {ep_num}", 16, 600)
-        stats = t.label("Starting…", 14, 400, t.MUTED)
-        
-        header_layout.addWidget(title)
-        header_layout.addStretch()
-        header_layout.addWidget(stats)
-        
         import threading
         if ep_num not in ep_pause_events: ep_pause_events[ep_num] = threading.Event()
         if ep_num not in ep_cancel_events: ep_cancel_events[ep_num] = threading.Event()
-        
-        from qfluentwidgets import ToolButton, ToolTipFilter, ToolTipPosition
-        btn_card_pause = ToolButton(icons.PAUSE)
-        btn_card_pause.setToolTip("Pause this episode")
-        btn_card_pause.installEventFilter(ToolTipFilter(btn_card_pause, 500, ToolTipPosition.TOP))
-        btn_card_pause.setFixedSize(32, 32)
-        btn_card_pause.setStyleSheet("background: transparent; border: none;")
-        btn_card_pause.setCursor(Qt.CursorShape.PointingHandCursor)
-        
-        btn_card_cancel = ToolButton(icons.CLOSE)
-        btn_card_cancel.setToolTip("Cancel this episode")
-        btn_card_cancel.installEventFilter(ToolTipFilter(btn_card_cancel, 500, ToolTipPosition.TOP))
-        btn_card_cancel.setFixedSize(32, 32)
-        btn_card_cancel.setStyleSheet("background: transparent; border: none;")
-        btn_card_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
-        
+
+        btn_card_pause = tool(icons.PAUSE, "Pause this episode")
+        btn_card_cancel = tool(icons.CLOSE, "Cancel this episode")
+
         def toggle_ep_pause():
             if ep_pause_events[ep_num].is_set():
                 ep_pause_events[ep_num].clear()
@@ -562,17 +549,19 @@ class ProgressTab(QWidget):
         btn_card_pause.clicked.connect(toggle_ep_pause)
         btn_card_cancel.clicked.connect(cancel_ep)
         
-        header_layout.addSpacing(10)
-        header_layout.addWidget(btn_card_pause)
-        header_layout.addWidget(btn_card_cancel)
-        
         pbar = ProgressBar()
         pbar.setRange(0, 100)
+        pbar.setMinimumWidth(40)                 # gives way in the smallest window
         pbar.setValue(0)
-        
-        layout.addLayout(header_layout)
-        layout.addWidget(pbar)
-        
+        layout.addWidget(title)
+        layout.addSpacing(12)
+        layout.addWidget(pbar, 1)
+        layout.addSpacing(12)
+        layout.addWidget(stats)
+        layout.addSpacing(8)
+        layout.addWidget(btn_card_pause)
+        layout.addWidget(btn_card_cancel)
+
         # Keep the cards in episode order: after a resume the restarted episodes are
         # re-added one by one, and appending put them at the bottom in random order.
         position = sum(1 for other in self.active_cards if other < ep_num)
@@ -581,7 +570,7 @@ class ProgressTab(QWidget):
 
     def update_active_card(self, ep_num, status_text):
         if ep_num in self.active_cards:
-            self.active_cards[ep_num]["stats"].setText(status_text)
+            self.active_cards[ep_num]["stats"].set_full_text(episode_status_words(status_text))
             
     def update_active_bar_ui(self, ep_num, percent):
         if ep_num in self.active_cards:
@@ -602,11 +591,7 @@ class ProgressTab(QWidget):
         self.lbl_status.setStyleSheet(f"color: {tone}; background: transparent;")
 
     def set_progress(self, current, total):
-        self.progress.show() 
-        self.lbl_prog.show() 
-        self.progress.setMaximum(total)
-        self.progress.setValue(current)
-        self.lbl_prog.setText(f"{current} of {total} episode{'s' if total != 1 else ''} downloaded")
+        self.run_panel.set_count(current, total)
 
     def set_buttons(self, start_en, close_en, _prof_en):
         self.btn_pause.setEnabled(close_en)
@@ -636,15 +621,13 @@ class ProgressTab(QWidget):
         self.shown_failed = list(words["failed"])
         self._report = {}                        # the next run reports its own
         self._show_paused_panel(False)
-        self.stack.setCurrentIndex(2)
+        self.stack.setCurrentWidget(self.page_success)
         self.header.hide()                       # the ring and its heading say it
-        # Nothing left to stop: the finished screen without two dead bars under it.
+        # Nothing left to stop.
         for b in (self.btn_pause, self.btn_resume, self.btn_cancel):
             b.hide()
         self.btn_pause.setEnabled(False)
         self.btn_cancel.setEnabled(False)
-        self.progress.hide()
-        self.lbl_prog.hide()
         self.lbl_status.setText("")
 
     def pause_task(self):
@@ -675,6 +658,24 @@ class ProgressTab(QWidget):
         self.btn_pause.show()
 
     def cancel_task(self):
+        """Cancel pressed. With downloads waiting, ask whether they go too."""
+        queue = self.queue
+        if queue is None or not queue.items:
+            self.cancel_now()
+            return
+        from ui import download_queue as dq
+        asked_about = queue.running_item
+        answer = dq.ask_cancel(self.window(), queue.items)
+        if answer is None:
+            return
+        if answer == dq.CANCEL_ALL:
+            queue.clear()
+        elif queue.running_item is not asked_about:
+            return        # it ended during the question: the next one isn't to be cancelled
+        if queue.running:
+            self.cancel_now()
+
+    def cancel_now(self):
         self._show_paused_panel(False)
         self.set_status("Cancelling…", "")
         self.header.title.setText("Cancelling")

@@ -187,23 +187,5 @@ class StartWithPickTests(unittest.TestCase):
         self.assertEqual(("torrent", prefer), (self.begun[-1]["source"], self.begun[-1]["prefer"]))
 
 
-class QueueTests(unittest.TestCase):
-    def test_the_pick_rides_the_queue_to_the_downloader(self):
-        from ui.app_window import AppWindow
-        prefer = {"res": "1080p", "group": "Group", "codec": ""}
-        calls = []
-        w = SimpleNamespace(_download_running=True, _current_download_key=("x", "1"), _download_queue=[],
-                            _download_key=AppWindow._download_key, switchTo=lambda _w: None,
-                            downloader_interface=SimpleNamespace(
-                                start_watch_download=lambda *a: calls.append(a) or True))
-        w._queue_remote_downloads = lambda items, remote=True: AppWindow._queue_remote_downloads(w, items, remote)
-        with mock.patch("qfluentwidgets.InfoBar.info"):
-            AppWindow.on_watch_download_new(w, "Show", TEMPLATE, "witanime.site", 6, "5-6", prefer)
-            AppWindow.on_watch_download_new(w, "Show", TEMPLATE, "witanime.site", 6, "5-6", prefer)  # same: once
-        self.assertEqual(1, len(w._download_queue))
-        AppWindow._start_next_queued(w)
-        self.assertEqual([("Show", TEMPLATE, "witanime.site", "5-6", prefer)], calls)
-
-
 if __name__ == "__main__":
     unittest.main()

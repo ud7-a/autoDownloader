@@ -56,9 +56,17 @@ class StatusWordsTests(unittest.TestCase):
         tab = ProgressTab()
         self.addCleanup(tab.deleteLater)
         tab.set_progress(3, 8)
-        self.assertEqual("3 of 8 episodes downloaded", tab.lbl_prog.text())
-        tab.set_progress(1, 1)
-        self.assertEqual("1 of 1 episode downloaded", tab.lbl_prog.text())
+        self.assertEqual("3 of 8 downloaded.", tab.run_panel.detail.full_text)
+        tab.run_panel.set_run("Show", "Episodes 1 to 8", "")
+        self.assertEqual("Episodes 1 to 8. 3 of 8 downloaded.", tab.run_panel.detail.full_text)
+        tab.reset_ui()                           # the next run's isn't known yet
+        self.assertEqual("Episodes 1 to 8.", tab.run_panel.detail.full_text)
+
+    def test_an_episodes_status(self):
+        from ui.progress_tab import episode_status_words
+        self.assertEqual("8.0 MB/s, 45% of 400 MB", episode_status_words("⚡ 8.0 MB/s   •   45% of 400 MB"))
+        self.assertEqual("Finding peers…", episode_status_words("🧲 Finding peers..."))
+        self.assertEqual("", episode_status_words(None))
 
 
 if __name__ == "__main__":

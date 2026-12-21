@@ -46,39 +46,6 @@ class FolderNameTests(unittest.TestCase):
         self.assertEqual("A B Ep2 (Final).mp4", episode_filename("A? B", 2, ".mp4", final=True))
 
 
-class QueueTests(unittest.TestCase):
-    def item(self, title):
-        return (title, f"https://witanime.site/anime/{title}/", "witanime.site", 5, "5")
-
-    def test_a_show_that_cant_start_doesnt_stall_the_batch(self):
-        # "Download all new": one show with no download steps (or nothing to get)
-        # never started, so no task_finished came and the others waited forever.
-        from ui.app_window import AppWindow
-        started = []
-
-        def start(title, template, domain, eps):
-            started.append(title)
-            return title != "broken"
-        w = SimpleNamespace(_download_queue=[self.item("broken"), self.item("good"), self.item("later")],
-                            _current_download_key=None, switchTo=lambda *_a: None,
-                            downloader_interface=SimpleNamespace(start_watch_download=start, ),
-                            _download_key=lambda i: (i[0], i[4]))
-        AppWindow._start_next_queued(w)
-        self.assertEqual(["broken", "good"], started)
-        self.assertEqual(("good", "5"), w._current_download_key)
-        self.assertEqual(["later"], [i[0] for i in w._download_queue])
-
-    def test_none_can_start_clears_the_running_key(self):
-        from ui.app_window import AppWindow
-        w = SimpleNamespace(_download_queue=[self.item("a"), self.item("b")], _current_download_key=("x", "1"),
-                            switchTo=lambda *_a: None,
-                            downloader_interface=SimpleNamespace(start_watch_download=lambda *a: False),
-                            _download_key=lambda i: (i[0], i[4]))
-        AppWindow._start_next_queued(w)
-        self.assertEqual([], w._download_queue)
-        self.assertIsNone(w._current_download_key)
-
-
 class WatchDownloadStartedTests(unittest.TestCase):
     """start_watch_download says whether a run began, so the queue can move on."""
 
@@ -228,11 +195,11 @@ class BoardAndRetryTests(unittest.TestCase):
             DownloaderWidget.download_from_board(fake, "Show", [3])
         fake.start_task.assert_called_once_with()
         fake._warn.assert_not_called()
+        # With one running, Start itself asks whether to queue it.
         fake = self.board(_task_running=True)
         with mock.patch("ui.downloader_tab.sites_data", {"Show": {}}):
             DownloaderWidget.download_from_board(fake, "Show", [3])
-        fake.start_task.assert_not_called()
-        fake._warn.assert_called_once()
+        fake.start_task.assert_called_once_with()
 
     def test_retry_waits_for_a_running_download(self):
         # Retry on the finished screen while the batch's next show already runs:

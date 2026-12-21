@@ -413,7 +413,7 @@ class SiteManagerWidget(QWidget):
         self.path_tabs.setTabToolTip(self.path_tabs.indexOf(tab), path_name)   # if trimmed
 
         url = self.url_entry.text().strip()
-        tab.btn_start_picker.clicked.connect(lambda checked=False, t=tab, u=url: threading.Thread(target=launch_path_picker, args=(t, u), daemon=True).start())
+        tab.btn_start_picker.clicked.connect(lambda checked=False, t=tab, u=url: self._start_picker(t, u))
         if switch_to:
             self.path_tabs.setCurrentWidget(tab)
             
@@ -646,9 +646,30 @@ class SiteManagerWidget(QWidget):
             self.refresh_combo(dlg.new_name)
             self.profile_saved_signal.emit()
 
+    def _start_picker(self, tab, url):
+        """Not while a download runs: the picker closes the browser it uses."""
+        if getattr(self.window(), "_download_running", False):
+            InfoBar.warning("A download is running", "Elements can be picked once it has finished.",
+                            position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+            return
+        threading.Thread(target=launch_path_picker, args=(tab, url), daemon=True).start()
+
+    def _blocked_by_download(self, name, what):
+        """A profile a download needs can't be renamed or deleted under it."""
+        in_use = getattr(self.window(), "profile_in_use", None)
+        if in_use is None or not in_use(name):
+            return False
+        InfoBar.warning(f"Can't {what} this profile now",
+                        f"'{name}' is downloading or waiting in the queue. Try again once that's done.",
+                        position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+        return True
+
     def save_profile(self):
         name = self.name_entry.text().strip()
         if not name: return
+        original = self.original_profile_name
+        if original and original != name and self._blocked_by_download(original, "rename"):
+            return
 
         if name in ["No Profiles", "No profile selected"]:
             InfoBar.warning(
@@ -726,7 +747,7 @@ class SiteManagerWidget(QWidget):
 
     def delete_profile(self):
         name = self.name_entry.text().strip()
-        if not name:
+        if not name or self._blocked_by_download(name, "delete"):
             return
         w = MessageBox("Delete Profile", f"Delete the profile '{name}'?", self.window())
         w.yesButton.setText("Delete")

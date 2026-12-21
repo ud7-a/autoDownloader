@@ -95,6 +95,17 @@ app_settings = {
     "cloud_service_url": DEFAULT_CLOUD_SERVICE_URL,
     "cloud_subscriber_id": "",
     "cloud_token": "",
+    # The Library / Continue watching keyboard shortcuts (utils/shortcut.py): the
+    # keys, and what each Start-menu shortcut launches. Without these listed, the
+    # start-up check (shortcut.health) found no launch target on every start and
+    # wrote both shortcuts again, and the keys did nothing while Windows took them up.
+    "library_hotkey": "",
+    "library_hotkey_target": "",
+    "play_next_hotkey": "",
+    "play_next_hotkey_target": "",
+    # Downloads waiting behind the running one (ui/download_queue.py), kept so a
+    # close or crash doesn't lose them: the resume prompt offers them again.
+    "download_queue": [],
 }
 
 # Kept obfuscated on disk (encrypt_webhook), cleartext in memory.

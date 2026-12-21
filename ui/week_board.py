@@ -423,6 +423,11 @@ class Poster(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.set_size(w, h)
 
+    def set_path(self, path):
+        if (path or "") != self._path:
+            self._path = path or ""
+            self.update()
+
     def set_size(self, w, h):
         w, h = int(w), int(h)
         if (w, h) != (self.minimumWidth(), self.minimumHeight()):

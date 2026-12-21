@@ -12,6 +12,22 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 📥 A download queue, and the app stays usable
+<!-- app: Queue downloads behind the running one, and use every page of the app while it downloads. -->
+- The sidebar no longer locks while a download runs. Search, the Library, the
+  Watchlist and the rest work as usual, and the download goes on.
+- Pressing Start during a download asks: add it to the queue, or stop the
+  current one and start this. Queued downloads start by themselves, one after
+  the other, and the app stays on the page you're looking at.
+- Active Tasks shows which anime is downloading, with its poster, and under it
+  "Up next": the waiting downloads, to move up, remove or clear. Undo brings
+  back what you took out.
+- "Cancel downloading" with downloads waiting asks whether to cancel just this
+  one, or the queue too.
+- The queue survives closing the app or a crash: the next launch offers it
+  together with the unfinished download.
+- A profile that is downloading or waiting can't be renamed or deleted, and the
+  app's browser can't be opened, until the download is done.
 ### 📅 Search shows the seasons before you type
 <!-- app: Before you type, Search shows this season's anime, two seasons before and after it, and the top anime of all time. -->
 - Search no longer opens on an empty page. Before you type, it shows the

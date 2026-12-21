@@ -1310,12 +1310,12 @@ class DownloadNextTests(unittest.TestCase):
         self.assertIn("Episodes 6-8 are selected", text)
         win.show_library.assert_not_called()
 
-    def test_while_downloading_it_only_says_so(self):
+    def test_while_downloading_too(self):
+        # Pressing Start there asks whether to queue it.
         entry = {"title": "Show B", "url": "https://x/anime/b/"}
         win, library = self._window(None, running=True)
-        bar = self._run(win, ("download", entry, 0, 6))
-        library.download.assert_not_called()
-        self.assertIn("once the current download has finished", bar.warning.call_args[0][1])
+        self._run(win, ("download", entry, 0, 6))
+        library.download.assert_called_once_with(entry, 0, episodes=[6, 7, 8])
 
     def test_no_message_when_the_profile_couldnt_be_set_up(self):
         entry = {"title": "Show B", "url": "https://x/anime/b/"}
@@ -1536,12 +1536,11 @@ class DesignADownloaderTests(unittest.TestCase):
             DownloaderWidget.download_from_board(fake, "Show", [11, 10])
             fake.ep_picker.set_spec.assert_called_once_with("10-11")
             fake.start_task.assert_called_once_with()
-            # One already running: it says so instead.
+            # One already running: Start itself asks whether to queue it.
             fake.start_task.reset_mock()
             fake._task_running = True
             DownloaderWidget.download_from_board(fake, "Show", [12])
-            fake.start_task.assert_not_called()
-            fake._warn.assert_called_once()
+            fake.start_task.assert_called_once_with()
 
     def test_a_check_dates_a_newer_episode(self):
         import datetime

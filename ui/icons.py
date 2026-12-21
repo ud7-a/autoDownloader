@@ -229,6 +229,7 @@ class Regular:
     FOLDER = Glyph("folder", "regular")
     FORWARD = Glyph("arrow-right", "regular")
     BACK = Glyph("arrow-left", "regular")
+    UP = Glyph("arrow-up", "regular")
     HEART = Glyph("heart", "regular")
     HISTORY = Glyph("clock-counter-clockwise", "regular")
     INFO = Glyph("info", "regular")

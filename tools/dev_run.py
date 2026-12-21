@@ -167,7 +167,7 @@ def seed(root):
 
 def make_fake_download(clip):
     def fake_download(site_key, episodes_list, download_dir, headless, webhook_url,
-                      selected_sound, volume, concurrency, step_paths_override=None):
+                      selected_sound, volume, concurrency, step_paths_override=None, ask_hd=False):
         """Stands in for core.selenium_engine.run_selenium_task: the same signals,
         history and Library records, but each episode is the sample clip
         "downloaded" over a few seconds. Pause and Cancel work; nothing goes online."""

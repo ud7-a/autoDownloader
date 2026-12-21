@@ -9,8 +9,7 @@
 Not to be confused with utils/shortcut.py: those are Windows-wide hotkeys (open
 the Library, play next) that work with the app closed.
 
-While a download runs the sidebar is locked to Active Tasks, so the page keys
-do nothing then. Nor does anything while a dialog is open over the window.
+Nothing happens while a dialog is open over the window.
 """
 
 from PyQt6.QtCore import QEvent, QObject, Qt

@@ -373,21 +373,13 @@ class AppWindow(FluentWindow):
 
         # Whether a download is running right now. progress_added can't say: the
         # Active Tasks tab deliberately stays open after a download finishes.
-        # Connected FIRST, so that when a finished download hands over to the next
-        # queued one (_start_next_queued, connected further down) the flag is
-        # cleared before the next one sets it again.
         self._download_running = False
-        self._current_download_key = None
-        # The run that just ended did so on its own with nothing downloaded
-        # (_on_run_report): its "cancelled" isn't the user's (_clear_download_queue).
-        self._run_failed_whole = False
-        signals.task_started.connect(lambda: setattr(self, "_run_failed_whole", False))
         signals.task_started.connect(lambda: setattr(self, "_download_running", True))
         signals.task_finished.connect(lambda *_: setattr(self, "_download_running", False))
         signals.task_cancelled.connect(lambda *_: setattr(self, "_download_running", False))
 
         signals.task_started.connect(self.show_active_tasks)
-        signals.task_cancelled.connect(lambda: self.hide_active_tasks())
+        signals.task_cancelled.connect(self._on_task_cancelled)
 
         # When downloads finish the tab stays put; it closes on "Start Watching" or
         # as soon as the user navigates elsewhere.
@@ -401,10 +393,14 @@ class AppWindow(FluentWindow):
         self.downloader_interface.goto_profiles_signal.connect(
             lambda: self.open_tab("manager_interface"))
 
-        # Batch downloads run back-to-back: the engine handles one task at a time.
-        self._download_queue = []
-        signals.task_finished.connect(self._start_next_queued)
-        signals.task_cancelled.connect(self._clear_download_queue)
+        # Downloads run back-to-back: the engine handles one at a time.
+        from ui.download_queue import DownloadQueue
+        self.queue = DownloadQueue(self.downloader_interface, self)
+        self.queue.item_started.connect(self._on_queued_started)
+        self.queue.ran_dry.connect(self._on_queue_ran_dry)
+        self.progress_interface.set_queue(self.queue, self._covers_of)
+        self.downloader_interface.queue_requested.connect(self._on_queue_requested)
+        self.downloader_interface.queue_restored.connect(self._on_queue_restored)
 
         # Updates (core/updater.py): the startup check, and the sidebar button's.
         self._update_busy = False
@@ -596,60 +592,108 @@ class AppWindow(FluentWindow):
         if self.watchlist_interface is not None:
             self.watchlist_interface.refresh_cards()
 
-    @staticmethod
-    def _download_key(item):
-        """What makes two downloads the same one: the episode page and the episodes."""
-        _title, template, _domain, _max, episodes = item[:5]     # [5]: the release picked, if any
-        return ((template or "").rstrip("/"), str(episodes).strip())
+    # ------------------------------------------------ the queue (ui/download_queue.py)
+
+    def _covers_of(self, titles):
+        """A cover file ("" for none) for each title downloading or waiting: its
+        profile's, else the followed or saved anime's of that name."""
+        import os
+        from utils import watch_later as wl
+        from utils.naming import safe_folder_name
+        try:
+            covers = self.downloader_interface._profile_covers(titles)
+            if not all(covers):
+                named = {}
+                for e in get_watchlist() + wl.entries():
+                    if e.get("cover") and os.path.exists(e["cover"]):
+                        named.setdefault(safe_folder_name(e.get("title") or ""), e["cover"])
+                covers = [c or named.get(safe_folder_name(n), "") for c, n in zip(covers, titles)]
+            return covers
+        except Exception:
+            from utils.app_log import get as _get_log
+            _get_log(__name__).exception("Finding the queue's covers failed")    # placeholders, then
+            return [""] * len(titles)
+
+    def _toast(self, title, content, ok=False, show_button=False):
+        from qfluentwidgets import InfoBar, InfoBarPosition, PushButton
+        bar = (InfoBar.success if ok else InfoBar.info)(
+            title, content, parent=self, position=InfoBarPosition.TOP, duration=5000)
+        if show_button:
+            btn = PushButton("Show")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda: (bar.close(), self.progress_added
+                                         and self.switchTo(self.progress_interface)))
+            bar.addWidget(btn)
 
     def _queue_remote_downloads(self, items, remote=True):
-        """Start Discord-requested downloads without ever interrupting a running one.
+        """Downloads asked for by Discord, or (`remote` False) the Watchlist: started,
+        or behind the running one.
 
-        These used to go straight to on_watch_download_all, which starts at once --
-        on top of a download already in progress. Pressing the Discord button again
-        while one ran (natural when nothing seems to happen yet) cancelled it and
-        started over, and two tasks then fed progress for the same episode into one
-        screen. A Python error in one of those UI callbacks is what the installed app
-        aborted on (0xC0000409), three times in a minute on 2026-09-30.
-
-        Now a request for what is already running or queued is ignored, and anything
-        else waits its turn behind the current download.
-
-        The Watchlist's own Download new / Download all new come through here too
-        (`remote` False): they also started on top of a running download.
-        """
-        from qfluentwidgets import InfoBar, InfoBarPosition
-        running = self._current_download_key if self._download_running else None
-        queued = {self._download_key(i) for i in self._download_queue}
-        fresh, seen = [], set()
-        for item in items:
-            key = self._download_key(item)
-            if key == running or key in queued or key in seen:
-                continue
-            seen.add(key)
-            fresh.append(item)
-
+        They once started at once, on top of a download in progress. Pressing the
+        Discord button again while one ran cancelled it and started over, and two
+        tasks then fed progress for the same episode into one screen: the installed
+        app aborted on that (0xC0000409), three times in a minute on 2026-09-30.
+        What is already running or waiting is ignored."""
+        from ui import download_queue as dq
+        waits = self.queue.running
+        fresh = self.queue.add(items)
         if not fresh:
-            InfoBar.info("Already Downloading",
-                         "That episode is already downloading or waiting its turn.",
-                         parent=self, position=InfoBarPosition.TOP, duration=4000)
+            self._toast("Already downloading", "That episode is already downloading or waiting its turn.")
             return
+        if waits:
+            self._toast("Queued from Discord" if remote else "Queued",
+                        f"{dq.waiting_words(fresh)}: next after what is downloading now.")
+        elif remote:
+            self._toast("Download started from Discord", dq.waiting_words(fresh), ok=True)
+        self.queue.start_next()
 
-        if self._download_running:
-            self._download_queue.extend(fresh)
-            InfoBar.info("Queued from Discord" if remote else "Queued",
-                         f"{len(fresh)} download(s) will start when the current one finishes.",
-                         parent=self, position=InfoBarPosition.TOP, duration=4000)
-            return
+    def on_watch_download_all(self, items):
+        """The Watchlist's Download all new: one after the other."""
+        self._queue_remote_downloads(items, remote=False)
 
-        if not remote:
-            self.on_watch_download_all(fresh)
+    def _on_queue_requested(self, params, mode):
+        """Start on the Downloader with a download running, and the answer."""
+        from ui import download_queue as dq
+        item = dq.manual_item(params)
+        if mode == dq.REPLACE:
+            self.queue.put_first(item)
+            if self.queue.running:               # it may have ended during the question
+                self.switchTo(self.progress_interface)
+                self.progress_interface.cancel_now()
+        elif not self.queue.add([item]):
+            self._toast("Already downloading", f"{dq.label(item)} is already downloading or waiting its turn.")
             return
-        InfoBar.success(
-            "Remote Download Started",
-            f"Auto-downloading {len(fresh)} anime release(s) triggered from Discord!",
-            parent=self, position=InfoBarPosition.TOP, duration=4000)
-        self.on_watch_download_all(fresh)
+        elif self.queue.running:
+            n = len(self.queue.items)
+            self._toast("Added to the queue", dq.label(item)
+                        + (". It's next." if n == 1 else f". Number {n} in the queue."), ok=True)
+        self.queue.start_next()
+
+    def _on_queue_restored(self, items):
+        """The launch prompt: Resume (what was waiting) or Discard ([])."""
+        if not self.queue.add(items):
+            self.queue.save()                    # the old list goes from the settings
+        self.queue.start_next()
+
+    def _on_queued_started(self, item):
+        """A queued download's turn came. The window stays where the user is."""
+        from ui import download_queue as dq
+        if self.stackedWidget.currentWidget() is not self.progress_interface:
+            self._toast("Downloading", dq.label(item), show_button=True)
+
+    def _on_task_cancelled(self):
+        """The Active Tasks page goes, unless a queued download takes it over."""
+        if not self.queue.items:
+            self.hide_active_tasks()
+
+    def _on_queue_ran_dry(self):
+        """None of the waiting downloads could start (each said why)."""
+        if not self._await_finish_dismiss:       # a finished run's result stays
+            self.hide_active_tasks()
+
+    def profile_in_use(self, name):
+        """Profile `name` is downloading, or a queued download needs it."""
+        return self.queue.uses_profile(name)
 
     def check_for_updates_now(self):
         """The sidebar's "Check for updates": the startup check, on demand, and
@@ -748,43 +792,6 @@ class AppWindow(FluentWindow):
         if self.manager_interface is not None:
             self.manager_interface.refresh_combo()
         self.switchTo(self.downloader_interface)
-
-    def on_watch_download_all(self, items):
-        """Start a batch of Watchlist downloads; the rest are queued behind it.
-        Behind a download already running, the whole batch waits its turn."""
-        if self._download_running:
-            self._queue_remote_downloads(items, remote=False)
-            return
-        self._download_queue = list(items)
-        self._start_next_queued()
-
-    def _start_next_queued(self, _results=None):
-        # A show that can't start (no download steps, no folder, nothing new)
-        # sends no task_finished: the next one starts now, or the rest of the
-        # batch waited for ever (2026-12-09).
-        while self._download_queue:
-            item = self._download_queue.pop(0)
-            self._current_download_key = self._download_key(item)
-            title, template, domain, _max_ep, episodes_str = item[:5]
-            prefer = item[5] if len(item) > 5 else None          # picked on the Watchlist row
-            self.switchTo(self.downloader_interface)
-            started = (self.downloader_interface.start_watch_download(title, template, domain, episodes_str, prefer)
-                       if prefer is not None else
-                       self.downloader_interface.start_watch_download(title, template, domain, episodes_str))
-            if started:
-                return
-        self._current_download_key = None
-
-    def _clear_download_queue(self):
-        """Cancelling one download abandons the whole batch. A run that ended on
-        its own with every episode failed ends the same way (the engines report
-        it as cancelled): that one moves on to the next instead -- one show
-        nothing could be found for made "Download all new" drop all the others."""
-        if self._run_failed_whole:
-            self._run_failed_whole = False
-            self._start_next_queued()
-            return
-        self._download_queue = []
 
     def _link_anilist(self, then_check=False):
         """Tie shows kept by their site alone to AniList (ui/watchlist_tab.
@@ -1208,12 +1215,8 @@ class AppWindow(FluentWindow):
         bar.addWidget(btn)
 
     def show_library(self):
-        """The Library shortcut, with the app already open. While a download runs
-        the window only comes forward: the sidebar is locked to Active Tasks then,
-        and leaving it would strand the user away from the running download."""
+        """The Library shortcut, with the app already open."""
         self.raise_to_front()
-        if self._download_running:
-            return
         self.switchTo(self._ensure_library())
 
     def download_next(self):
@@ -1233,13 +1236,6 @@ class AppWindow(FluentWindow):
             return
         _kind, entry, part_index, ep = found
         title = entry.get("title") or "Anime"
-        if self._download_running:
-            # The sidebar is locked to Active Tasks while a download runs.
-            InfoBar.warning("Episode not downloaded",
-                            f"{title} episode {ep} isn't downloaded yet. Download it "
-                            "once the current download has finished.",
-                            position=InfoBarPosition.TOP, duration=10000, parent=self)
-            return
         episodes = wl.missing_from(entry, part_index, ep, download_dir)
         # The Library's own "isn't downloaded" path: picks or creates the
         # profile, sets the episode range and switches to the Downloader.
@@ -1372,7 +1368,6 @@ class AppWindow(FluentWindow):
     def hide_active_tasks(self, switch_away=True):
         """Hides the Active Tasks tab completely"""
         self._await_finish_dismiss = False
-        self.navigationInterface.setEnabled(True)
         if self.progress_added:
             # Only pull the user back to the Downloader if they are still standing on
             # the tab being removed -- otherwise leave them where they navigated to.
@@ -1382,7 +1377,10 @@ class AppWindow(FluentWindow):
             self.progress_added = False
 
     def show_active_tasks(self):
-        """Dynamically injects and switches to the Active Tasks tab"""
+        """A download started: its page in the sidebar, opened when the user
+        started it. The rest of the app stays usable; a queued, Watchlist or
+        Discord download leaves the window on the page it is on."""
+        self._await_finish_dismiss = False       # the last run's result is replaced
         if hasattr(self, 'hide_timer') and self.hide_timer:
             self.hide_timer.stop()
             
@@ -1390,24 +1388,20 @@ class AppWindow(FluentWindow):
             self.addSubInterface(self.progress_interface, icons.nav(icons.REFRESH), "Active Tasks")
             self.progress_added = True
             
-        self.navigationInterface.setEnabled(False)
-        # Automatically jump to the progress screen!
-        self.switchTo(self.progress_interface)
+        if not self.queue.starting:
+            self.switchTo(self.progress_interface)
 
     def on_task_finished(self, _results=None):
-        """Downloads finished: unlock navigation and KEEP the Active Tasks tab open.
+        """Downloads finished: KEEP the Active Tasks tab open.
 
         It used to vanish on a 2s timer, which threw the result away before it could
         be acted on. Now it stays until the user either presses "Start Watching" or
         navigates to another tab.
         """
-        self.navigationInterface.setEnabled(True)
         self._await_finish_dismiss = True
 
     def _on_run_report(self, report):
         """Every run that ended on its own -- including one where everything failed."""
-        episodes = set(report.get("episodes") or [])
-        self._run_failed_whole = bool(episodes) and episodes <= set(report.get("failed") or [])
         self.notifier.notify(*finished_message(report.get("profile", ""),
                                                report.get("episodes", []),
                                                report.get("failed", [])))

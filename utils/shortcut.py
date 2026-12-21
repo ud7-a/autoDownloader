@@ -656,6 +656,10 @@ def health(settings, wait=3.0):
                  or settings.get(info["target_setting"]) != target_signature(action))
         if not stale and is_taken(hotkey):
             continue                                  # in place and held: healthy
+        # Windows ignores the key while the shortcut is written again: worth a line.
+        from utils.app_log import get as _get_log
+        _get_log(__name__).info("Writing the %s shortcut (%s) again: %s", action, hotkey,
+                                "missing or out of date" if stale else "Windows wasn't holding its key")
         ok, message = install(hotkey, wait_for_explorer=wait, action=action)
         if ok:
             settings[info["target_setting"]] = target_signature(action)

@@ -1373,8 +1373,8 @@ class WatchLaterWidget(QWidget):
                     app_settings[info["setting"]] = hotkey
                     app_settings[info["target_setting"]] = target_signature(action)
                 else:
-                    app_settings.pop(info["setting"], None)
-                    app_settings.pop(info["target_setting"], None)
+                    app_settings[info["setting"]] = ""
+                    app_settings[info["target_setting"]] = ""
         save_config()
         self._update_shortcut_button()
         failed = [msg for ok, _hk, msg in results.values() if not ok]

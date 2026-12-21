@@ -124,6 +124,11 @@ def library_missing(profile, download_dir):
 class DownloaderWidget(QWidget):
     goto_profiles_signal = pyqtSignal()   # asks the main window to open Profile Manager
     webhook_changed = pyqtSignal(str)     # notifies when Discord webhook is edited
+    # Start pressed while a download runs, and answered (ui/download_queue.py):
+    # (the _begin_download parameters, "queue" or "replace"). The window queues it.
+    queue_requested = pyqtSignal(dict, str)
+    # "Resume" on the launch prompt: the downloads that were waiting behind it.
+    queue_restored = pyqtSignal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -212,7 +217,7 @@ class DownloaderWidget(QWidget):
         self.btn_profile.setToolTip("For site logins and browser extensions: the website downloads "
                                     "use this browser's profile.")
         self.btn_profile.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_profile.clicked.connect(lambda: threading.Thread(target=launch_visible_browser, daemon=True).start())
+        self.btn_profile.clicked.connect(self.open_app_browser)
         self.btn_profile.hide()
 
         settings_layout.addWidget(setting_label("Download folder", first=True))
@@ -548,7 +553,11 @@ class DownloaderWidget(QWidget):
         import copy
         with config_lock:
             self._session_at_launch = copy.deepcopy(app_settings.get("unfinished_session"))
+            self._queue_at_launch = copy.deepcopy(app_settings.get("download_queue") or [])
         self._download_started_this_launch = False
+        # The engine thread of the latest run: the next only starts once it has
+        # ended (engine_busy), even after a cancel that is still winding down.
+        self._engine_thread = None
         signals.task_started.connect(self._note_download_started)
         # Whether a run is going: the Start button's state also means "this range
         # is all filler", so it can't say so (download_from_board, retry_episodes).
@@ -741,9 +750,7 @@ class DownloaderWidget(QWidget):
         episodes = sorted(set(int(e) for e in episodes or []))
         if not profile or not episodes or profile not in sites_data:
             return
-        if self._checking or self._task_running:
-            self._warn("A download is running",
-                       "Wait for it to finish, then download these episodes.")
+        if self._checking:
             return
         self._choose_profile(profile)
         if self.combo_site.currentText() != profile:
@@ -905,81 +912,92 @@ class DownloaderWidget(QWidget):
         self.save_settings()
 
     def check_and_prompt_resume(self):
+        """At launch: offer what the last launch left unfinished -- the download that
+        was running, and those waiting behind it (ui/download_queue.py)."""
+        from ui import download_queue as dq
+        session = self._session_at_launch
         # A download already under way (typically one queued from Discord) replaces
         # the old session; offering to resume would start the same episodes twice.
-        if self._download_started_this_launch:
+        if self._download_started_this_launch or not session or not session.get("episodes"):
+            session = None
+        waiting = dq.from_saved(getattr(self, "_queue_at_launch", None))
+        if not session and not waiting:
             return
-        session = self._session_at_launch
-        if not session or not session.get("episodes"):
-            return
-        site = session.get("site")
-        episodes = session.get("episodes", [])
-        target_dir = session.get("target_dir")
-        # The preferences are today's (Settings), not the session's: writing the
-        # session's back into Settings brought back a webhook removed since, the
-        # old volume and browser choice, and sent every later download to the
-        # session's folder (the folder field) while Settings kept the other.
-        with config_lock:
-            headless = bool(app_settings.get("headless", session.get("headless", True)))
-            webhook = (app_settings.get("discord_webhook") or "").strip()
-            selected_sound = app_settings.get("selected_sound", session.get("selected_sound", ""))
-            volume = app_settings.get("volume", session.get("volume", 100))
-            concurrency = app_settings.get("concurrency", session.get("concurrency", 3))
 
         from qfluentwidgets import MessageBox
-        title = "🔄 Resume Unfinished Session?"
-        content = f"The application detected an unfinished download session for '{site}'.\n\nWould you like to resume downloading the remaining {len(episodes)} episodes?"
+        queued = "\n".join(dq.label(i) for i in waiting[:6])
+        if len(waiting) > 6:
+            queued += f"\nand {len(waiting) - 6} more"
+        if session:
+            n = len(session["episodes"])
+            title = "Resume the unfinished download?"
+            content = (f"{session.get('site')}: {n} episode{'s' if n != 1 else ''} left to download."
+                       + (f"\n\nWaiting in the queue behind it:\n{queued}" if waiting else ""))
+        else:
+            title = "Bring back the download queue?"
+            content = f"These were waiting when the app closed:\n{queued}"
         w = MessageBox(title, content, self.window())
         w.yesButton.setText("Resume")
         w.cancelButton.setText("Discard")
 
         answered_yes = w.exec()
         # The dialog is modal but other code keeps running: a Discord command can
-        # start a download while it is on screen. Then neither answer applies.
+        # start a download while it is on screen. The session it replaced is gone
+        # then; the queue still goes behind the new download.
         if self._download_started_this_launch:
-            return
+            session = None
         if answered_yes:
-            # The profile may be gone: a Watchlist run's was only in memory, or it
-            # was deleted since. The engine said "Invalid Profile" and then showed
-            # the success screen; and the session came back at every launch.
-            with config_lock:
-                profile_gone = site not in sites_data
-            if profile_gone:
-                with config_lock:
-                    app_settings.pop("unfinished_session", None)
-                    save_config()
-                self._warn("Can't resume", f"The profile '{site}' doesn't exist anymore. Download "
-                                           "the episodes again from the Watchlist or the Library.")
-                return
-            # The folder's drive unplugged: kept, to resume once it's back.
-            if not target_dir or not os.path.isdir(target_dir):
-                self._warn("Can't resume", f"The download folder isn't there: {target_dir}. "
-                                           "Connect its drive and start the app again.")
-                return
-            # The page shows the anime resumed; Settings stay as they are.
-            if site in [self.combo_site.itemText(i) for i in range(self.combo_site.count())]:
-                self.combo_site.setCurrentText(site)
-
-            signals.update_buttons.emit(False, True, False)
-            signals.task_started.emit()
-            if session.get("source") == "torrent":
-                from core.torrent_engine import run_torrent_task
-                threading.Thread(target=run_torrent_task,
-                                 args=(site, episodes, target_dir, webhook, selected_sound, volume),
-                                 kwargs={"site_fallback": session.get("site_fallback"),
-                                         "prefer": session.get("prefer")},
-                                 daemon=True).start()
-                return
-            threading.Thread(
-                target=run_selenium_task,
-                args=(site, episodes, target_dir, headless, webhook, selected_sound, volume, concurrency,
-                      session.get("step_paths_override"), bool(session.get("ask_hd"))),
-                daemon=True
-            ).start()
-        else:
+            if session and DownloaderWidget._resume_session(self, session) == "no folder":
+                return                      # both kept for a launch with the drive back
+        elif session:
             with config_lock:
                 app_settings.pop("unfinished_session", None)
                 save_config()
+        if waiting:
+            self.queue_restored.emit(waiting if answered_yes else [])
+
+    def _resume_session(self, session):
+        """Go on with the last launch's download. "started", or why not."""
+        site = session.get("site")
+        target_dir = session.get("target_dir")
+        # The profile may be gone: a Watchlist run's was only in memory, or it
+        # was deleted since. The engine said "Invalid Profile" and then showed
+        # the success screen; and the session came back at every launch.
+        with config_lock:
+            profile_gone = site not in sites_data
+        if profile_gone:
+            with config_lock:
+                app_settings.pop("unfinished_session", None)
+                save_config()
+            self._warn("Can't resume", f"The profile '{site}' doesn't exist anymore. Download "
+                                       "the episodes again from the Watchlist or the Library.")
+            return "no profile"
+        # The folder's drive unplugged: kept, to resume once it's back.
+        if not target_dir or not os.path.isdir(target_dir):
+            self._warn("Can't resume", f"The download folder isn't there: {target_dir}. "
+                                       "Connect its drive and start the app again.")
+            return "no folder"
+        # The page shows the anime resumed; Settings stay as they are.
+        if site in [self.combo_site.itemText(i) for i in range(self.combo_site.count())]:
+            self.combo_site.setCurrentText(site)
+        # The preferences are today's (Settings), not the session's: writing the
+        # session's back into Settings brought back a webhook removed since, the
+        # old volume and browser choice, and sent every later download to the
+        # session's folder (the folder field) while Settings kept the other.
+        with config_lock:
+            params = {
+                "site": site, "episodes_list": list(session["episodes"]), "target_dir": target_dir,
+                "headless": bool(app_settings.get("headless", session.get("headless", True))),
+                "webhook": (app_settings.get("discord_webhook") or "").strip(),
+                "selected_sound": app_settings.get("selected_sound", session.get("selected_sound", "")),
+                "volume": app_settings.get("volume", session.get("volume", 100)),
+                "concurrency": app_settings.get("concurrency", session.get("concurrency", 3)),
+                "source": session.get("source", "site"), "site_fallback": session.get("site_fallback"),
+                "prefer": session.get("prefer"),
+                "step_paths_override": session.get("step_paths_override"),
+                "ask_hd": bool(session.get("ask_hd"))}
+        DownloaderWidget._begin_download(self, params)
+        return "started"
 
     # KEEP ALL YOUR EXISTING FUNCTIONS BELOW HERE EXACTLY THE SAME!
     # (refresh_sound_dropdown, browse_folder, save_settings, start_task, etc.)
@@ -1451,13 +1469,26 @@ class DownloaderWidget(QWidget):
         if hasattr(self, "week"):
             self.week.set_selected(self._current_profile())
 
-    def set_buttons(self, start_en, _close_en, prof_en):
+    def set_buttons(self, start_en, close_en, prof_en):
         if self.combo_site.currentText() == "No Profiles":
             self.btn_start.setEnabled(False)
             self.btn_profile.setEnabled(False)
         else:
-            self.btn_start.setEnabled(start_en)
+            # While a download runs (Cancel is on: `close_en`) Start stays usable:
+            # it asks whether to queue this one (_launch). _update_episode_feedback
+            # says whether the chosen episodes can be started at all.
+            self.btn_start.setEnabled((start_en or close_en) and not self._checking)
+            if self.btn_start.isEnabled():
+                self._update_episode_feedback()
             self.btn_profile.setEnabled(prof_en)
+
+    def open_app_browser(self):
+        """The browser with the app's own profile (site logins, extensions). Not
+        while a download runs: opening it closes the browser the download uses."""
+        if self._task_running or self._engine_alive():
+            self._warn("A download is running", "The app's browser can be opened once it has finished.")
+            return
+        threading.Thread(target=launch_visible_browser, daemon=True).start()
 
     def retry_episodes(self, episodes):
         """Re-download just `episodes` from the most recent task.
@@ -1499,7 +1530,8 @@ class DownloaderWidget(QWidget):
 
     def _warn(self, title, content):
         InfoBar.warning(title=title, content=content, orient=Qt.Orientation.Horizontal,
-                        isClosable=True, position=InfoBarPosition.TOP, duration=4000, parent=self)
+                        isClosable=True, position=InfoBarPosition.TOP, duration=4000,
+                        parent=self.window())      # seen on any page: a queued one's turn may fail
 
     def start_watch_download(self, title, template, domain, episodes_str, prefer=None):
         """Download the given episodes for a watched anime WITHOUT creating a saved
@@ -1814,7 +1846,7 @@ class DownloaderWidget(QWidget):
             app_settings["torrent_pick"] = params["prefer"]          # Watchlist follows it
         save_config()
         if self._confirm_disk_space(params):
-            self._begin_download(params)
+            self._launch(params)
 
     def _pick_release(self, site, ep):
         """The release chosen in the picker for the first episode, or None."""
@@ -1856,7 +1888,7 @@ class DownloaderWidget(QWidget):
             return
         if not self._confirm_disk_space(params):
             return
-        self._begin_download(params)
+        self._launch(params)
 
     def _on_win_notify_toggled(self, on):
         with config_lock:
@@ -2031,6 +2063,51 @@ class DownloaderWidget(QWidget):
         box.cancelButton.setText("Cancel")
         return bool(box.exec())
 
+    def _engine_alive(self):
+        return self._engine_thread is not None and self._engine_thread.is_alive()
+
+    def engine_busy(self):
+        """Not ready for a queued download: the last run's engine is still winding
+        down (seconds, after a cancel), or a Start here is checking its site."""
+        return self._checking or self._engine_alive()
+
+    def _launch(self, params):
+        """Start pressed, everything checked: begin -- or, with a download running,
+        ask whether this one waits or takes its place."""
+        from ui import download_queue as dq
+        mode = dq.QUEUE
+        if self._task_running:
+            mode = dq.ask_busy_start(self.window(), dq.manual_item(self.last_download_params or params))
+            if mode is None:
+                return
+        elif not self._engine_alive():
+            self._begin_download(params)
+            return
+        self.queue_requested.emit(params, mode)
+
+    def begin_queued(self, params):
+        """A download queued from this page: its turn. False when it can't start."""
+        site, folder = params["site"], params["target_dir"]
+        with config_lock:
+            known = site in sites_data
+        if not known:
+            self._warn("Queued download skipped", f"The profile '{site}' doesn't exist anymore.")
+            return False
+        if not os.path.isdir(folder):
+            self._warn("Queued download skipped", f"{site}: the download folder isn't there: {folder}.")
+            return False
+        with config_lock:                # today's preferences (download_queue.PREFS)
+            params = dict(params, headless=self.chk_headless.isChecked(),
+                          webhook=self.txt_webhook.text().strip(),
+                          selected_sound=app_settings.get("selected_sound", ""),
+                          volume=app_settings.get("volume", 100),
+                          concurrency=app_settings.get("concurrency", 3))
+        if params.get("site_fallback"):
+            params["site_fallback"] = dict(params["site_fallback"], headless=params["headless"],
+                                           concurrency=params["concurrency"])
+        self._begin_download(params)
+        return True
+
     def _begin_download(self, p):
         # Remember where these episodes land, and which ones they are, so
         # "Start Watching" opens the first episode of THIS session rather than
@@ -2064,17 +2141,19 @@ class DownloaderWidget(QWidget):
         signals.task_started.emit()
         if p.get("source") == "torrent":
             from core.torrent_engine import run_torrent_task
-            threading.Thread(
+            self._engine_thread = threading.Thread(
                 target=run_torrent_task,
                 args=(p["site"], p["episodes_list"], p["target_dir"], p["webhook"],
                       p["selected_sound"], p["volume"]),
                 kwargs={"prefer": p.get("prefer"), "site_fallback": p.get("site_fallback")},
-                daemon=True).start()
+                daemon=True)
+            self._engine_thread.start()
             return
-        threading.Thread(
+        self._engine_thread = threading.Thread(
             target=run_selenium_task,
             args=(p["site"], p["episodes_list"], p["target_dir"], p["headless"],
                   p["webhook"], p["selected_sound"], p["volume"], p["concurrency"],
                   p.get("step_paths_override"), bool(p.get("ask_hd"))),
             daemon=True
-        ).start()
+        )
+        self._engine_thread.start()

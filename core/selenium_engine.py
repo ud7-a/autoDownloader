@@ -758,6 +758,48 @@ def parse_smart_xpath(raw_input):
         text_part = raw_input.lower()
         return f"//*[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '{text_part}')]"
 
+# Browsers in use by the app's own look-ups (Search, Watchlist checks): a queued
+# download can start in the background while one is working, and the sweep below
+# closed it mid-search. The sweep waits for one being opened, so it never meets a
+# browser that isn't listed yet.
+_LOOKUP_DRIVERS = []
+_lookup = threading.Condition()
+_lookups_opening = 0
+
+
+def open_lookup_browser(open_it):
+    """open_it() -> a webdriver the sweep leaves alone while its driver runs."""
+    global _lookups_opening
+    with _lookup:
+        _lookups_opening += 1            # several may open at once (Watchlist checks)
+    driver = None
+    try:
+        driver = open_it()
+        return driver
+    finally:
+        with _lookup:
+            _lookups_opening -= 1
+            _LOOKUP_DRIVERS[:] = [p for p in _LOOKUP_DRIVERS if p.poll() is None]
+            process = getattr(getattr(driver, "service", None), "process", None)
+            if process is not None:
+                _LOOKUP_DRIVERS.append(process)
+            _lookup.notify_all()
+
+
+def _lookup_pids():
+    """The process ids of those browsers: each chromedriver and its children."""
+    import psutil
+    pids = set()
+    for process in list(_LOOKUP_DRIVERS):
+        try:
+            if process.poll() is None:
+                pids.add(process.pid)
+                pids.update(c.pid for c in psutil.Process(process.pid).children(recursive=True))
+        except Exception:
+            continue
+    return pids
+
+
 def kill_stuck_chrome_processes(started_before=None):
     """Kill browsers this app owns: its SeleniumProfile, anything headless, chromedriver.
 
@@ -772,11 +814,24 @@ def kill_stuck_chrome_processes(started_before=None):
     cleanup passes this app's own start time so it clears leftovers from a crashed
     session and can never kill a browser this run just launched.
     """
+    with _lookup:
+        _lookup.wait_for(lambda: not _lookups_opening, timeout=20)
+        _sweep_browsers(started_before, _lookup_pids())
+    time.sleep(1)
+    if not os.path.exists(PROFILE_DIR): return
+    for lock in ["SingletonLock", "SingletonCookie", "SingletonSocket"]:
+        try: os.remove(os.path.join(PROFILE_DIR, lock))
+        except: pass
+
+
+def _sweep_browsers(started_before, spare):
     import psutil
     for proc in psutil.process_iter(["pid", "name", "cmdline", "create_time"]):
         try:
             name = (proc.info.get("name") or "").lower()
             if "chrome" not in name:          # covers chrome.exe and chromedriver.exe
+                continue
+            if proc.info["pid"] in spare:     # a search or check going on now
                 continue
             if started_before is not None and (proc.info.get("create_time") or 0) >= started_before:
                 continue
@@ -787,11 +842,6 @@ def kill_stuck_chrome_processes(started_before=None):
                 proc.kill()
         except Exception:
             continue                          # vanished, or not ours to touch
-    time.sleep(1)
-    if not os.path.exists(PROFILE_DIR): return
-    for lock in ["SingletonLock", "SingletonCookie", "SingletonSocket"]:
-        try: os.remove(os.path.join(PROFILE_DIR, lock))
-        except: pass
 
 def launch_visible_browser():
     global manual_driver
@@ -2326,11 +2376,12 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                 except Exception:
                     _log.exception("Couldn't queue the folder for opening and ending times")
 
-        if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id):
-            signals.update_status.emit("Status: ❌ Download Cancelled.", "#e74c3c")
-            
-        signals.update_buttons.emit(True, False, True)
-        finish_event.clear()
+        # A run another one has replaced says nothing more: the page is that one's.
+        if CURRENT_TASK_ID == my_task_id:
+            if cancel_event.is_set():
+                signals.update_status.emit("Status: ❌ Download Cancelled.", "#e74c3c")
+            signals.update_buttons.emit(True, False, True)
+            finish_event.clear()
         
         # Only emit task_finished (which triggers the Success Screen) if at least one episode actually succeeded!
         cancelled_count = sum(1 for ep in episodes_list if ep_cancel_events.get(ep) and ep_cancel_events[ep].is_set())

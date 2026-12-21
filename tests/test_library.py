@@ -1428,6 +1428,33 @@ class LibraryShortcutTests(unittest.TestCase):
         self.assertEqual((False, []), shortcut.health(settings, wait=0))
         self.assertEqual([], installs)
 
+    def test_shortcuts_left_alone_after_a_restart(self):
+        # The keys and launch targets must come back from the settings file:
+        # load_config reads back only listed keys, and with the targets lost the
+        # start-up check rewrote both shortcuts on every start, so the keys did
+        # nothing until Windows had taken them up again.
+        import json
+        import shutil
+        from unittest import mock
+        from utils import config, shortcut
+        tmp = tempfile.mkdtemp(prefix="aed_cfg_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "sites_config.json")
+        saved = {"library_hotkey": "Ctrl+Alt+L", "library_hotkey_target": shortcut.target_signature("library"),
+                 "play_next_hotkey": "Ctrl+Alt+N",
+                 "play_next_hotkey_target": shortcut.target_signature("play_next")}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"settings": saved, "sites": {}}, f)
+        installs = self._health_env({"library": "Ctrl+Alt+L", "play_next": "Ctrl+Alt+N"},
+                                    taken={"Ctrl+Alt+L", "Ctrl+Alt+N"})
+        with mock.patch.object(config, "CONFIG_FILE", path), mock.patch.dict(config.app_settings), \
+                mock.patch.dict(config.sites_data, clear=True), mock.patch.object(config, "save_config"):
+            config.load_config()
+            settings = {k: config.app_settings.get(k) for k in saved if config.app_settings.get(k)}
+        self.assertEqual(saved, settings)
+        self.assertEqual((False, []), shortcut.health(settings, wait=0))
+        self.assertEqual([], installs)
+
     def test_health_check_follows_the_file_and_rewrites_what_slipped(self):
         from utils import shortcut
         sig = shortcut.target_signature
@@ -1577,11 +1604,11 @@ class LibraryShortcutTests(unittest.TestCase):
         self.assertEqual((True, 0), tuple(handled))
         self._app.processEvents()
         self.assertIs(w.watch_later_interface, w.stackedWidget.currentWidget())
-        # During a download the window only comes forward.
+        # During a download too.
         w.switchTo(w.downloader_interface)
         w._download_running = True
         w.show_library()
-        self.assertIs(w.downloader_interface, w.stackedWidget.currentWidget())
+        self.assertIs(w.watch_later_interface, w.stackedWidget.currentWidget())
 
     def test_library_tab_has_the_shortcut_button(self):
         from unittest import mock
