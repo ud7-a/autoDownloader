@@ -24,6 +24,7 @@ from core.signals import signals
 from utils import watch_later as wl
 from utils.library_scan import is_local
 from utils.config import app_settings, sites_data, config_lock, save_config
+from ui import icons
 from ui import theme as t
 from ui.episode_grid import EpisodeGrid
 from ui.styles import rounded_pixmap, show_undo
@@ -1577,7 +1578,7 @@ class EntryRow(t.HoverRow):
         self.play = None
         if self._watch_label or self._download_label:
             # Raised a step (level 2): they only show on the raised row.
-            self.play = t.fluent_tool(ToolButton(FIF.PLAY if self._watch_label else FIF.DOWNLOAD),
+            self.play = t.fluent_tool(ToolButton(icons.PLAY if self._watch_label else icons.DOWNLOAD),
                                       level=2)
             what = self._watch_label or self._download_label
             if not self._watch_label and missing:
@@ -1588,7 +1589,7 @@ class EntryRow(t.HoverRow):
             self.play.clicked.connect(lambda: (self.primary if self._watch_label
                                                else self.download_missing).emit(self.url))
             al.addWidget(self.play)
-        self.more = t.fluent_tool(ToolButton(FIF.MORE), level=3)     # ghost: always there, quiet
+        self.more = t.fluent_tool(ToolButton(icons.MORE), level=3)     # ghost: always there, quiet
         self.more.setToolTip("Episodes, move, find openings to skip, or remove")
         self.more.setAccessibleName("More")
         self.more.clicked.connect(lambda: QTimer.singleShot(       # after the click, as details

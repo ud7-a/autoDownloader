@@ -12,6 +12,40 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 📅 Search shows the seasons before you type
+<!-- app: Before you type, Search shows this season's anime, two seasons before and after it, and the top anime of all time. -->
+- Search no longer opens on an empty page. Before you type, it shows the
+  anime airing this season, most watched first. Tabs switch to the two
+  seasons before it, the two coming after it, and the top anime of all time.
+- A coming season's shows say when they start ("starts 10 Jan"). They have no
+  Download or Library button, since nothing is out yet: only the megaphone,
+  which follows it in Anime news. Clicking one says when it starts.
+- A show that isn't airing (finished, or not out yet) has Anime news's
+  megaphone instead of the Watchlist's heart. The Watchlist looks for new
+  episodes and such a show has none coming, so the megaphone follows it in
+  Anime news instead. That tells you when its season starts, or when a new
+  season is on the way. Shows followed there keep a small megaphone on their
+  poster.
+- Clearing the search box brings the seasons back. Each page is kept for
+  12 hours, so switching tabs doesn't ask AniList again.
+- Posters show up fast. This season's are fetched a few seconds after the app
+  starts, and the other tabs' while you look at one, so a tab opens with its
+  posters (about 0.2 s). Posters not fetched yet load about a third faster
+  than before.
+
+### ✏️ Sharper icons
+<!-- app: The sidebar's and the poster buttons' icons are bolder and sharper, and the open page's icon is filled in your accent colour. -->
+- The sidebar and the app's icon buttons use new, bolder icons. Their thicker
+  lines stay crisp at 125 % and 150 % display scaling, where the old thin
+  lines went grey and soft.
+- The open page's icon in the sidebar is filled in your accent colour.
+- A poster's buttons sit on solid squares, so they look the same on a light
+  poster as on a dark one. A followed show's heart or megaphone is filled in
+  your accent colour, on the same square where its button was, so nothing
+  moves when the pointer leaves the poster.
+- Library's icon is now a stack and Video Player's is a screen with a play
+  sign. Anime news has a simpler megaphone.
+
 ### 📐 One layout across every page
 <!-- app: Every page now starts at the same left edge, with the same title, section headings, empty states and button sizes. -->
 - Every page shares one width, so the title and content no longer move left

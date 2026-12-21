@@ -19,9 +19,9 @@ Manager (XPaths, automation steps) has no sidebar item: it opens from here.
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QLabel, QPushButton, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import ColorPickerButton, PushButton, SmoothScrollArea
 
+from ui import icons
 from ui import theme as t
 from ui.section_panel import HintIcon
 
@@ -301,7 +301,7 @@ class SettingsWidget(QWidget):
         _button(d.btn_play_sound)
         _button(d.btn_add_sound)
         t.fluent_tool(d.btn_delete_sound, level=1)
-        d.btn_delete_sound.setIcon(FIF.DELETE.icon(color=QColor(t.CORAL)))
+        d.btn_delete_sound.setIcon(icons.DELETE.colored_as(t.CORAL))
         d.btn_delete_sound.setToolTip("Remove this sound")
         sound = t.SettingRow("Sound when downloads finish", "", d.combo_sound, d.btn_play_sound,
                              d.btn_add_sound, d.btn_delete_sound)

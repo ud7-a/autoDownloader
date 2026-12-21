@@ -27,6 +27,9 @@ os.environ["AED_MPV_STATE_DIR"] = _MPV_STATE_DIR
 # would read the user's progress log and put the app's scripts in their mpv.net
 # folder: a window a test leaves running never looks.
 os.environ["AED_NO_MPVNET_LOOKUP"] = "1"
+# Search loads this season's anime from AniList the first time it shows
+# (ui/search_tab.show_browse): tests ask for it themselves, with a fake answer.
+os.environ["AED_NO_AUTO_BROWSE"] = "1"
 
 
 # No test reaches the internet. A connection or name lookup for anything but this

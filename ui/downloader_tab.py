@@ -15,6 +15,7 @@ from qfluentwidgets import (PushButton, LineEdit, CheckBox,
 from utils.config import app_settings, sites_data, save_config, config_lock
 from core.signals import signals
 from core.selenium_engine import run_selenium_task, launch_visible_browser
+from ui import icons
 from ui import theme as t
 from ui.styles import apply_danger_style
 from ui.secret_field import SecretLineEdit
@@ -865,7 +866,7 @@ class DownloaderWidget(QWidget):
         self.btn_add_sound.clicked.connect(self.browse_custom_sound)
         sound_layout.addWidget(self.btn_add_sound)
         
-        self.btn_delete_sound = ToolButton(FIF.DELETE, self)
+        self.btn_delete_sound = ToolButton(icons.DELETE, self)
         self.btn_delete_sound.setObjectName("Danger")
         apply_danger_style(self.btn_delete_sound)
         self.btn_delete_sound.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -881,7 +882,7 @@ class DownloaderWidget(QWidget):
         
         self.unmute_volume = app_settings.get("volume", 100)
         
-        self.btn_mute = ToolButton(FIF.VOLUME, self)
+        self.btn_mute = ToolButton(icons.VOLUME, self)
         self.btn_mute.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mute.setFixedSize(40, 32)
         self.btn_mute.clicked.connect(self.toggle_mute)
@@ -1555,8 +1556,8 @@ class DownloaderWidget(QWidget):
     def on_volume_change(self, value):
         if self.txt_vol.text() != str(value):
             self.txt_vol.setText(str(value))
-        if value == 0: self.btn_mute.setIcon(FIF.MUTE)
-        else: self.btn_mute.setIcon(FIF.VOLUME)
+        if value == 0: self.btn_mute.setIcon(icons.MUTE)
+        else: self.btn_mute.setIcon(icons.VOLUME)
         self.save_settings()
     def save_settings(self):
         app_settings["headless"] = self.chk_headless.isChecked()

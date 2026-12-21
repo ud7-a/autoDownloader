@@ -1,8 +1,9 @@
 from PyQt6.QtCore import Qt, QTimer, QEvent, QRect, pyqtSignal
 from PyQt6.QtWidgets import QApplication
-from qfluentwidgets import (FluentWindow, FluentIcon as FIF, MessageBoxBase,
+from qfluentwidgets import (FluentWindow, MessageBoxBase,
                             SubtitleLabel, BodyLabel, PushButton)
 
+from ui import icons
 from ui.downloader_tab import DownloaderWidget
 from ui.progress_tab import ProgressTab
 from ui.notifier import Notifier, finished_message, new_episodes_message
@@ -1070,16 +1071,18 @@ class AppWindow(FluentWindow):
 
     # The tabs built after the window first paints: (attribute = route key, icon,
     # label), in navigation order.
+    # The sidebar's icons are the app's own (ui/icons.py): Phosphor Bold, filled
+    # in the accent while their page is open.
     DEFERRED_TABS = (
-        ("search_interface", FIF.SEARCH, "Search Anime"),
-        ("watchlist_interface", FIF.HEART, "Watchlist"),
-        ("watch_later_interface", FIF.LIBRARY, "Library"),
-        ("news_interface", FIF.MEGAPHONE, "Anime news"),
-        ("player_interface", FIF.VIDEO, "Video Player"),
+        ("search_interface", icons.nav(icons.SEARCH), "Search Anime"),
+        ("watchlist_interface", icons.nav(icons.HEART), "Watchlist"),
+        ("watch_later_interface", icons.nav(icons.LIBRARY), "Library"),
+        ("news_interface", icons.nav(icons.NEWS), "Anime news"),
+        ("player_interface", icons.nav(icons.PLAYER), "Video Player"),
     )
     # Built with them, at the bottom of the sidebar: every preference lives here,
     # so the Downloader only asks what to download.
-    SETTINGS_TAB = ("settings_interface", FIF.SETTING, "Settings")
+    SETTINGS_TAB = ("settings_interface", icons.nav(icons.SETTINGS), "Settings")
     # Built with them but not in the sidebar: XPaths and automation steps are not
     # for everyday use. Opened from Settings, or the Downloader's Create Profile.
     HIDDEN_PAGES = ("manager_interface",)
@@ -1092,13 +1095,15 @@ class AppWindow(FluentWindow):
     NEWS_CHECK_EVERY_MS = 6 * 3600 * 1000    # then; each show is asked once a day
     MPVNET_CHECK_DELAY_MS = 60 * 1000        # the weekly mpv.net update check, after start-up
     WHATS_NEW_DELAY_MS = 1200                # after the tabs are built and painted
+    SEARCH_WARM_DELAY_MS = 4 * 1000          # this season's anime and posters, fetched ahead
 
     def init_navigation(self):
         # Active Tasks is the one tab added later (when a download starts). The
         # deferred tabs get their navigation items now -- the same items
         # addSubInterface would make -- so the sidebar is complete on first paint.
         from qfluentwidgets import NavigationItemPosition
-        self.addSubInterface(self.downloader_interface, FIF.DOWNLOAD, "Downloader")
+        self.addSubInterface(self.downloader_interface, icons.nav(icons.DOWNLOAD), "Downloader")
+        self.navigationInterface.panel.menuButton.setIcon(icons.MENU)
         for key, icon, text in self.DEFERRED_TABS:
             self.navigationInterface.addItem(
                 routeKey=key, icon=icon, text=text, tooltip=text,
@@ -1111,7 +1116,7 @@ class AppWindow(FluentWindow):
             position=NavigationItemPosition.BOTTOM)
         # Not a page: runs the update check on demand (the startup one runs once).
         self.navigationInterface.addItem(
-            routeKey="check_for_updates", icon=FIF.SYNC, text="Check for updates",
+            routeKey="check_for_updates", icon=icons.REFRESH, text="Check for updates",
             tooltip=f"Check for updates (this is version {APP_VERSION})",
             onClick=lambda _checked=False: self.check_for_updates_now(),
             selectable=False, position=NavigationItemPosition.BOTTOM)
@@ -1274,6 +1279,11 @@ class AppWindow(FluentWindow):
 
         # Watchlist wiring: follow from Search, and download-new -> Downloader.
         self.search_interface.follow_signal.connect(self.on_follow_anime)
+        # A coming season's show, followed from Search's browse: Anime news keeps it.
+        self.search_interface.news_follow = self.news_interface.follow
+        self.search_interface.news_tracked = self.news_interface.tracked_ids
+        # Search opens on this season's anime: fetched ahead, so it opens from disk.
+        self._later(self.SEARCH_WARM_DELAY_MS, self.search_interface.warm_browse)
         self.watchlist_interface.download_new_signal.connect(self.on_watch_download_new)
         self.watchlist_interface.download_all_signal.connect(self.on_watch_download_all)
         self.watchlist_interface.new_episodes_found.connect(self.on_new_episodes_found)
@@ -1328,7 +1338,7 @@ class AppWindow(FluentWindow):
             self.hide_timer.stop()
             
         if not self.progress_added:
-            self.addSubInterface(self.progress_interface, FIF.SYNC, "Active Tasks")
+            self.addSubInterface(self.progress_interface, icons.nav(icons.REFRESH), "Active Tasks")
             self.progress_added = True
             
         self.navigationInterface.setEnabled(False)

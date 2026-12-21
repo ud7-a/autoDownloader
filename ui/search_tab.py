@@ -650,7 +650,7 @@ def shutdown_shared_driver():
         except Exception: pass
 
 
-def _prune_cover_cache(cache_dir, max_files=300):
+def _prune_cover_cache(cache_dir, max_files=800):
     """Keep the cover cache bounded -- drop the oldest files beyond max_files.
 
     Uses scandir so the is-file check and mtime come from the directory entry that
@@ -808,6 +808,32 @@ def _covers_cache_dir():
     d = os.path.join(tempfile.gettempdir(), "AnimeSearchCovers")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def core_start_words(media):
+    from core.anilist_search import start_words
+    return start_words(media)
+
+
+def browse_heading(key, now_key):
+    """(heading, what it is) over a browse page: the season airing now, one
+    before it, one to come, or the top anime."""
+    from core import anilist_search as al
+    if key == al.TOP:
+        return "Top anime", "Highest rated on AniList"
+    season, _, year = str(key).partition("-")
+    label = al.season_label(season, year)
+    order = lambda k: int(k.partition("-")[2] or 0) * 4 + al.SEASONS.index(k.partition("-")[0])  # noqa: E731
+    try:
+        later = order(key) > order(now_key)
+        same = key == now_key
+    except ValueError:
+        later = same = False
+    if same:
+        return "Airing now", f"{label}, most watched first"
+    if later:
+        return f"Coming in {label}", "Most anticipated first"
+    return label, "Most watched first"
 
 
 # WordPress stores a full-res original alongside sized variants named
@@ -1290,6 +1316,101 @@ class AnimeSearchThread(QThread):
             release_driver()
 
 COVER_TIMEOUT = 8   # seconds for one AniList poster
+COVER_WORKERS = 8   # posters fetched at once
+
+
+# Posters come from one CDN host, a page of 24 at a time: each worker keeps its
+# HTTPS connection open between them (and between pages), which halves a cold
+# page's wait -- most of a poster's 0.3 s was the TLS handshake (2026-12-21:
+# 24 posters 1.29 s with a new connection each, 0.72 s kept open).
+_cover_conns = threading.local()
+_cover_pool = []
+
+
+def _shared_cover_pool():
+    """The poster workers, kept for the app's life so their connections are."""
+    if not _cover_pool:
+        from concurrent.futures import ThreadPoolExecutor
+        _cover_pool.append(ThreadPoolExecutor(max_workers=COVER_WORKERS, thread_name_prefix="covers"))
+    return _cover_pool[0]
+
+
+def _cover_bytes(url, timeout=COVER_TIMEOUT):
+    """A poster's bytes, on this worker's open connection to its host. Anything
+    else than a plain 200 (a redirect, an error) goes through the app's usual
+    request, which follows redirects and says what went wrong."""
+    import http.client
+    from urllib.parse import urlsplit
+    from core.anilist_search import _request
+    from utils.config import APP_VERSION
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.netloc:
+        return _request(url, timeout=timeout)
+    conns = getattr(_cover_conns, "by_host", None)
+    if conns is None:
+        conns = _cover_conns.by_host = {}
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    while True:
+        conn = conns.get(parts.netloc)
+        fresh = conn is None
+        if fresh:
+            conn = conns[parts.netloc] = http.client.HTTPSConnection(parts.netloc, timeout=timeout)
+        try:
+            conn.timeout = timeout
+            conn.request("GET", path, headers={"User-Agent": f"AutoEpisodesDownloader/{APP_VERSION}",
+                                               "Accept": "image/*"})
+            resp = conn.getresponse()
+            data = resp.read()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            conns.pop(parts.netloc, None)
+            if fresh:
+                raise
+            continue                  # the server closed a kept connection: once on a new one
+        if resp.status == 200:
+            return data
+        return _request(url, timeout=timeout)
+
+
+def cached_cover(url, cache_dir, fetch=None, scale_to=(400, 560), stop=None, keep_only=False):
+    """The poster at `url` as a QImage scaled to `scale_to`, from `cache_dir`
+    when it is there, else fetched (`fetch(url, timeout=)`) and kept. None when
+    it can't be had, or `stop()` says it's no longer wanted. `keep_only`: only
+    see it's kept (True), without reading one already there."""
+    import hashlib
+    from PyQt6.QtGui import QImage
+    path = os.path.join(cache_dir, "al-" + hashlib.md5(url.encode("utf-8")).hexdigest()[:16] + ".img")
+    img = QImage()
+    if keep_only and os.path.exists(path):
+        return True
+    if os.path.exists(path) and img.load(path) and not img.isNull():
+        return img
+    if stop is not None and stop():
+        return None
+    try:
+        # A bounded wait: closing the app waits for the posters being fetched.
+        data = (fetch or _cover_bytes)(url, timeout=COVER_TIMEOUT)
+    except Exception:
+        return None
+    if not img.loadFromData(data) or img.isNull():
+        return None
+    img = img.scaled(*scale_to, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                     Qt.TransformationMode.SmoothTransformation)
+    # Written whole, then put in place: a page reading it meanwhile never
+    # gets half a file (the warm-up below fetches the same posters).
+    part = f"{path}.{threading.get_ident()}.part"
+    try:
+        if img.save(part, "JPEG", 88):
+            os.replace(part, path)
+    except OSError:
+        pass
+    finally:
+        if os.path.exists(part):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+    return img
 
 
 class AniListSearchThread(QThread):
@@ -1299,6 +1420,7 @@ class AniListSearchThread(QThread):
     finished = pyqtSignal(list, bool)       # (results, more pages)
     error = pyqtSignal(str)
     cover_loaded = pyqtSignal(str, object)  # (link, QImage)
+    posters_done = pyqtSignal()             # every poster of the page tried
 
     # Twice the card's 200 x 280, for sharp posters on high-DPI screens.
     COVER_PX = (400, 560)
@@ -1308,35 +1430,17 @@ class AniListSearchThread(QThread):
         self.query, self.page, self.request = query, page, request
 
     def _cover(self, url, cache_dir):
-        import hashlib
-        from PyQt6.QtGui import QImage
-        path = os.path.join(cache_dir, "al-" + hashlib.md5(url.encode("utf-8")).hexdigest()[:16] + ".img")
-        img = QImage()
-        if os.path.exists(path) and img.load(path) and not img.isNull():
-            return img
-        from core.anilist_search import _request
-        if self.isInterruptionRequested():
-            return None
-        try:
-            # A bounded wait: closing the app waits for the posters being fetched.
-            data = (self.request or _request)(url, timeout=COVER_TIMEOUT)
-        except Exception:
-            return None
-        if not img.loadFromData(data) or img.isNull():
-            return None
-        img = img.scaled(*self.COVER_PX, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                         Qt.TransformationMode.SmoothTransformation)
-        try:
-            img.save(path, "JPEG", 88)
-        except Exception:
-            pass
-        return img
+        return cached_cover(url, cache_dir, self.request, self.COVER_PX, self.isInterruptionRequested)
+
+    def _fetch(self):
+        from core import anilist_search
+        return anilist_search.search(self.query, self.page, self.request)
 
     def run(self):
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from core import anilist_search
         try:
-            results, more = anilist_search.search(self.query, self.page, self.request)
+            results, more = self._fetch()
         except anilist_search.SearchError as e:
             self.error.emit(str(e))
             return
@@ -1348,18 +1452,72 @@ class AniListSearchThread(QThread):
             return
         cache_dir = _covers_cache_dir()
         _prune_cover_cache(cache_dir)
-        pool = ThreadPoolExecutor(max_workers=6)
+        # A test's own request: a pool of its own, gone when the page is.
+        own = ThreadPoolExecutor(max_workers=COVER_WORKERS) if self.request else None
+        pool = own or _shared_cover_pool()
+        jobs = {pool.submit(self._cover, r["cover_url"], cache_dir): r for r in wanted}
         try:
-            jobs = {pool.submit(self._cover, r["cover_url"], cache_dir): r for r in wanted}
             for job in as_completed(jobs):
                 if self.isInterruptionRequested():
                     return
                 img = job.result()
                 if img is not None:
                     self.cover_loaded.emit(jobs[job]["link"], img)
+            if not self.isInterruptionRequested():
+                self.posters_done.emit()
         finally:
             # Leaving a page drops the posters not started yet, and doesn't wait
             # for the ones under way (they check the interruption themselves).
+            for job in jobs:
+                job.cancel()
+            if own is not None:
+                own.shutdown(wait=False, cancel_futures=True)
+
+
+class BrowseThread(AniListSearchThread):
+    """A page of what Search shows before you type (core/anilist_search.browse):
+    a season's anime or the top anime, kept for a while beside the posters."""
+
+    def __init__(self, key, page=1, request=None):
+        super().__init__("", page, request)
+        self.key = key
+
+    def _fetch(self):
+        from core import anilist_search
+        return anilist_search.browse(self.key, self.page, self.request, cache_dir=_covers_cache_dir())
+
+
+class BrowseWarmThread(QThread):
+    """Fetches browse pages and their posters ahead, into the same caches, so a
+    tab opens from disk: the season airing now a little after start-up, the
+    other tabs once the one on screen has its posters. Four posters at a time,
+    behind the page on screen; a page shown meanwhile stops it."""
+
+    WORKERS = 4
+
+    def __init__(self, keys, request=None):
+        super().__init__()
+        self.keys, self.request = list(keys), request
+
+    def run(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from core import anilist_search
+        cache_dir = _covers_cache_dir()
+        pool = ThreadPoolExecutor(max_workers=self.WORKERS, thread_name_prefix="covers-ahead")
+        try:
+            for key in self.keys:
+                if self.isInterruptionRequested():
+                    return
+                try:
+                    results, _more = anilist_search.browse(key, 1, self.request, cache_dir=cache_dir)
+                except anilist_search.SearchError:
+                    return                    # AniList unreachable: the tab says so when opened
+                jobs = [pool.submit(cached_cover, r["cover_url"], cache_dir, self.request,
+                                    AniListSearchThread.COVER_PX, self.isInterruptionRequested, True)
+                        for r in results if r["cover_url"]]
+                for job in jobs:
+                    job.result()
+        finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -1886,41 +2044,33 @@ class AnimeDetailsThread(QThread):
         return template, max(nums)
 
 
-def heart_path(size):
-    """A heart filling a `size` square (the 16-unit icon's shape), for painting."""
-    from PyQt6.QtCore import QRectF
-    from PyQt6.QtGui import QPainterPath, QTransform
-    p = QPainterPath()
-    p.moveTo(8, 13.5)
-    p.cubicTo(8, 13.5, 2, 10, 2, 6)
-    p.arcTo(QRectF(2, 3, 6, 6), 180, -180)
-    p.arcTo(QRectF(8, 3, 6, 6), 180, -180)
-    p.cubicTo(14, 10, 8, 13.5, 8, 13.5)
-    p.closeSubpath()
-    return QTransform().scale(size / 16, size / 16).map(p)
-
-
 class HeartMark(QWidget):
-    """The small filled heart in a followed show's poster corner."""
-    SIZE = 30
+    """A followed show's mark in its poster's corner: the follow button's own
+    icon filled in the accent (the heart, or Anime news's megaphone: `icon`),
+    on the same solid square in the same place, so nothing moves when the
+    pointer brings the buttons."""
+    SIZE = 36
+    ICON = 16           # the box it's given: a Phosphor glyph fills 20 (ui/icons.py)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, icon=None):
         super().__init__(parent)
+        from ui import icons
+        self.icon = icon if icon is not None else icons.HEART
         self.setFixedSize(self.SIZE, self.SIZE)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setToolTip("Following")
+        self.setToolTip("Following in Anime news" if self.icon.name == icons.NEWS.name else "Following")
 
     def paintEvent(self, _event):
+        from PyQt6.QtCore import QRectF
         from PyQt6.QtGui import QColor, QPainter
-        from ui import theme as t
+        from ui import icons, theme as t
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(20, 20, 20, 205))
-        p.drawRoundedRect(self.rect(), 10, 10)
-        p.translate((self.SIZE - 15) / 2, (self.SIZE - 15) / 2 + 0.5)
-        p.setBrush(QColor(t.ACCENT))
-        p.drawPath(heart_path(15))
+        p.setBrush(QColor(t.SHEET))
+        p.drawRoundedRect(QRectF(self.rect()), 11, 11)
+        at = (self.SIZE - self.ICON) / 2
+        icons.paint_glyph(p, QRectF(at, at, self.ICON, self.ICON), self.icon.path(weight="fill"), t.ACCENT)
         p.end()
 
 
@@ -1929,7 +2079,9 @@ class AnimeResultCard(QWidget):
     and bare, the name and what the show is under it. The actions show on the
     poster under the pointer (or with keyboard focus): Download across its
     bottom, follow and Library in its top corner. A followed show keeps a small
-    heart in that corner."""
+    heart in that corner. A show not airing (`news=True`: finished, or not out
+    yet) has no new episodes for the Watchlist to watch for: its button follows
+    it in Anime news, with that tab's megaphone."""
     # The cover travels as `object`: a decoded QImage (what search delivers) or a
     # path. It used to be a str path only, and once search switched to handing over
     # QImages the path stayed "" -- so Follow saved no poster to the Watchlist and
@@ -1945,10 +2097,16 @@ class AnimeResultCard(QWidget):
     META_H = 22
 
     def __init__(self, title, href, cover_path, parent=None, on_load=None,
-                 button_text="Load Anime", followable=False, meta="", movie=None, followed=False):
+                 button_text="Load Anime", followable=False, meta="", movie=None, followed=False,
+                 news=False, downloadable=True):
         super().__init__(parent)
+        self.news = bool(news)
+        # A show not out yet has nothing to download: no Download button on it
+        # (a click on the poster says when it starts).
+        self.downloadable = bool(downloadable)
+        self._hover = False
         from PyQt6.QtGui import QImage
-        from ui import theme as t
+        from ui import icons, theme as t
         self.title = title
         self.href = href
         self.cover_image = cover_path if isinstance(cover_path, QImage) else None
@@ -2013,30 +2171,38 @@ class AnimeResultCard(QWidget):
         self.corner = None
         self.mark = None
         if followable:
+            # Solid, not see-through: the same on every poster (option E,
+            # .taste-skill/icons_compare).
             def corner_qss():
-                return ("ToolButton { background: rgba(20, 20, 20, 217); border: none; border-radius: 11px; }"
+                return (f"ToolButton {{ background: {t.SHEET}; border: none; border-radius: 11px; }}"
                         f"ToolButton:hover {{ background: {t.RAISED2}; border: none; }}"
-                        "ToolButton:pressed { background: rgba(20, 20, 20, 217); border: none; }")
+                        f"ToolButton:pressed {{ background: {t.SHEET}; border: none; }}")
             self.corner = QWidget(cover)
             row = QHBoxLayout(self.corner)
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(6)
-            self.btn_follow = t.fluent(ToolButton(FIF.HEART), corner_qss)
+            self.btn_follow = t.fluent(ToolButton(self._follow_icon()), corner_qss)
             self.btn_follow.clicked.connect(
                 lambda: self.follow.emit(self.title, self.href, self.cover()))
             # Same cards that can be followed can be saved for later; both are
-            # about the anime page, not a downloaded profile.
-            self.btn_watch_later = t.fluent(ToolButton(FIF.LIBRARY), corner_qss)  # the Library's icon
-            self.btn_watch_later.setToolTip("Add to Library")
-            self.btn_watch_later.clicked.connect(
-                lambda: self.watch_later.emit(self.title, self.href, self.cover()))
-            for b in (self.btn_follow, self.btn_watch_later):
+            # about the anime page, not a downloaded profile. A show not out yet
+            # has nothing to keep yet: its megaphone alone.
+            if self.downloadable:
+                self.btn_watch_later = t.fluent(ToolButton(icons.LIBRARY), corner_qss)  # the Library's icon
+                self.btn_watch_later.setToolTip("Add to Library")
+                self.btn_watch_later.clicked.connect(
+                    lambda: self.watch_later.emit(self.title, self.href, self.cover()))
+            # Library first, follow in the very corner: where its mark stays
+            # once the show is followed.
+            for b in (self.btn_watch_later, self.btn_follow):
+                if b is None:
+                    continue
                 b.setFixedSize(36, 36)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 row.addWidget(b)
             self.corner.adjustSize()
             self.corner.move(self.COVER_W - self.INSET - self.corner.width(), self.INSET)
-            self.mark = HeartMark(cover)
+            self.mark = HeartMark(cover, self._follow_icon())
             self.mark.move(self.COVER_W - self.INSET - HeartMark.SIZE, self.INSET)
         self.set_followed(followed)
         self._set_hover(False)
@@ -2077,8 +2243,9 @@ class AnimeResultCard(QWidget):
 
     # ---- the actions under the pointer ----
     def _set_hover(self, on):
+        self._hover = bool(on)
         self.shade.setVisible(on)
-        self.btn_load.setVisible(on)
+        self.btn_load.setVisible(on and self.downloadable)
         if self.corner is not None:
             self.corner.setVisible(on)
             self.mark.setVisible(self.followed and not on)
@@ -2122,10 +2289,18 @@ class AnimeResultCard(QWidget):
             return
         from PyQt6.QtGui import QColor
         from ui import theme as t
-        color = t.ACCENT if self.followed else t.TEXT
-        self.btn_follow.setIcon(FIF.HEART.icon(color=QColor(color)))
-        self.btn_follow.setToolTip("Following" if self.followed else "Watch for new episodes")
-        self.mark.setVisible(self.followed and self.btn_load.isHidden())
+        glyph = self._follow_icon()
+        self.btn_follow.setIcon(glyph.filled(QColor(t.ACCENT).name()) if self.followed else glyph)
+        if self.news:
+            self.btn_follow.setToolTip("Following in Anime news" if self.followed else "Follow in Anime news")
+        else:
+            self.btn_follow.setToolTip("Following" if self.followed else "Watch for new episodes")
+        self.mark.setVisible(self.followed and not self._hover)
+
+    def _follow_icon(self):
+        """Anime news's megaphone (as in the sidebar) or the Watchlist's heart."""
+        from ui import icons
+        return icons.NEWS if self.news else icons.HEART
 
     def set_cover(self, cover):
         """Show a cover, given either a decoded QImage or a path on disk.
@@ -2177,6 +2352,13 @@ class AnimeSearchWidget(QWidget):
     # the site page it turned up on, rather than being followed twice.
     follow_signal = pyqtSignal(str, str, str, object, str)
     watch_later_signal = pyqtSignal(str, str, str, object, str)  # same shape -> Watch later tab
+    # A show not out yet, followed from the browse, goes to Anime news, which
+    # says when it starts: news_follow(AniList record, poster) -> its entry, or
+    # None (followed already). The main window sets it (news_tab.follow).
+    news_follow = None
+    # The AniList ids Anime news follows already (news_tab.tracked_ids), for the
+    # megaphone a show not airing has when it's followed there. Set with news_follow.
+    news_tracked = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2217,6 +2399,7 @@ class AnimeSearchWidget(QWidget):
         self.txt_query = t.fluent_field(LineEdit())
         self.txt_query.setPlaceholderText("Anime title")
         self.txt_query.returnPressed.connect(self.perform_search)
+        self.txt_query.textChanged.connect(self._on_query_edited)
         t.search_glass(self.txt_query)
         bar.addWidget(self.txt_query, 1)
 
@@ -2225,7 +2408,29 @@ class AnimeSearchWidget(QWidget):
         bar.addWidget(self.btn_search)
 
         root.addLayout(bar)
-        root.addSpacing(28)
+        root.addSpacing(20)
+
+        # Before you type (design B of .taste-skill/search_idle_compare): two
+        # seasons before the one airing now, now, two after, and the top anime,
+        # from AniList, most watched (or highest rated) first. Loaded the first
+        # time the page shows (showEvent), not at start-up.
+        import datetime
+        from core import anilist_search as al
+        today = datetime.date.today()
+        self._now_key = al.browse_key(*al.season_of(today))
+        self._browse = None                  # the browse page shown, or None
+        self._browse_started = False
+        self.browse_tabs = t.Segments()
+        for season, year in al.seasons_around(today):
+            self.browse_tabs.addItem(al.browse_key(season, year), al.season_label(season, year))
+        self.browse_tabs.addItem(al.TOP, "Top anime")
+        self.browse_tabs.setCurrentItem(self._now_key)
+        self.browse_tabs.currentItemChanged.connect(self.show_browse)
+        root.addWidget(self.browse_tabs, 0, Qt.AlignmentFlag.AlignLeft)
+        self.browse_gap = QWidget()
+        self.browse_gap.setFixedHeight(24)
+        root.addWidget(self.browse_gap)
+        root.addSpacing(8)
 
         # What the results are ("24 results"), as a heading over the grid; when a
         # site's own results are listed to pick from, the way out beside it:
@@ -2380,7 +2585,96 @@ class AnimeSearchWidget(QWidget):
         # The query the pages belong to: Next and Previous page through it even
         # after the box is edited (only Search or Enter starts a new one).
         self._query = " ".join(self.txt_query.text().split())
+        if not self._query:
+            self.show_browse()            # nothing typed: back to the seasons
+            return
+        self._set_browsing(None)
         self._execute_search()
+
+    # ---- before you type: the seasons and the top anime ----
+    def _set_browsing(self, key):
+        self._browse = key
+        for w in (self.browse_tabs, self.browse_gap):
+            w.setVisible(key is not None)
+
+    def show_browse(self, key=None):
+        """Show browse page `key` (a season's, or the top anime), from its first
+        page; the tab picked last when `key` is None."""
+        key = key or self.browse_tabs.currentRouteKey() or self._now_key
+        self._browse_started = True
+        if key != self._browse:
+            self._current_page = 1
+        self._site_search = None
+        self._torrent_for = None
+        self._query = ""
+        self._set_browsing(key)
+        self.browse_tabs.setCurrentItem(key)
+        self._execute_search()
+
+    def _around(self, key):
+        """The other tabs, nearest to `key` first: the ones likely opened next."""
+        keys = list(self.browse_tabs.items)
+        at = keys.index(key) if key in keys else 0
+        return sorted((k for k in keys if k != key), key=lambda k: (abs(keys.index(k) - at), keys.index(k)))
+
+    def warm_browse(self, keys=None):
+        """Fetch browse pages and their posters ahead (BrowseWarmThread): the
+        season airing now when `keys` is None. Any page shown stops it
+        (_interrupt_grid); it takes up again after that page's posters."""
+        if os.environ.get("AED_NO_AUTO_BROWSE"):
+            return
+        th = BrowseWarmThread(keys or [self._now_key])
+        self._track(th)
+        th.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The first time the page shows: the season airing now. Tests never ask
+        # AniList (tests/__init__.py sets AED_NO_AUTO_BROWSE).
+        if (not self._browse_started and not self.txt_query.text().strip()
+                and not os.environ.get("AED_NO_AUTO_BROWSE")):
+            self.show_browse(self._now_key)
+
+    def _on_query_edited(self, text):
+        # The box emptied after a search: the seasons again, where it was left.
+        if not text.strip() and self._browse is None and self._browse_started:
+            self.show_browse()
+
+    def _upcoming(self, result, cover, follow=False):
+        """A show not out yet, picked from a coming season: nothing to download,
+        so its megaphone (its only button) follows it in Anime news, which says
+        when it starts; a click on it says so."""
+        title = result["title"]
+        when = core_start_words(result.get("media") or {})
+        if not follow:
+            InfoBar.info(f"{title} isn't out yet",
+                         f"It {when}. Press its megaphone to follow it: Anime news tells you when it starts."
+                         if when != "coming soon" else
+                         "Press its megaphone to follow it: Anime news tells you when it starts.",
+                         position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+            return
+        self._follow_in_news(result, cover)
+
+    def _follow_in_news(self, result, cover):
+        """Follow a show not airing in Anime news: it says when the season starts,
+        or when the next one is announced."""
+        title = result["title"]
+        follow_news = self.news_follow
+        if follow_news is None:
+            return
+        entry = follow_news(dict(result.get("media") or {"id": result.get("id"), "title": {"romaji": title}}),
+                            cover or None)
+        card = getattr(self, "_cards", {}).get(result["link"])
+        if card is not None:
+            card.set_followed(True)
+        if entry:
+            InfoBar.success("Following in Anime news",
+                            f"{title}. It tells you when the season starts." if result.get("upcoming") else
+                            f"{title}. It tells you when a new season is on its way.",
+                            position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+        else:
+            InfoBar.info("Already in Anime news", f"{title} is followed there already.",
+                         position=InfoBarPosition.TOP, duration=4000, parent=self.window())
 
     def _interrupt_grid(self):
         """Stop the work that fills the grid. A follow or Library add looking for
@@ -2392,6 +2686,10 @@ class AnimeSearchWidget(QWidget):
     def _execute_search(self):
         site = getattr(self, "_site_search", None)
         query = site[1] if site else getattr(self, "_query", "")
+        browse = None if site else getattr(self, "_browse", None)
+        if browse:
+            self._run_browse(browse)
+            return
         if not query:
             self._show_state("⌨️", "Type an anime title", "Enter a name above, then press Enter.")
             self.txt_query.setFocus()
@@ -2427,6 +2725,23 @@ class AnimeSearchWidget(QWidget):
         th.start()
 
 
+    def _run_browse(self, key):
+        self.btn_prev_page.setEnabled(False)
+        self.btn_next_page.setEnabled(False)
+        self.lbl_status.setText("")
+        title, _sub = browse_heading(key, self._now_key)
+        self._show_state("", f"Loading {title.lower() if key == self._now_key else title}…",
+                         f"Page {self._current_page}" if self._current_page > 1 else "", busy=True)
+        self._interrupt_grid()
+        gen = self._next_generation()
+        th = BrowseThread(key, page=self._current_page)
+        th.posters_done.connect(lambda g=gen, k=key: self._is_current(g) and self.warm_browse(self._around(k)))
+        th.finished.connect(lambda r, more, g=gen: self._is_current(g) and self.on_search_finished(r, more))
+        th.error.connect(lambda m, g=gen: self._is_current(g) and self.on_search_error(m))
+        th.cover_loaded.connect(lambda link, c, g=gen: self._is_current(g) and self.on_cover_loaded(link, c))
+        self._track(th)
+        th.start()
+
     def _next_generation(self):
         """Start a new grid owner; anything tagged with an older number is ignored."""
         self._grid_gen = getattr(self, "_grid_gen", 0) + 1
@@ -2461,6 +2776,9 @@ class AnimeSearchWidget(QWidget):
             elif site:
                 self._show_state("😕", "No results", f"{site_display_name(site[0])} has nothing for "
                                  f"“{site[1]}”. Search again to go back to all shows.")
+            elif getattr(self, "_browse", None):
+                title, _sub = browse_heading(self._browse, self._now_key)
+                self._show_state("🔍", "Nothing listed yet", f"AniList has no anime for {title} yet.")
             else:
                 self._show_state("😕", "No results", "Try another title, or its English name.")
             self.btn_next_page.setEnabled(False)
@@ -2483,6 +2801,10 @@ class AnimeSearchWidget(QWidget):
             self._site_domain = site[0]
             self.lbl_status.setText(f"Pick the show on {site_display_name(site[0])}")
             self.lbl_query.setText("")
+        elif getattr(self, "_browse", None):
+            title, sub = browse_heading(self._browse, self._now_key)
+            self.lbl_status.setText(title)
+            self.lbl_query.setText(sub)
         else:
             self.lbl_status.setText(f"{n} result{'s' if n != 1 else ''}")
             self.lbl_query.setText(f"for “{self._query}”" if self._query else "")
@@ -2502,12 +2824,17 @@ class AnimeSearchWidget(QWidget):
         # 24 separate times spread over 5 seconds across timers!
         from utils.config import get_watchlist
         followed = followed_links(results, get_watchlist())
+        in_news = set(self.news_tracked() if self.news_tracked else ())
         self.grid.setEnabled(False)
         for r in results:
             from_anilist = "names" in r
+            # Not airing (finished, or not out yet): nothing new for the Watchlist
+            # to watch for, so it's followed in Anime news (_follow_in_news).
+            news = from_anilist and bool(r.get("status")) and r["status"] != "RELEASING"
             card = AnimeResultCard(clean_title(r["title"]), r["link"], r["cover"], followable=True,
                                    meta=r.get("meta", ""), movie=r.get("movie"),
-                                   followed=r["link"] in followed)
+                                   followed=(r.get("id") in in_news) if news else r["link"] in followed,
+                                   news=news, downloadable=not r.get("upcoming"))
             if r.get("english") and r["english"].lower() != r["title"].lower():
                 card.setToolTip(f"{r['title']}\n{r['english']}")
             self._cards[r["link"]] = card
@@ -2517,9 +2844,16 @@ class AnimeSearchWidget(QWidget):
             if early:
                 card.set_cover(early)
 
-            if from_anilist:
+            if r.get("upcoming"):
+                # Not out yet (a coming season): followed in Anime news instead.
+                card.selected.connect(lambda _t, _h, c, r=r: self._upcoming(r, c))
+                card.follow.connect(lambda _t, _h, c, r=r: self._upcoming(r, c, follow=True))
+            elif from_anilist:
                 card.selected.connect(lambda _t, _h, c, r=r: self._pick(r, "download", c))
-                card.follow.connect(lambda _t, _h, c, r=r: self._pick(r, "follow", c))
+                if news:
+                    card.follow.connect(lambda _t, _h, c, r=r: self._follow_in_news(r, c))
+                else:
+                    card.follow.connect(lambda _t, _h, c, r=r: self._pick(r, "follow", c))
                 card.watch_later.connect(lambda _t, _h, c, r=r: self._pick(r, "later", c))
             else:
                 # A site's own results, listed for a show picked from AniList: the

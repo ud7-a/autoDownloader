@@ -14,6 +14,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, SimpleCardWidget, Smo
 
 from utils.config import (get_watchlist, remove_watch, update_watch, app_settings, APP_DIR,
                           cloud_register_and_sync, cloud_unsubscribe, save_config)
+from ui import icons
 from ui import theme as t
 from ui.styles import rounded_pixmap, show_undo
 from ui.search_tab import extract_domain, site_display_name, site_icon, is_movie_link
@@ -961,7 +962,7 @@ class WatchCard(t.HoverRow):
         self.btn_check.setToolTip("Look for new episodes of this anime now")
         self.btn_check.clicked.connect(lambda: self.check_one.emit(self.url))
         acts.addWidget(self.btn_check)
-        more = t.fluent_tool(ToolButton(FIF.MORE), level=3)
+        more = t.fluent_tool(ToolButton(icons.MORE), level=3)
         more.setToolTip("Check now, or stop following")
         more.setAccessibleName("More")
         more.clicked.connect(lambda: self._menu(more))
@@ -1133,7 +1134,7 @@ class WatchlistWidget(QWidget):
         c_info.addWidget(self.lbl_cloud_status)
         c_layout.addLayout(c_info, 1)
 
-        self.btn_cloud_cfg = ToolButton(FIF.SETTING, self.cloud_card)
+        self.btn_cloud_cfg = ToolButton(icons.SETTINGS, self.cloud_card)
         self.btn_cloud_cfg.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cloud_cfg.setToolTip("Configure Cloud Service URL & Discord Webhook")
         self.btn_cloud_cfg.clicked.connect(self._open_cloud_config)

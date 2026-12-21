@@ -4,7 +4,7 @@ import re
 import threading
 from urllib.parse import unquote
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QColor, QDoubleValidator, QCursor, QIcon
+from PyQt6.QtGui import QDoubleValidator, QCursor, QIcon
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
                              QFrame, QTabWidget, QFileDialog, QTabBar)
 
@@ -14,6 +14,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, LineEdit, ComboBox,
                             RoundMenu, MenuAnimationType, FluentIcon as FIF, ToolButton, Action,
                             InfoBar, InfoBarPosition)
 
+from ui import icons
 from utils.config import sites_data, config_lock, save_config
 from core.signals import signals
 from core.smart_picker import launch_path_picker
@@ -183,7 +184,7 @@ class SiteManagerWidget(QWidget):
         self.btn_dup = t.fluent_button(PushButton(FIF.COPY, "Duplicate"))
         self.btn_dup.clicked.connect(self.duplicate_profile)
         # Import and Export, used rarely, behind ⋯.
-        self.btn_more = t.fluent_tool(ToolButton(FIF.MORE), level=1)
+        self.btn_more = t.fluent_tool(ToolButton(icons.MORE), level=1)
         self.btn_more.setToolTip("Import or export a profile")
         self.more_menu = RoundMenu(parent=self)
         self.act_import = Action(FIF.DOWNLOAD, "Import a profile…", self.more_menu)
@@ -478,7 +479,7 @@ class SiteManagerWidget(QWidget):
         dl_in.setFixedWidth(64)
         dl_in.setToolTip("Seconds to wait after this click")
 
-        btn_del = t.fluent_tool(ToolButton(FIF.DELETE.icon(color=QColor(t.CORAL)), self), level=0)
+        btn_del = t.fluent_tool(ToolButton(icons.DELETE.colored_as(t.CORAL), self), level=0)
         btn_del.setToolTip("Delete this step")
         c_layout.addWidget(xp_in, 1)
         c_layout.addWidget(t.label("Wait (s)", 13, 400, t.MUTED))

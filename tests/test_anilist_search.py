@@ -345,13 +345,17 @@ class TabEdges(unittest.TestCase):
         self.assertEqual([mock.call("sousou no frieren", page=1), mock.call("sousou no frieren", page=2)],
                          th.call_args_list)
 
-    def test_a_blank_search_asks_for_a_title(self):
+    def test_a_blank_search_shows_the_seasons(self):
+        # Nothing to search for: the seasons again (tests/test_search_browse.py),
+        # not a search for "".
         w = self.tab()
-        with mock.patch("ui.search_tab.AniListSearchThread") as th:
+        with mock.patch("ui.search_tab.AniListSearchThread") as th, \
+                mock.patch("ui.search_tab.BrowseThread") as browse:
             w.txt_query.setText("   ")
             w.perform_search()
         th.assert_not_called()
-        self.assertEqual("Type an anime title", w.ph_title.text())
+        self.assertEqual(w._now_key, browse.call_args.args[0])
+        self.assertFalse(w.browse_tabs.isHidden())
 
     def test_a_follow_lookup_survives_a_new_search_and_keeps_the_grids_site(self):
         from core.anilist_search import result

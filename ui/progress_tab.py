@@ -9,6 +9,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, ProgressBar, SmoothSc
                             InfoBar, InfoBarPosition)
 
 from core.signals import signals
+from ui import icons
 from ui.episode_grid import EpisodePicker
 from core.selenium_engine import (active_aria2_processes, pause_event, cancel_event, finish_event,
                                   ep_pause_events, ep_cancel_events, ep_aria2_processes,
@@ -523,14 +524,14 @@ class ProgressTab(QWidget):
         if ep_num not in ep_cancel_events: ep_cancel_events[ep_num] = threading.Event()
         
         from qfluentwidgets import ToolButton, ToolTipFilter, ToolTipPosition
-        btn_card_pause = ToolButton(FIF.PAUSE)
+        btn_card_pause = ToolButton(icons.PAUSE)
         btn_card_pause.setToolTip("Pause this episode")
         btn_card_pause.installEventFilter(ToolTipFilter(btn_card_pause, 500, ToolTipPosition.TOP))
         btn_card_pause.setFixedSize(32, 32)
         btn_card_pause.setStyleSheet("background: transparent; border: none;")
         btn_card_pause.setCursor(Qt.CursorShape.PointingHandCursor)
         
-        btn_card_cancel = ToolButton(FIF.CLOSE)
+        btn_card_cancel = ToolButton(icons.CLOSE)
         btn_card_cancel.setToolTip("Cancel this episode")
         btn_card_cancel.installEventFilter(ToolTipFilter(btn_card_cancel, 500, ToolTipPosition.TOP))
         btn_card_cancel.setFixedSize(32, 32)
@@ -540,11 +541,11 @@ class ProgressTab(QWidget):
         def toggle_ep_pause():
             if ep_pause_events[ep_num].is_set():
                 ep_pause_events[ep_num].clear()
-                btn_card_pause.setIcon(FIF.PAUSE)
+                btn_card_pause.setIcon(icons.PAUSE)
                 btn_card_pause.setToolTip("Pause this episode")
             else:
                 ep_pause_events[ep_num].set()
-                btn_card_pause.setIcon(FIF.PLAY)
+                btn_card_pause.setIcon(icons.PLAY)
                 btn_card_pause.setToolTip("Resume this episode")
                 # Force kill the aria2c process for this episode so it stops downloading
                 # and lets the thread enter the paused state loop

@@ -32,6 +32,7 @@ from qfluentwidgets import (Action, BodyLabel, CardWidget, FluentIcon as FIF,
 from utils import anime_news as news
 from utils import watch_later as wl
 from utils.config import app_settings, config_lock, save_config
+from ui import icons
 from ui import theme as t
 from ui.watch_later_tab import _muted, _poster
 
@@ -899,7 +900,7 @@ class NewsItem(t.HoverRow):
         return tag
 
     def _more_button(self, size=36, level=3):
-        more = t.fluent_tool(ToolButton(FIF.MORE), level=level, size=size)
+        more = t.fluent_tool(ToolButton(icons.MORE), level=level, size=size)
         more.setToolTip("Open on AniList, check this show now, or stop following it"
                         if self.lead_followed else
                         "Open on AniList, fix the match, or check this show now")
@@ -1467,8 +1468,8 @@ class NewsWidget(QWidget):
             elif kind == news.COMING and self._filter == "all" and not self._coming_grid:
                 shelf = Shelf(items)
                 col.addWidget(shelf)
-                back = t.fluent_tool(ToolButton(FIF.LEFT_ARROW), level=3, size=34)
-                forward = t.fluent_tool(ToolButton(FIF.RIGHT_ARROW), level=3, size=34)
+                back = t.fluent_tool(ToolButton(icons.BACK), level=3, size=34)
+                forward = t.fluent_tool(ToolButton(icons.FORWARD), level=3, size=34)
                 back.setToolTip("Back")
                 forward.setToolTip("More")
                 back.clicked.connect(lambda _c=False, s=shelf: s.page(-1))
