@@ -6,7 +6,8 @@ NextSeason, owned by the window, looks every few seconds; when the user isn't
 busy (no download running, mpv.net closed, no dialog open, the window on screen)
 it asks AniList about the oldest one in the background (core/next_season.resolve):
 
-  * the next season is out: "Start watching" puts it in the Downloader, the way
+  * the next season (or the film or special before it) is out: "Start
+    watching" puts it in the Downloader, the way
     Download on its Search result does (torrents first, then the sites); "Not
     now" leaves it;
   * no next season out yet: the anime is pinned at the top of Anime news under
@@ -70,6 +71,10 @@ class LookupThread(QThread):
         cover = None
         media = answer.get("media") or {}
         address = (media.get("coverImage") or {}).get("extraLarge") or (media.get("coverImage") or {}).get("large")
+        if answer.get("others"):                 # two posters to choose from: ui/watch_order's own
+            from ui.watch_order import load_covers
+            load_covers([media, *answer["others"]], lambda *_: None)
+            address = ""
         if answer.get("kind") == ns.OUT and address:
             try:
                 image = QImage.fromData(self._download(address))
@@ -79,10 +84,20 @@ class LookupThread(QThread):
         self.done.emit(self.entry, answer, cover)
 
 
-def season_words(entry_title, media, episodes):
+def season_words(entry_title, media, episodes, before=None, others=()):
     """(heading, body) for the dialog."""
+    from core import watch_order as wo
     from core.anilist_search import result
     name = result(media)["title"]
+    where = f" It takes place before {result(before)['title']}." if before else ""
+    if others:
+        return ("What comes next was told twice",
+                f"You finished {entry_title}. These tell the same story, so one of them is enough.")
+    if (media or {}).get("format") not in wo.SERIES:
+        film = media.get("format") == "MOVIE"
+        about = wo.kind_words(media).partition(", ")[2]
+        return ("A film comes next" if film else "A special comes next",
+                f"You finished {entry_title}. {name} is part of the same story{f' ({about})' if about else ''}.{where}")
     if episodes is None:
         count = "is airing"
     elif (media or {}).get("status") == "RELEASING":
@@ -90,15 +105,19 @@ def season_words(entry_title, media, episodes):
     else:
         count = f"is out, all {episodes} episode{'s' if episodes != 1 else ''}"
     return ("The next season is out",
-            f"You finished {entry_title}. {name} {count}.")
+            f"You finished {entry_title}. {name} {count}.{where}")
 
 
 class NextSeasonDialog(MessageBoxBase):
     """The next season of an anime just finished is out: start it?"""
 
-    def __init__(self, entry_title, media, episodes, cover=None, parent=None):
+    def __init__(self, entry_title, media, episodes, cover=None, parent=None, before=None, others=()):
         super().__init__(parent)
-        heading, body = season_words(entry_title, media, episodes)
+        heading, body = season_words(entry_title, media, episodes, before, others)
+        self._media, self.versions = media, None
+        if others:
+            self._choice(heading, body, [[m] for m in (media, *others)])
+            return
         row = QHBoxLayout()
         row.setSpacing(22)
         poster = QLabel()
@@ -117,16 +136,41 @@ class NextSeasonDialog(MessageBoxBase):
         text.addWidget(self.heading)
         self.body = t.label(body, 15, 400, t.TEXT, wrap=True)
         text.addWidget(self.body)
+        comes = "It comes" if media.get("format") == "MOVIE" else "Its episodes come"
         self.how = t.label("Start watching puts it in the Downloader as an anime of its own, "
-                           "in its own folder. Its episodes come from a torrent first, the "
+                           f"in its own folder. {comes} from a torrent first, the "
                            "website as a backup.", 14, 400, t.MUTED, wrap=True)
         text.addWidget(self.how)
         text.addStretch(1)
         row.addLayout(text, 1)
         self.viewLayout.addLayout(row)
+        self._finish()
+
+    def _finish(self):
         self.widget.setMinimumWidth(560)
         self.yesButton.setText("Start watching")
         self.cancelButton.setText("Not now")
+
+    def _choice(self, heading, body, versions):
+        """A story told twice: both, the newer one chosen (ui/watch_order.Versions)."""
+        from ui import watch_order
+        self.heading, self.body = t.label(heading, 24, 800), t.label(body, 15, 400, t.TEXT, wrap=True)
+        self.viewLayout.addWidget(self.heading)
+        self.viewLayout.addWidget(self.body)
+        self.versions = watch_order.Versions(versions, level="RAISED")
+        for line in self.versions.lines():
+            image = watch_order._COVERS.get(line.url)
+            if image is not None:
+                line.set_cover(image)
+        self.viewLayout.addWidget(self.versions)
+        self.how = t.label("Start watching puts the one you chose in the Downloader, in its own folder.",
+                           14, 400, t.MUTED, wrap=True)
+        self.viewLayout.addWidget(self.how)
+        self._finish()
+
+    def chosen(self):
+        """The AniList record to start."""
+        return self.versions.chosen()[0] if self.versions is not None else self._media
 
 
 class NextSeason(QObject):
@@ -264,11 +308,12 @@ class NextSeason(QObject):
 
     def offer(self, entry, answer, cover=None):
         dlg = NextSeasonDialog(entry.get("title") or "this anime", answer["media"], answer.get("episodes"),
-                               cover, self.window)
+                               cover, self.window, answer.get("before"), answer.get("others") or ())
         start = bool(dlg.exec())
+        media = dlg.chosen() if start and answer.get("others") else answer["media"]
         dlg.deleteLater()
         if start:
-            self.start_watching(answer["media"])
+            self.start_watching(media)
         return start
 
     def start_watching(self, media):
@@ -289,8 +334,8 @@ class NextSeason(QObject):
             self.window.news_interface.refresh()
         coming = answer.get("coming") or {}
         if coming.get("status") == "NOT_YET_RELEASED":
-            text = (f"Its next season is announced but not out yet. {title} waits at the top of "
-                    "Anime news until it is.")
+            what = "A film that continues it" if coming.get("format") == "MOVIE" else "Its next season"
+            text = f"{what} is announced but not out yet. {title} waits at the top of Anime news until it is."
         else:
             text = f"No next season of {title} yet. It waits at the top of Anime news until one is out."
         bar = InfoBar.info("Finished", text, isClosable=True, position=InfoBarPosition.TOP,

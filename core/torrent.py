@@ -114,13 +114,16 @@ def parse_title(title):
             group = tail.group(1) if tail else ""
         name = re.sub(r"[._]+", " ", m.group("name")).strip(" -")
         season = int(m.group("season"))
+    return dict(_tags(title), group=group, name=name, season=season or season_of(name), ep=int(m.group("ep")))
+
+
+def _tags(title):
+    """What a release title says of its video and subtitles."""
     res = _RES.search(title)
     low = title.lower()
-    codec = ("HEVC" if re.search(r"hevc|x265|h\.?265", low) else
-             "AVC" if re.search(r"\bavc\b|x264|h\.?264", low) else "")
-    return {"group": group, "name": name,
-            "season": season or season_of(name), "ep": int(m.group("ep")),
-            "res": f"{res.group(1)}p" if res else "", "codec": codec,
+    codec = ("HEVC" if re.search(r"hevc|x265|h[. ]?265", low) else
+             "AVC" if re.search(r"\bavc\b|x264|h[. ]?264", low) else "")
+    return {"res": f"{res.group(1)}p" if res else "", "codec": codec,
             "multisub": bool(re.search(r"multisub|multiple subtitle|multi[- ]subs?\b", low)),
             # Older Erai-raws titles list the tracks: "[ENG][POR-BR]...[ARA]".
             "arabic_title": bool(re.search(r"\[ARA\]|\barabic\b", title, re.IGNORECASE))}
@@ -128,9 +131,17 @@ def parse_title(title):
 
 # ------------------------------------------------------------------ search
 
-def search(query, get=_get):
+def _whole(title):
+    """parse_title's fields for a release with no episode number (a film)."""
+    lead, tail = re.match(r"\[([^\]]+)\]", title), _TAIL_GROUP.search(title)
+    return dict(_tags(title), group=lead.group(1).strip() if lead else tail.group(1) if tail else "",
+                name=title, season=1, ep=1)
+
+
+def search(query, get=_get, whole=False):
     """Nyaa's releases for a search: [{"title", "torrent", "page", "hash", "seeders",
-    "size"} + parse_title's fields], single episodes only."""
+    "size"} + parse_title's fields], single episodes only; every release with
+    `whole` (core/film.py)."""
     raw = get(RSS_URL.format(q=urllib.parse.quote_plus(query)))
     try:
         root = ET.fromstring(raw)
@@ -139,7 +150,7 @@ def search(query, get=_get):
     out = []
     for item in root.iter("item"):
         title = item.findtext("title") or ""
-        info = parse_title(title)
+        info = _whole(title.strip()) if whole else parse_title(title)
         cat = item.findtext("nyaa:categoryId", "1_2", NS)
         if not info or cat not in CATEGORIES:
             continue
@@ -237,6 +248,7 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None, unsure
         thin = weak(r, most)
         return (r["res"] != quality,
                 thin and not prefer,                      # a release picked by hand still comes first
+                bool(r.get("huge")) and not prefer,       # a film's untouched disc: 20 to 40 GB
                 r["res"] in fuller and low_bitrate_stream(r),   # a third of Crunchyroll's bitrate
                 bool(prefer.get("group")) and r["group"] != prefer["group"],
                 bool(prefer.get("codec")) and r.get("codec") != prefer["codec"],
@@ -344,6 +356,12 @@ def _all_releases(names, season, ep, get, gap):
     Nyaa and Torrentio both failing raises, unless SeaDex or a pack found the
     episode (they have nothing for most airing shows, so their silence proves
     nothing)."""
+    from core import film
+    a_film = film.film_of(names, season, get)
+    if a_film:
+        found = film.releases(a_film, names, season, get, gap)
+        if found or not a_film.alone:                # a series' film is never one of its episodes
+            return found
     errors, found = {}, []
     for key, search_ in (("seadex", lambda: _seadex_releases(names, season, ep, get)),
                          ("nyaa", lambda: _episode_releases(names, season, ep, get, gap)),
@@ -372,7 +390,9 @@ def has_releases(names, season, ep=1, get=_get, gap=1.0):
     at the first that has it -- all of them took 9-16 s for Gankutsuou or Kaiba.
     Raises TorrentError when neither Nyaa nor Torrentio answers and nothing else
     had it."""
-    from core import right_show
+    from core import film, right_show
+    if film.film_of(names, season, get):
+        return bool(_all_releases(names, season, ep, get, gap))
     errors = {}
     for key, search_ in (("seadex", lambda: _seadex_releases(names, season, ep, get)),
                          ("nyaa", lambda: _episode_releases(names, season, ep, get, gap)),

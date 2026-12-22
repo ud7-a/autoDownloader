@@ -246,6 +246,7 @@ class Regular:
     MORE = Glyph("dots-three", "regular")
     NEWS = Glyph("megaphone-simple", "regular")
     NONE = Glyph("minus", "regular")
+    ORDER = Glyph("list-numbers", "regular")
     PAUSE = Glyph("pause", "regular")
     PIN = Glyph("push-pin", "regular")
     PLAY = Glyph("play", "regular")

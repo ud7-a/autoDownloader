@@ -1733,6 +1733,9 @@ class AppWindow(FluentWindow):
             threads += self.next_season.stop_threads()             # next-season look-up
         except Exception:
             pass
+        import sys
+        if "ui.watch_order" in sys.modules:                        # posters still on their way
+            threads += sys.modules["ui.watch_order"].running_threads()
         for obj, attr in ((self.watchlist_interface, "_check_thread"),
                           (self, "_link_thread"),                       # AniList matching
                           (self.downloader_interface, "_conn_thread"),

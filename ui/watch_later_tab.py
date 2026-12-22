@@ -743,6 +743,7 @@ class EntryRow(t.HoverRow):
     find_skips = pyqtSignal(str)         # url -- look for openings/endings again
     find_subtitles = pyqtSignal(str)     # url -- SubDL for episodes without Arabic
     fix_timing = pyqtSignal(str)         # url -- Arabic files against the episodes' sound
+    watch_order = pyqtSignal(str)        # url -- its seasons, films and specials in order
 
     PROGRESS_W = PROGRESS_W
     COMPACT_BELOW = COMPACT_BELOW
@@ -914,6 +915,8 @@ class EntryRow(t.HoverRow):
             menu.add(icons.Regular.DOWNLOAD, self._download_label,
                      lambda: self.download_missing.emit(self.url))
             menu.addSeparator()
+        menu.add(icons.Regular.ORDER, "Watch order", lambda: self.watch_order.emit(self.url))
+        menu.addSeparator()
         for key in wl.STATUSES:
             if key != self._status:
                 menu.add(STATUS_ICONS[key], f"Move to {wl.STATUS_LABELS[key]}",
@@ -1169,6 +1172,14 @@ class WatchLaterWidget(QWidget):
         else:
             InfoBar.warning("Nothing to look at", "No downloaded episodes found for this anime.",
                             position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+
+    def on_watch_order(self, url):
+        entry = wl.find(url)
+        if entry:
+            from ui.watch_order import show_watch_order
+            self._catch_up()                  # what was just played counts as watched
+            show_watch_order(self.window(), entry)
+            self.refresh()
 
     def on_fix_timing(self, url):
         """Library: put this anime's Arabic files in time with its episodes' sound."""
@@ -1541,6 +1552,7 @@ class WatchLaterWidget(QWidget):
             row.find_skips.connect(self.on_find_skip_times)
             row.find_subtitles.connect(self.on_find_subtitles)
             row.fix_timing.connect(self.on_fix_timing)
+            row.watch_order.connect(self.on_watch_order)
             self.list_col.addWidget(row)
             self._rows.append(row)
         self.list_header.setVisible(bool(items))

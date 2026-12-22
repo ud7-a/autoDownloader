@@ -882,6 +882,7 @@ class WatchCard(t.HoverRow):
     and ⋯ for the rest."""
     check_one = pyqtSignal(str)                  # url
     remove_one = pyqtSignal(str)                 # url
+    watch_order = pyqtSignal(str)                # url
     download_new = pyqtSignal(str)               # url
     select_episodes = pyqtSignal(str)            # url -- pick a subset to download
 
@@ -977,6 +978,7 @@ class WatchCard(t.HoverRow):
         from ui.menus import QuietMenu
         menu = QuietMenu(parent=self)
         menu.add(icons.Regular.REFRESH, "Check now", lambda: self.check_one.emit(self.url))
+        menu.add(icons.Regular.ORDER, "Watch order", lambda: self.watch_order.emit(self.url))
         menu.addSeparator()
         menu.add(icons.Regular.REMOVE, "Stop following", lambda: self.remove_one.emit(self.url))
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
@@ -1185,6 +1187,7 @@ class WatchlistWidget(QWidget):
             card = WatchCard(e)
             card.check_one.connect(self.check_one)
             card.remove_one.connect(self.remove_one)
+            card.watch_order.connect(self.on_watch_order)
             card.download_new.connect(self.on_download_new)
             card.select_episodes.connect(self.on_select_episodes)
             self._groups[key][2].addWidget(card)
@@ -1246,6 +1249,12 @@ class WatchlistWidget(QWidget):
                          f"'{title}' is already in your Watchlist."
                          + (" Its poster has been restored." if healed else ""),
                          position=InfoBarPosition.TOP, duration=3000, parent=self.window())
+
+    def on_watch_order(self, url):
+        entry = next((w for w in get_watchlist() if w.get("url") == url), None)
+        if entry:
+            from ui.watch_order import show_watch_order
+            show_watch_order(self.window(), entry)
 
     def remove_one(self, url):
         """Stop following, with an Undo that brings the entry back intact."""

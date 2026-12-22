@@ -26,8 +26,9 @@ def node(id, fmt="TV", status="FINISHED", start=(2020, 1, 1), title=None):
             "startDate": dict(zip(("year", "month", "day"), start))}
 
 
-def media(id, sequels=(), fmt="TV", status="FINISHED", episodes=12, next_ep=None, prequels=(), title=None):
-    out = node(id, fmt, status, title=title)
+def media(id, sequels=(), fmt="TV", status="FINISHED", episodes=12, next_ep=None, prequels=(), title=None,
+          start=(2020, 1, 1)):
+    out = node(id, fmt, status, start, title)
     out.update(episodes=episodes, nextAiringEpisode={"episode": next_ep, "airingAt": 1} if next_ep else None,
                coverImage={"large": ""},
                relations={"edges": [{"relationType": "SEQUEL", "node": n} for n in sequels]
@@ -75,14 +76,34 @@ class ResolveTests(unittest.TestCase):
         got = self.resolve({1: media(1)})
         self.assertEqual((ns.NOT_OUT, None, 1), (got["kind"], got["coming"], got["after"]))
 
-    def test_a_film_between_seasons_is_stepped_over(self):
+    def test_a_film_between_seasons_comes_first(self):
         from core import next_season as ns
-        got = self.resolve({1: media(1, [node(5, fmt="MOVIE")]),
-                            5: media(5, [node(2)], fmt="MOVIE", episodes=1), 2: media(2)})
-        self.assertEqual((ns.OUT, 2), (got["kind"], got["media"]["id"]))
-        # A film and nothing after it: no next season.
-        got = self.resolve({1: media(1, [node(5, fmt="MOVIE")]), 5: media(5, fmt="MOVIE", episodes=1)})
-        self.assertEqual(ns.NOT_OUT, got["kind"])
+        records = {1: media(1, [node(5, fmt="MOVIE")]),
+                   5: media(5, [node(2, start=(2022, 1, 1))], fmt="MOVIE", episodes=1), 2: media(2)}
+        got = self.resolve(records)
+        self.assertEqual((ns.OUT, 5), (got["kind"], got["media"]["id"]))
+        # Watched already: the season after it. In the Library, not watched: nothing to ask.
+        film = {"url": "f", "anilist_id": 5, "parts": [{"max_ep": 1, "watched": [1]}]}
+        self.assertEqual(2, self.resolve(records, library=[film])["media"]["id"])
+        film["parts"][0]["watched"] = []
+        self.assertEqual(ns.HAVE, self.resolve(records, library=[film])["kind"])
+        # The film finished in its turn leads on.
+        entry = {"url": "f", "title": "Show 5", "anilist_id": 5, "parts": [{"label": ""}]}
+        self.assertEqual(2, self.resolve(records, entry=entry)["media"]["id"])
+
+    def test_a_story_told_twice_offers_both_the_newer_first(self):
+        from core import next_season as ns
+        def told(n, other):
+            n["relations"]["edges"].append({"relationType": "ALTERNATIVE", "node": other})
+            return n
+        film, series, after = node(5, "MOVIE", start=(2020, 10, 1)), node(6, start=(2021, 10, 1)), node(2, start=(2021, 12, 1))
+        records = {1: media(1, [film, series]), 2: media(2, start=(2021, 12, 1)),
+                   5: told(media(5, [after], fmt="MOVIE", episodes=1, start=(2020, 10, 1)), series),
+                   6: told(media(6, [after], episodes=7, start=(2021, 10, 1)), film)}
+        got = self.resolve(records)
+        self.assertEqual((ns.OUT, 6, [5]), (got["kind"], got["media"]["id"], [m["id"] for m in got["others"]]))
+        seen = {"url": "f", "anilist_id": 5, "parts": [{"max_ep": 1, "watched": [1]}]}
+        self.assertEqual(2, self.resolve(records, library=[seen])["media"]["id"])     # either one is enough
 
     def test_the_earliest_sequel_is_next(self):
         later = node(3, start=(2024, 1, 1))

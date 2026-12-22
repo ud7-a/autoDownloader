@@ -484,10 +484,10 @@ def _request(url, data=None, headers=None, timeout=TIMEOUT):
         raise SubsError(type(e).__name__) from e
 
 
-def subdl_search(key, name, season, ep, request=_request):
-    """SubDL's Arabic subtitles for one episode: [{"release", "url"}]."""
-    q = urllib.parse.urlencode({"api_key": key, "film_name": name, "type": "tv",
-                                "season_number": season, "episode_number": ep,
+def subdl_search(key, name, season, ep, request=_request, film=False):
+    """SubDL's Arabic subtitles for one episode, or a film: [{"release", "url"}]."""
+    which = {"type": "movie"} if film else {"type": "tv", "season_number": season, "episode_number": ep}
+    q = urllib.parse.urlencode({"api_key": key, "film_name": name, **which,
                                 "languages": "AR", "subs_per_page": 30})
     try:
         data = json.loads(request(f"{SUBDL_URL}?{q}").decode("utf-8"))
@@ -1020,9 +1020,15 @@ def subdl_has(key, names, season, ep, request=_request):
     if not key:
         return False
     try:
-        return any(subdl_search(key, name, season, ep, request) for name in subdl_names(names))
+        return any(subdl_search(key, name, season, ep, request, **_film(names)) for name in subdl_names(names))
     except SubsError:
         return False
+
+
+def _film(names):
+    """subdl_search's `film`, given only for one: SubDL lists films apart."""
+    from core import film
+    return {"film": True} if film.is_one(names) else {}
 
 
 def subdl_names(names):
@@ -1139,7 +1145,7 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
         try:
             seen = set()
             for name in subdl_names(names):
-                found = [s for s in subdl_search(subdl_key, name, season, ep, request)
+                found = [s for s in subdl_search(subdl_key, name, season, ep, request, **_film(names))
                          if s["url"] not in seen]
                 seen.update(s["url"] for s in found)
                 # A subtitle made for this very release first.

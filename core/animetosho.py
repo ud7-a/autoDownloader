@@ -142,12 +142,20 @@ def show_releases(names, season, get):
     return out
 
 
-def _tracks(files, title, season, ep, get, out, show=None):
-    """Add the Arabic tracks of episode `ep`'s file among a release's `files` to
-    `out`; True once it holds MAX_TRACKS."""
+def film_video(files, title, film):
+    """The film's file among a release's files, or None."""
+    videos = [f for f in files or [] if str(f.get("filename") or "").lower().endswith(VIDEO)]
+    if len(videos) > 1 or not film.is_its(title):       # a batch: the file has to say so itself
+        videos = [f for f in videos if film.is_its(title, re.split(r"[\\/]", str(f.get("filename")))[-1])]
+    return max(videos, key=lambda f: f.get("size") or 0, default=None)
+
+
+def _tracks(files, title, season, ep, get, out, show=None, film=None):
+    """Add the Arabic tracks of episode `ep`'s file among a release's `files` (the
+    film's, for core.film.Film `film`) to `out`; True once it holds MAX_TRACKS."""
     from utils.arabic_subs import decode_text
     single = bool(torrent.parse_title(title)) and not re.search(r"\bbatch\b", title, re.IGNORECASE)
-    video = episode_video(files, season, ep, single, show)
+    video = film_video(files, title, film) if film else episode_video(files, season, ep, single, show)
     for url, ext in arabic_tracks(video or {}):
         raw = get(url)
         try:
@@ -213,10 +221,11 @@ def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
     Arabic (core/torrent.arabic_donors: the ones the release list showed beside
     the one downloaded). Asked for by hash first, so the very release seen with
     Arabic is the one its subtitles come from; then the show's releases."""
-    from core import right_show
+    from core import film as films, right_show
     out, read = [], set()
     try:
         show = right_show.show_of(names, season, get)
+        film = films.film_of(names, season, get)
         keep = get is torrent._get                      # (a test's fake answers are never kept)
         shows, files = (_SHOWS, _FILES) if keep else ({}, {})
         for info_hash, title in list(donors)[:MAX_RELEASES]:
@@ -225,19 +234,20 @@ def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
                 rid, listed = _cached(files, "btih:" + h, lambda: _release_files(f"btih={h}", get),
                                       keep_if=lambda v: _extracted(v[1]))
                 read.add(rid)
-                if _tracks(listed, title, season, ep, get, out, show):
+                if _tracks(listed, title, season, ep, get, out, show, film):
                     return out
             except Exception:                           # not on AnimeTosho (404), or unreadable
                 continue
         releases = _cached(shows, right_show.key(names, season), lambda: show_releases(names, season, get))
-        picks = sorted((r for r in releases if holds(str(r.get("title") or ""), ep, show)),
+        fits = film.is_its if film else (lambda title: holds(title, ep, show))
+        picks = sorted((r for r in releases if fits(str(r.get("title") or ""))),
                        key=lambda r: (arabic_first(r.get("title")), -(r.get("seeders") or 0)))
         picks = [r for r in picks if arabic_first(r.get("title")) < 2 and r.get("id") not in read][:MAX_RELEASES]
         for r in picks:
             rid = r.get("id")
             _id, listed = _cached(files, rid, lambda: _release_files(f"id={rid}", get),
                                   keep_if=lambda v: _extracted(v[1]))
-            if _tracks(listed, str(r.get("title") or ""), season, ep, get, out, show):
+            if _tracks(listed, str(r.get("title") or ""), season, ep, get, out, show, film):
                 return out
         return out
     except Exception:                                   # a borrowed subtitle is a bonus, never a failure

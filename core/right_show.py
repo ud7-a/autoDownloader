@@ -168,6 +168,8 @@ class Show:
         self.id = media.get("id")
         self.episodes = media.get("episodes") or None
         self.minutes = media.get("duration") or None
+        self.format, self.media = media.get("format"), media
+        self.parents = [n for _k, n in _edges(media, "PARENT") if n.get("format") in SERIES]
         self.airing = media.get("status") == "RELEASING"
         self.start = _year(media)
         self.end = _year(media, "endDate")
@@ -244,6 +246,7 @@ class Show:
                 stack.append(m)
             if n.get("id") and n["id"] != self.id and n["id"] not in {c["id"] for c in chain}:
                 near[n["id"]] = n
+        self.near = list(near.values())
         for n in near.values():
             for t in _titles(dict(n, synonyms=())):
                 core = _core(t)
@@ -417,6 +420,16 @@ def _kept(aid, names):
             data = json.load(f)
         return Show(data["media"], data["others"], names, lambda i: data["earlier"].get(str(i)))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def kept_media(aid):
+    """The record kept in FOLDER for an AniList id, or None. Asks nobody."""
+    try:
+        with open(os.path.join(FOLDER, f"{int(aid)}.json"), encoding="utf-8") as f:
+            found = json.load(f)["media"]
+        return found if isinstance(found, dict) else None
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 

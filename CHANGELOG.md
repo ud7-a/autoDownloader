@@ -12,6 +12,20 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 🎬 Watch order, with films and specials
+<!-- app: A show's "…" menu has Watch order: its seasons, films and specials in the order to watch them. -->
+- **Watch order** in a show's "…" menu, in the Library and the Watchlist, lists
+  its seasons, films and specials in order. Each has its button: Watch,
+  Continue or Download.
+- Only what continues the main story is listed (AniList's sequels and
+  prequels). Side stories and recap films are left out.
+- A story told twice, such as Mugen Train (a film and 7 episodes), is one step:
+  you choose, and the newer version is highlighted.
+- When you finish a season, the app offers the film that comes next before the
+  season after it.
+- Fixed: downloading a film from a torrent could bring an episode of its series
+  instead. Films are now looked for as films, with their own Arabic subtitles.
+
 ### 🧾 Failed downloads say why, and your data is backed up
 <!-- app: The Library's history says why a download failed, and Settings > Help can restore your data from the last 7 days. -->
 - The Library's history says why an episode failed ("No torrent was

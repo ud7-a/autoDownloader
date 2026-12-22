@@ -832,7 +832,20 @@ def is_finished(entry, ended=_ASK, total=_ASK):
         return False
     if ended is not None:
         return ended
-    return bool(parts and parts[-1].get("final_ep"))
+    if parts and parts[-1].get("final_ep"):
+        return True
+    return _over_on_anilist(entry)
+
+
+def _over_on_anilist(entry):
+    """AniList's kept record of the last part's own entry says it's over, and it
+    has no more episodes than are known here. Anime news follows a show's newest
+    season, so it says nothing of a film: one watched stayed in Watching."""
+    from core import next_season, right_show
+    aid = next_season.own_id(entry)
+    known = right_show.kept_media(aid) if aid else None
+    return bool(known and known.get("status") == "FINISHED" and known.get("episodes")
+                and not _short_of_anilist(entry, known["episodes"]))
 
 
 def _on_activity(entry):
