@@ -62,7 +62,7 @@ class AppLog(unittest.TestCase):
         self.assertEqual("line 50", self.app_log._held.records[0].getMessage())
 
     def test_the_file_is_capped_and_cleared_with_the_other_logs(self):
-        from utils.log_cleanup import clear_logs
+        from utils.log_cleanup import put_away_logs
         with mock.patch.object(self.app_log, "MAX_BYTES", 2000):
             self.app_log.setup(self.dir, console=False)
         log = self.app_log.get("tests.big")
@@ -72,7 +72,7 @@ class AppLog(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.dir, "app.log.1")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "app.log.2")))
         self.app_log.close()
-        cleared, busy = clear_logs(self.dir)
+        cleared, busy = put_away_logs(self.dir)
         self.assertEqual({"app.log", "app.log.1"}, set(cleared))
         self.assertEqual([], busy)
 

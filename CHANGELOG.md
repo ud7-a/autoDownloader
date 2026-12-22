@@ -12,6 +12,30 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 🧾 Failed downloads say why, and your data is backed up
+<!-- app: The Library's history says why a download failed, and Settings > Help can restore your data from the last 7 days. -->
+- The Library's history says why an episode failed ("No torrent was
+  found", "the torrent stopped at 43%"), not only how many did.
+- Episodes you cancelled one by one are kept as cancelled, not failed. Older
+  lines are corrected too.
+- A website download is no longer counted as finished when the browser couldn't
+  start, or when the file was damaged or had no video in it. A bad file now
+  sends the app to the episode's next server.
+- Your settings, Library and Anime news are copied once a day, and the last 7
+  copies are kept. Settings > Help > Backups goes back to one, and keeps what you
+  had so you can undo it.
+- The logs of the last 10 sessions are kept (the logs folder). They were deleted
+  at every start.
+
+### 📋 Buttons on each Library show
+<!-- app: Each show in the Library has its own buttons: play or download, open its folder, and its episodes. -->
+- Each show has buttons that are always in view: play or download, open the
+  folder its episodes are in, and episodes and history.
+- The "…" menu keeps the rest. Each list has its own icon, groups are set apart by space instead of lines, and
+  how many openings were found stands in grey at the right.
+- What needs downloaded episodes is left out until there are some, and removing a
+  show says that its episodes stay on the disk.
+
 ### ⭐ Ratings in Top anime
 <!-- app: Each show in Search's Top anime tab now has its AniList rating. -->
 - Search > Top anime shows each show's AniList rating under its name, out of ten.

@@ -5,6 +5,10 @@ import threading
 
 _T0 = time.time()   # first line of our own code; everything before is interpreter start
 
+if os.environ.get("AED_WAIT_FOR_PID"):      # started again by a restore (utils/backup.py)
+    from utils.backup import wait_for_old_app
+    wait_for_old_app()
+
 
 def _startup_mark(label):
     """Record how long startup has taken so far.
@@ -233,6 +237,13 @@ if __name__ == "__main__":
     from utils.config import load_config, PROFILE_DIR
     from utils.database import init_db
     
+    # Today's backup, or the restore asked for, before anything reads the files. Not
+    # beside a running app (this launch only focuses its window): it has them open.
+    from utils.instance import app_is_running
+    if not app_is_running():
+        from utils import backup
+        backup.at_start()
+
     init_db()
     load_config()
     if not os.path.exists(PROFILE_DIR):
@@ -401,25 +412,25 @@ if __name__ == "__main__":
                     pass
             sys.exit(0)
 
-    # Fresh logs every session, so they never accumulate. Placed after the instance
+    # Fresh logs every session, the last few sessions' kept in logs/. Placed after the instance
     # check -- a second launch that only focuses the running window must not wipe
     # that window's logs -- and before anything below opens one (the watchdog's
     # ui_stalls.log, the watcher's watcher.log).
     try:
         from utils.config import APP_DIR as _APP_DIR
-        from utils.log_cleanup import clear_logs
-        _cleared, _busy = clear_logs(_APP_DIR)
-        _startup_mark(f"logs cleared ({len(_cleared)})"
+        from utils.log_cleanup import put_away_logs
+        _cleared, _busy = put_away_logs(_APP_DIR)
+        _startup_mark(f"logs put away ({len(_cleared)})"
                       + (f", in use: {', '.join(_busy)}" if _busy else ""))
     except Exception as _log_err:
-        print(f"[logs] could not clear old logs: {type(_log_err).__name__}: {_log_err}")
+        print(f"[logs] could not put the old logs away: {type(_log_err).__name__}: {_log_err}")
     # The app's own log (utils/app_log.py): what failed quietly this session.
     # After the clearing above, so it starts empty like the rest.
     try:
         from utils.config import APP_DIR as _APP_DIR, APP_VERSION as _VERSION
         from utils import app_log
         app_log.setup(_APP_DIR)
-        app_log.get("main").info("Version %s started", _VERSION)
+        app_log.get("main").info("Version %s started on %s", _VERSION, time.strftime("%Y-%m-%d"))
     except Exception:
         pass
 
@@ -517,5 +528,8 @@ if __name__ == "__main__":
 
     # Again on the way out, in case the one above died during the session.
     launch_watcher()
+
+    from utils.backup import relaunch
+    relaunch()                    # only after a restore was asked for
 
     sys.exit(exit_code)

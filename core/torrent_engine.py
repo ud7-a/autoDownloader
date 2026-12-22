@@ -25,6 +25,7 @@ import time
 from core import episode_check, release_names
 from core import selenium_engine as se
 from core import torrent
+from core.run_outcome import UNEXPECTED, UNKNOWN, outcome
 from core.signals import signals
 from utils.config import ARIA2C_PATH, app_settings, config_lock
 from utils.naming import safe_folder_name
@@ -139,6 +140,17 @@ def learn_speeds():
                 save_config()
 
 
+# {episode: percent}: how far its last torrent got, or None with nobody sending
+# it. For the reason kept in the history (_unfinished_words).
+_reached = {}
+
+
+def _unfinished_words(ep):
+    pct = _reached.get(ep)
+    return ("nobody was sharing it (no seeders)" if pct is None
+            else f"the torrent stopped at {pct}%, nobody was sending the rest")
+
+
 def _stopped(task_id, ep):
     return (se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
             or (se.ep_cancel_events.get(ep) and se.ep_cancel_events[ep].is_set()))
@@ -160,6 +172,7 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
     .aria2 control file). give_up: asked once when the download crawls
     (too_slow()); True stops it (False returned) for a better-seeded release."""
     slow_checked = False
+    _reached[ep] = None
     while not _stopped(task_id, ep):
         if se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
             signals.update_active_download.emit(ep, "⏸ Paused")
@@ -182,6 +195,8 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
                 if m:
                     pct = int(m.group(3))
                     last = (m.group(2), se._aria_to_bytes(m.group(1)), time.monotonic())
+                    if last[1]:
+                        _reached[ep] = pct
                     # A magnet's description comes first, with a size of its own.
                     if first is None or first[0] != last[0]:
                         first = last
@@ -289,6 +304,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     se.ep_cancel_events.clear()
     se.ep_aria2_processes.clear()
     failed, done = [], []
+    reasons = {}             # why each failed one did, for the history (core/run_outcome.py)
     awaiting = []            # downloaded, no Arabic subtitles yet: the site's episode instead
     folder = os.path.join(download_dir, safe_folder_name(site_key))
     temp_root = os.path.join(download_dir, TEMP_DIR)
@@ -322,6 +338,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
             tried, release, video, temp_dir = [], None, None, None
             wrong, found = episode_check.known_wrong(site_key, ep), None
+            why = "no torrent was found"
             # A dead torrent (no peers, never gets its metadata) gives way to the
             # next-best release, up to RELEASE_TRIES of them.
             while len(tried) < RELEASE_TRIES and not _stopped(task_id, ep):
@@ -330,6 +347,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                                                    skip=[*tried, *wrong])
                 except torrent.TorrentError as e:
                     release = None
+                    why = str(e)
                     status(f"❌ {e}", "#e74c3c")
                 if not release:
                     break
@@ -358,8 +376,11 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     ok = download_torrent(ep, source, temp_dir, task_id, file_index=file_index,
                                           give_up=_better_waiting(names, season, ep, quality, get, prefer,
                                                                   release, tried, wrong))
+                    if not ok:
+                        why = _unfinished_words(ep)
                 except (torrent.TorrentError, OSError, KeyError) as e:
                     status(f"❌ Ep {ep}: {e}", "#e74c3c")
+                    why = str(e) or UNKNOWN
                     ok = False
                 video = video_in(temp_dir, release.get("filename")) if ok else None
                 if video:
@@ -375,6 +396,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                         _log.warning("Ep %s: a wrong file couldn't be set aside (%s): %s", ep, e, video)
                         kept, temp_dir = video, None
                     video = None
+                    why = "the releases found were another episode"
                     aside.append(ep)
                     status(f"Ep {ep}: not the right episode, {found.why}. Trying another release.", "#f39c12")
                     signals.episode_doubted.emit({"profile": site_key, "ep": ep, "why": found.why,
@@ -390,6 +412,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             if not video:
                 if not _stopped(task_id, ep):
                     failed.append(ep)
+                    reasons[ep] = why
+                    _log.warning("%s Ep %s failed: %s (releases tried: %d)", site_key, ep, why, len(tried))
                     signals.update_active_download.emit(
                         ep, "❌ No torrent found for this episode." if not tried
                         else "❌ The releases found were another episode." if ep in aside
@@ -406,6 +430,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 shutil.rmtree(temp_dir, ignore_errors=True)
                 status(f"❌ Ep {ep}: couldn't save it ({e.strerror or e})", "#e74c3c")
                 failed.append(ep)
+                reasons[ep] = f"it couldn't be saved ({e.strerror or e})"
+                _log.warning("%s Ep %s couldn't be saved: %s", site_key, ep, e)
                 signals.update_active_download.emit(ep, "❌ Couldn't save the episode. Is it open in the player?")
                 signals.remove_active_download.emit(ep)
                 continue
@@ -456,6 +482,14 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     except Exception:
         status("❌ The download stopped on an unexpected error. What happened is in app.log (Settings > Help).", "#e74c3c")
         _log.exception("The torrent download run stopped on an unexpected error")
+        # The episodes it never got to failed too: the website's turn, or a retry.
+        if not (se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id):
+            for ep in episodes_list:
+                if ep not in done and ep not in failed and ep not in awaiting \
+                        and ep not in se.cancelled_episodes(episodes_list):
+                    failed.append(ep)
+                    reasons[ep] = UNEXPECTED
+                    signals.remove_active_download.emit(ep)
     finally:
         try:
             if os.path.isdir(temp_root) and not os.listdir(temp_root):
@@ -483,7 +517,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
         else:
             if awaiting:                    # cancelled before the site's turn: keep the torrent files
                 _restore_missing(download_dir, site_key, awaiting)
-            _finish(site_key, episodes_list, done, failed, folder, task_id, log_history)
+            _finish(site_key, episodes_list, done, failed, folder, task_id, log_history, reasons)
 
 
 def _set_aside(download_dir, site_key, ep, video, release):
@@ -583,16 +617,11 @@ def _after_download(site_key, done, folder):
         _log.exception("Couldn't queue the folder for opening and ending times")
 
 
-def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history):
+def _finish(site_key, episodes_list, done, failed, folder, task_id, log_history, reasons=None):
     cancelled = se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
-    if cancelled:
-        state, notes = "Cancelled", "Stopped by user."
-    elif not done:
-        state, notes = "Failed", f"Failed: {len(failed)} out of {len(episodes_list)}."
-    elif failed:
-        state, notes = "Partial", f"Failed: {len(failed)}"
-    else:
-        state, notes = "Success", "Completed successfully."
+    state, notes = outcome(episodes_list, failed,
+                           [e for e in se.cancelled_episodes(episodes_list) if e not in done],
+                           reasons, stopped=cancelled)
     log_history(site_key, se.compact_spec(episodes_list) if episodes_list else "", state,
                 notes + " (torrent, Nyaa)")
     if done:

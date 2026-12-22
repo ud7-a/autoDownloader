@@ -17,6 +17,9 @@ current stable version; prereleases are intended for testing.
 - Desktop Discord webhooks and cloud tokens in `sites_config.json` use reversed
   Base64 encoding. This is **reversible obfuscation, not encryption**. Anyone who
   can read that file can recover those credentials.
+- `backups` in the data directory holds daily copies of `sites_config.json`, with
+  the same credentials in the same encoding. `logs` holds the last sessions' logs:
+  look through them before sharing.
 - Cloud notification setup sends the configured webhook to the service and
   synchronizes followed-show information. Authenticated service calls use the
   subscriber token. This does not synchronize the local download-history database.

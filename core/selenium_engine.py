@@ -15,6 +15,7 @@ from subprocess import CREATE_NO_WINDOW
 from core.signals import signals
 from utils.config import PROFILE_DIR, ARIA2C_PATH, UNRAR_PATH, APP_DIR, sites_data, app_settings, config_lock, progress_lock, migrate_witanime_url
 from utils.naming import safe_folder_name, VIDEO_EXTENSIONS as _VIDEO_EXTENSIONS
+from core.run_outcome import UNEXPECTED, outcome
 from utils.database import log_history
 from utils.app_log import get as _get_log
 
@@ -800,6 +801,26 @@ def _lookup_pids():
     return pids
 
 
+# {episode: what its last server did wrong}, set by aria2c_downloader, for the
+# reason kept in the history (core/run_outcome.py). Cleared with every run.
+link_failures = {}
+
+
+def page_problem(error):
+    """Why an episode's page couldn't be used, in words, from what the browser raised."""
+    text = str(error).lower()
+    if "err_name_not_resolved" in text or "err_internet_disconnected" in text:
+        return "the website's address wasn't found (no internet, or it moved)"
+    if "err_connection" in text or "err_timed_out" in text or "err_network" in text or "err_ssl" in text:
+        return "the website didn't answer"
+    if "timeout" in text or "timed out" in text:
+        return "its page took too long to load"
+    if "invalid session" in text or "disconnected" in text or "no such window" in text \
+            or "target window already closed" in text:
+        return "the app's browser closed"
+    return "its page couldn't be used"
+
+
 def cancelled_episodes(episodes):
     """Those the user cancelled one by one (the X on their line)."""
     return [ep for ep in episodes if ep_cancel_events.get(ep) and ep_cancel_events[ep].is_set()]
@@ -1233,7 +1254,9 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
         ensure_aria2c()
         if not os.path.exists(ARIA2C_PATH):
             signals.update_active_download.emit(ep, "❌ Downloader core missing! Please restart the app.")
-            on_episode_completed()
+            link_failures[ep] = "the downloader (aria2c.exe) is missing"
+            # Not downloaded: it counted as completed, and the run as a success.
+            (on_episode_completed if on_failed is None else lambda: on_failed(ep))()
             return
 
     cookie_str = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
@@ -1275,9 +1298,11 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
         attempts += 1
         if attempts > max_attempts:
             signals.update_active_download.emit(ep, "❌ Download failed after several attempts.")
+            link_failures[ep] = "it kept breaking off"
             break
         if not got_data and attempts > max_attempts_without_data:
             signals.update_active_download.emit(ep, "❌ This server sent no data.")
+            link_failures[ep] = "it sent no data"
             break
 
         is_multi_conn_rejected = False
@@ -1429,6 +1454,7 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
             if ep in ep_aria2_processes: del ep_aria2_processes[ep]
             if not pause_event.is_set() and not ep_pause_events[ep].is_set() and not (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id) and not ep_cancel_events[ep].is_set():
                 signals.update_active_download.emit(ep, f"Download Error: {e}")
+                link_failures[ep] = f"the download couldn't run ({e})"
                 break
                 
         if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id) or ep_cancel_events[ep].is_set(): break
@@ -1454,7 +1480,12 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
         if process_finished_normally:
             signals.update_active_bar.emit(ep, 100)
             signals.update_active_download.emit(ep, "Extraction & Cleanup...")
-            if process_callback: process_callback(ep, temp_dir)
+            if process_callback and process_callback(ep, temp_dir) is False:
+                # A damaged archive, or no video in it: the next server's turn. It
+                # counted as downloaded, with no episode in the folder.
+                signals.update_active_download.emit(ep, "❌ The file was damaged or had no video in it.")
+                link_failures[ep] = "its file was damaged or had no video in it"
+                break
             
             # Smart Session Recovery: remove completed episode
             from utils.config import save_config
@@ -1510,7 +1541,10 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
     ep_pause_events.clear()
     ep_cancel_events.clear()
     ep_aria2_processes.clear()
+    link_failures.clear()
     failed_eps = []
+    reasons = {}           # why each failed one did, for the history (core/run_outcome.py)
+    landed = set()         # episodes whose video is in the folder
     task_started = False
     episode_temp_dirs = {} 
     
@@ -1578,7 +1612,8 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
         final_eps = set()      # episodes whose page says they are the last one
 
         def process_downloaded_episode(x, temp_dir):
-            if not os.path.exists(temp_dir): return
+            """Put the episode's video in the anime folder. False when there was none."""
+            if not os.path.exists(temp_dir): return False
             import py7zr
             import rarfile
             # Point rarfile at the bundled unrar.exe (it is not on the system PATH).
@@ -1597,6 +1632,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             break
                         copy += 1
                     shutil.move(src, dst)
+                    landed.add(x)
                     try: os.utime(dst, (current_timestamp, current_timestamp))
                     except Exception as e: print(f"Error setting timestamp for Ep {x}: {e}")
 
@@ -1657,6 +1693,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                 shutil.rmtree(temp_dir)
             except Exception as e:
                 _log.warning("Ep %s: placing the downloaded file failed: %s", x, e)
+            return x in landed
 
         signals.update_status.emit("Status: Cleaning up...", "#f39c12")
         kill_stuck_chrome_processes()
@@ -1759,6 +1796,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
             path_success = False
             no_server_left = False
             was_set_aside = False
+            why = ""                         # the last attempt's problem
             ep_temp_dir = os.path.join(tempfile.gettempdir(), f"AnimeDL_{safe_site_name}_Ep_{x}")
             os.makedirs(ep_temp_dir, exist_ok=True)
             episode_temp_dirs[x] = ep_temp_dir
@@ -1806,6 +1844,8 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             time.sleep(2)
                             if not is_page_not_found(driver):
                                 break
+                        else:
+                            why = "the website has no page for it"
 
                     # Dynamic Captcha Solver Integration
                     try:
@@ -1823,6 +1863,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                 f"Status: {site_key} doesn't show downloads to the hidden "
                                 "browser. Continuing with a visible one...", "#f39c12")
                             restart_browser(False)
+                            why = "the website didn't show its downloads"
                             continue          # next attempt opens the episode afresh
                         driver.refresh()
                         time.sleep(3)
@@ -1941,6 +1982,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             
                             if not btn: 
                                 path_failed = True
+                                why = why or f"{path_name}'s button wasn't on its page"
                                 signals.update_status.emit(f"Status: ❌ Could not find button for Step {step_idx + 1}", "#e74c3c")
                                 break 
 
@@ -1973,6 +2015,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                     driver.execute_script("arguments[0].click();", btn)
                                 except Exception:
                                     path_failed = True
+                                    why = why or f"{path_name}'s button didn't work"
                                     signals.update_status.emit(f"Status: ❌ Failed to click Step {step_idx + 1}", "#e74c3c")
                                     break
                             
@@ -2229,6 +2272,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             break
                         elif found_data == "BLOB":
                             path_failed = True
+                            why = why or "the website only plays it, with no file to download"
                             signals.update_status.emit("Status: ❌ Video is streaming, not a direct file.", "#e74c3c")
                             break
                         else:
@@ -2236,11 +2280,16 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             # (missing button, ad redirect); don't overwrite it.
                             if not path_failed:
                                 signals.update_status.emit("Status: ❌ Download never started on the webpage.", "#e74c3c")
+                                why = why or "the download never started on the website"
                             path_failed = True
                                 
                     if not path_success: raise Exception("Interception failed")
                     
-                except Exception:
+                except Exception as attempt_error:
+                    if str(attempt_error) != "Interception failed":
+                        why = page_problem(attempt_error)
+                        _log.warning("Ep %s, attempt %d: %s", x, attempt + 1,
+                                     str(attempt_error).split("\n")[0] or type(attempt_error).__name__)
                     signals.update_status.emit("Status: ⚠️ Attempt failed, retrying...", "#e74c3c")
                     if len(driver.window_handles) > 1:
                         driver.close()
@@ -2249,6 +2298,12 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
 
             if not path_success and not was_set_aside:
                 failed_eps.append(x)
+                if no_server_left:
+                    why = f"every server failed ({', '.join(sorted(exclude_paths.get(x, ())))})"
+                    if link_failures.get(x):
+                        why += f", the last one because {link_failures[x]}"
+                reasons[x] = why or "the website offered no download that works"
+                _log.warning("%s Ep %s failed: %s", site_key, x, reasons[x])
                 # A retried episode still has the card from its failed download;
                 # without this it stayed in Active Tasks as if still running.
                 signals.remove_active_download.emit(x)
@@ -2318,9 +2373,18 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                             ctypes.windll.winmm.mciSendStringW('play custom_audio', None, 0, None)
                     except Exception: pass
             
-    except Exception:
+    except Exception as run_error:
         signals.update_status.emit("Status: ❌ The download stopped on an unexpected error. What happened is in app.log (Settings > Help).", "#e74c3c")
         _log.exception("The download run stopped on an unexpected error")
+        # What isn't in the folder failed. It counted as downloaded: a browser that
+        # couldn't start was kept as "Completed successfully" (2026-12-23).
+        from_browser = type(run_error).__module__.startswith("selenium")
+        for ep in episodes_list:
+            if ep not in landed and ep not in failed_eps and ep not in cancelled_episodes(episodes_list):
+                failed_eps.append(ep)
+                reasons[ep] = (UNEXPECTED if not from_browser else "the app's browser couldn't start"
+                               if driver is None else page_problem(run_error))
+                signals.remove_active_download.emit(ep)
 
     finally:
         if driver:
@@ -2332,19 +2396,8 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                 _PENDING_ADJUST.clear()
 
         if task_started:
-            cancelled_count = sum(1 for ep in episodes_list if ep_cancel_events.get(ep) and ep_cancel_events[ep].is_set())
-            if (cancel_event.is_set() or CURRENT_TASK_ID != my_task_id):
-                status = "Cancelled"
-                notes = "Stopped by user."
-            elif len(failed_eps) + cancelled_count == len(episodes_list):
-                status = "Failed"
-                notes = f"Failed/Cancelled: {len(failed_eps)}/{cancelled_count} out of {len(episodes_list)}."
-            elif failed_eps or cancelled_count > 0:
-                status = "Partial"
-                notes = f"Failed: {len(failed_eps)}, Cancelled: {cancelled_count}"
-            else:
-                status = "Success"
-                notes = "Completed successfully."
+            status, notes = outcome(episodes_list, failed_eps, cancelled_episodes(episodes_list), reasons,
+                                    stopped=cancel_event.is_set() or CURRENT_TASK_ID != my_task_id)
             # Compact the episode list back into a spec ("1-5, 8-12") so History is
             # accurate and Re-download reproduces gapped selections exactly.
             def _compact_spec(nums):

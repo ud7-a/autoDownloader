@@ -611,13 +611,13 @@ sys.exit(app.exec())
             self.assertIn("error 399", f.read())               # newest kept
 
     def test_the_report_survives_the_clear_on_start(self):
-        from utils.log_cleanup import clear_logs
+        from utils.log_cleanup import put_away_logs
         from utils import error_report
         folder = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
         for name in (error_report.REPORT_NAME, error_report.NATIVE_NAME, "watcher.log"):
             open(os.path.join(folder, name), "w").close()
-        clear_logs(folder)
+        put_away_logs(folder)
         left = sorted(os.listdir(folder))
         self.assertIn(error_report.REPORT_NAME, left)
         self.assertIn(error_report.NATIVE_NAME, left)
@@ -648,37 +648,68 @@ class LogCleanupTests(unittest.TestCase):
         return d
 
     def test_only_logs_are_removed(self):
-        from utils.log_cleanup import clear_logs
+        from utils.log_cleanup import put_away_logs
         d = self.make_dir()
-        cleared, busy = clear_logs(d)
+        cleared, busy = put_away_logs(d)
         self.assertEqual(sorted(cleared), ["aria2c_error.log", "aria2c_error.log.1",
                                            "chromedriver.log", "cloud.log",
                                            "ui_stalls.log", "watcher.log"])
         self.assertEqual(busy, [])
         left = sorted(os.listdir(d))
         self.assertEqual(left, ["SeleniumProfile", "catalog.logic", "download_history.db",
-                                "install_log.txt", "notes.log.bak", "site_health.json",
+                                "install_log.txt", "logs", "notes.log.bak", "site_health.json",
                                 "sites_config.json"])
 
     def test_subfolders_are_never_entered(self):
-        from utils.log_cleanup import clear_logs
+        from utils.log_cleanup import put_away_logs
         d = self.make_dir()
-        clear_logs(d)
+        put_away_logs(d)
         self.assertTrue(os.path.exists(os.path.join(d, "SeleniumProfile", "chrome_debug.log")))
 
+    def test_the_last_sessions_are_kept(self):
+        """Restarting after something went wrong deleted the log that said what."""
+        from utils.log_cleanup import KEEP_SESSIONS, put_away_logs
+        d = self.make_dir()
+        os.makedirs(os.path.join(d, "logs", "mine"))                # not a session: never touched
+        for i in range(KEEP_SESSIONS + 3):
+            path = os.path.join(d, "app.log")
+            with open(path, "w") as f:
+                f.write(f"session {i}")
+            when = 1_790_000_000 + i * 86400
+            os.utime(path, (when, when))
+            for name in os.listdir(d):                              # the rest are older
+                if name.endswith((".log", ".log.1")) and name != "app.log":
+                    os.utime(os.path.join(d, name), (when - 60, when - 60))
+            put_away_logs(d)
+        kept = sorted(n for n in os.listdir(os.path.join(d, "logs")) if n != "mine")
+        self.assertEqual(KEEP_SESSIONS, len(kept))
+        self.assertTrue(os.path.isdir(os.path.join(d, "logs", "mine")))
+        with open(os.path.join(d, "logs", kept[-1], "app.log")) as f:
+            self.assertEqual(f"session {KEEP_SESSIONS + 2}", f.read())
+        put_away_logs(d)                                            # nothing logged: no empty session
+        self.assertEqual(KEEP_SESSIONS + 1, len(os.listdir(os.path.join(d, "logs"))))
+
+    def test_a_session_keeps_ours_not_the_browser_drivers(self):
+        from utils.log_cleanup import put_away_logs
+        d = self.make_dir()
+        put_away_logs(d)
+        session, = os.listdir(os.path.join(d, "logs"))
+        self.assertEqual(["aria2c_error.log", "aria2c_error.log.1", "cloud.log", "ui_stalls.log", "watcher.log"],
+                         sorted(os.listdir(os.path.join(d, "logs", session))))
+
     def test_a_log_held_open_elsewhere_is_emptied_instead(self):
-        from utils.log_cleanup import clear_logs
+        from utils.log_cleanup import put_away_logs
         d = self.make_dir()
         path = os.path.join(d, "chromedriver.log")
         holder = open(path, "a", encoding="utf-8")      # like a running chromedriver
         self.addCleanup(holder.close)
-        cleared, busy = clear_logs(d)
+        cleared, busy = put_away_logs(d)
         self.assertIn("chromedriver.log", cleared)
         self.assertEqual(os.path.getsize(path), 0)
 
     def test_missing_folder_is_not_an_error(self):
-        from utils.log_cleanup import clear_logs
-        self.assertEqual(clear_logs(os.path.join(tempfile.gettempdir(), "no-such-aed-dir")),
+        from utils.log_cleanup import put_away_logs
+        self.assertEqual(put_away_logs(os.path.join(tempfile.gettempdir(), "no-such-aed-dir")),
                          ([], []))
 
 

@@ -424,6 +424,12 @@ class AppWindow(FluentWindow):
         self.progress_interface.set_queue(self.queue, self._covers_of)
         self.queue.restore_failures()
         self._later(1500, self._show_last_failures)
+        self._later(800, self._say_restored)
+        # The day's backup when the app stays open past midnight (utils/backup.py).
+        from utils import backup
+        self._backup_timer = QTimer(self)
+        self._backup_timer.timeout.connect(backup.daily)
+        self._backup_timer.start(3600 * 1000)
         self.downloader_interface.queue = self.queue
         # Awake while anything downloads or waits its turn; not while paused.
         for changed in (self.queue.changed, signals.task_finished, signals.task_cancelled,
@@ -715,6 +721,44 @@ class AppWindow(FluentWindow):
             btn.clicked.connect(lambda: (bar.close(), self.progress_added
                                          and self.switchTo(self.progress_interface)))
             bar.addWidget(btn)
+
+    def _restore_backup(self):
+        """Settings > Help > Backups: pick a day, then close and open again on it
+        (this app has the settings in memory and would save over them)."""
+        from ui.backup_dialog import RestoreDialog
+        from utils import backup
+        if self.queue.running or self.queue.items or self.downloader_interface.engine_busy():
+            self._toast("A download is running", "Restore the backup once it has finished, or cancel it first.",
+                        warn=True)
+            return
+        copies = backup.copies()
+        if not copies:
+            return
+        dialog = RestoreDialog(copies, self)
+        if not dialog.exec():
+            return
+        try:
+            backup.ask_restore(dialog.chosen())
+        except OSError as e:
+            self._toast("The backup wasn't restored", f"The app folder can't be written to: {e.strerror or e}.",
+                        warn=True)
+            return
+        backup.relaunch_on_exit()
+        self.close()
+
+    def _say_restored(self):
+        from ui.backup_dialog import copy_words
+        from utils import backup
+        done = backup.restored
+        if not done:
+            return
+        backup.restored = None
+        if not done["ok"]:
+            self._toast("The backup wasn't restored", "Everything is as it was. What happened is in app.log "
+                        "(Settings > Help).", warn=True)
+            return
+        copy = next((c for c in backup.copies() if c["name"] == done["name"]), None)
+        self._toast("Backup restored", copy_words(copy) if copy else "", ok=True)
 
     def _close_task_toasts(self, _index=None):
         """On Active Tasks, the notices that point to it only cover it."""
@@ -1422,6 +1466,7 @@ class AppWindow(FluentWindow):
         from ui.settings_tab import SettingsWidget
         self.settings_interface = SettingsWidget(self.downloader_interface, self.watchlist_interface)
         self.settings_interface.profiles_requested.connect(lambda: self.open_tab("manager_interface"))
+        self.settings_interface.restore_requested.connect(self._restore_backup)
         page_keys = [k for k, _i, _t in self.DEFERRED_TABS] + [self.SETTINGS_TAB[0], *self.HIDDEN_PAGES]
         for key in page_keys:
             if key == "watch_later_interface":

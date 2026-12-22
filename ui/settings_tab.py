@@ -168,6 +168,7 @@ def _button(btn, kind="normal"):
 
 class SettingsWidget(QWidget):
     profiles_requested = pyqtSignal()     # open the Profile Manager
+    restore_requested = pyqtSignal()      # Backups > Restore: the window asks which day
     CLOUD_HINT = "Sent to the Discord webhook above. Off: new episodes are only checked while your PC is on."
 
     def __init__(self, downloader, watchlist=None, parent=None):
@@ -212,8 +213,8 @@ class SettingsWidget(QWidget):
         self.accent = AccentPicker()
         self.sections.add("appearance", "Appearance", "The colours of every screen.",
                           t.SettingsGroup(self.background, self.accent))
-        self.sections.add("help", "Help", "Keys that save a click, and what to send when "
-                                          "something doesn't work.", self._help())
+        self.sections.add("help", "Help", "Keys that save a click, and what helps when "
+                                          "something goes wrong.", self._help())
         lay.addWidget(self.sections)
         lay.addStretch(1)
 
@@ -330,9 +331,18 @@ class SettingsWidget(QWidget):
         self.btn_logs.clicked.connect(open_folder)
         logs = t.SettingRow(
             "Logs and error reports",
-            "app.log says what the app did this session and what failed along the way. "
-            "last_errors.txt keeps unexpected errors from every session.", self.btn_logs)
-        return t.SettingsGroup(shortcuts, logs)
+            "app.log says what the app did this session and what failed along the way. The last "
+            "10 sessions are in the logs folder. last_errors.txt keeps unexpected errors from "
+            "every session.", self.btn_logs)
+        from ui.backup_dialog import last_words
+        from utils import backup
+        copies = backup.copies()
+        self.btn_restore = _button(PushButton("Restore"))
+        self.btn_restore.setToolTip("Go back to how things were on an earlier day")
+        self.btn_restore.setEnabled(bool(copies))
+        self.btn_restore.clicked.connect(self.restore_requested.emit)
+        backups = t.SettingRow("Backups", last_words(copies), self.btn_restore)
+        return t.SettingsGroup(shortcuts, backups, logs)
 
     def _notifications(self, d, watchlist):
         t.fluent_combo(d.combo_sound)

@@ -45,6 +45,68 @@ class Words(unittest.TestCase):
         self.assertEqual(("Episodes not looked up yet", t.MUTED),
                          status_line({"status": wl.LATER}, [], None))
 
+    def test_the_menus_openings_item(self):
+        from ui.watch_later_tab import openings_words
+        self.assertEqual(("Find openings again", "6 of 6", True), openings_words(6, 6, False))
+        self.assertEqual(("Find openings to skip", "3 of 7", True), openings_words(3, 7, False))
+        self.assertEqual(("Find openings to skip", "0 of 7", True), openings_words(0, 7, False))
+        self.assertEqual(("Finding openings\u2026", "3 of 7", False), openings_words(3, 7, True))
+
+    def test_open_folder_shows_the_season_played_last(self):
+        from utils import watch_later as wl
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        parts = [{"profile": "Show"}, {"profile": "Show 2"}, {"profile": "Show 3"}]
+        self.assertEqual("", wl.episodes_folder({"parts": parts}, root))
+        for name in ("Show", "Show 2"):
+            os.makedirs(os.path.join(root, name))
+            open(os.path.join(root, name, f"{name} Ep1.mkv"), "wb").close()
+        self.assertEqual(os.path.join(root, "Show 2"), wl.episodes_folder({"parts": parts}, root))
+        played = {"parts": parts, "last_played": {"profile": "Show"}}
+        self.assertEqual(os.path.join(root, "Show"), wl.episodes_folder(played, root))
+        gone = {"parts": parts, "last_played": {"profile": "Show 3"}}
+        self.assertEqual(os.path.join(root, "Show 2"), wl.episodes_folder(gone, root))
+
+    def test_the_menu_leaves_out_what_needs_downloaded_episodes(self):
+        from PyQt6.QtWidgets import QApplication
+        from ui import watch_later_tab as tab
+        from ui.menus import QuietMenu
+        from utils import watch_later as wl
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        entry = {"url": "https://x/1", "title": "Show", "status": wl.WATCHING,
+                 "parts": [{"profile": "Show", "template": "x", "max_ep": 3}]}
+        shown = []
+
+        def exec_(menu, _pos):
+            shown.append(menu)
+        on_disk = ["Find openings to skip", "Find Arabic subtitles"]
+        with mock.patch.object(tab, "_download_dir", lambda: root), \
+                mock.patch.object(QuietMenu, "exec", exec_), \
+                mock.patch.object(tab, "open_folder") as opened:
+            row = tab.EntryRow(entry)
+            row._menu(None)
+            words = [a.text() for a in shown[-1].actions()]
+            self.assertFalse(set(on_disk) & set(words), words)
+            self.assertIsNone(row.folder)
+            folder = os.path.join(root, "Show")
+            os.makedirs(folder)
+            open(os.path.join(folder, "Show Ep1.mkv"), "wb").close()
+            row = tab.EntryRow(entry)
+            row._menu(None)
+            acts = {a.text(): a for a in shown[-1].actions()}
+            self.assertTrue(set(on_disk) <= set(acts), list(acts))
+            self.assertEqual("0 of 1", acts["Find openings to skip"].property("hint"))
+            row.folder.click()
+            app.processEvents()
+            opened.assert_called_once_with(folder)
+            moved = []
+            row.move.connect(lambda url, key: moved.append((url, key)))
+            acts["Move to Completed"].trigger()
+            self.assertEqual([("https://x/1", wl.COMPLETED)], moved)
+
     def test_the_continue_sheet(self):
         from ui.watch_later_tab import continue_words
         one = {"parts": [{"max_ep": 12}]}

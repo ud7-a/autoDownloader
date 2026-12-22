@@ -9,13 +9,64 @@ Here every menu animation type keeps its original placement logic but opens in
 place and only fades in. Changing a window's opacity is composited by Windows
 itself (no move, no mask, no shadow redraw), so it stays smooth.
 """
-from PyQt6.QtCore import QEasingCurve, QPropertyAnimation
+from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt
+from qfluentwidgets import Action, RoundMenu
 from qfluentwidgets.components.widgets.menu import (
     MenuAnimationManager, MenuAnimationType, DropDownMenuAnimationManager,
     PullUpMenuAnimationManager, FadeInDropDownMenuAnimationManager,
-    FadeInPullUpMenuAnimationManager)
+    FadeInPullUpMenuAnimationManager, ShortcutMenuItemDelegate)
+
+from ui import theme as t
 
 FADE_MS = 120
+HINT_GAP = 28           # at least this much between a label and its count
+HINT_RIGHT = 20         # from the count to the menu's edge
+
+
+class _QuietDelegate(ShortcutMenuItemDelegate):
+    """Groups apart by space instead of a line, and an item's hint in grey at the
+    right edge."""
+
+    def paint(self, painter, option, index):
+        if self._isSeparator(index):
+            return
+        super().paint(painter, option, index)
+        action = index.data(Qt.ItemDataRole.UserRole)
+        hint = action.property("hint") if action is not None else ""
+        if not hint:
+            return
+        painter.save()
+        painter.setFont(t.font(13))
+        painter.setPen(t.QColor(t.MUTED if action.isEnabled() else t.FAINT))
+        painter.drawText(option.rect.adjusted(0, 0, -HINT_RIGHT, 0),
+                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, hint)
+        painter.restore()
+
+
+class QuietMenu(RoundMenu):
+    """A menu of plain items in groups: add() each one, addSeparator() between groups."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent=parent)
+        self.view.setItemDelegate(_QuietDelegate(self.view))
+
+    def add(self, icon, text, slot, hint="", enabled=True):
+        action = Action(icon, text)
+        action.setProperty("hint", hint)
+        action.setEnabled(enabled)
+        action.triggered.connect(lambda _checked=False: slot())
+        self.addAction(action)
+        return action
+
+    def _adjustItemText(self, item, action):
+        w = super()._adjustItemText(item, action)
+        hint = action.property("hint")
+        if hint:
+            from PyQt6.QtGui import QFontMetrics
+            w += HINT_GAP + QFontMetrics(t.font(13)).horizontalAdvance(hint)
+            item.setSizeHint(QSize(w, self.itemHeight))
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{action.text()}, {hint}")
+        return w
 
 
 class _FadeInPlace:

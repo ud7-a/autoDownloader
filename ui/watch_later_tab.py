@@ -365,7 +365,7 @@ class EntryDialog(MessageBoxBase):
             st.setStyleSheet(f"color: {STATUS_COLORS.get(h.get('status'), '#cccccc')}; "
                              "background: transparent;")
             line.addWidget(st)
-            notes = _muted(h.get("notes", ""), 11)
+            notes = _muted(h.get("notes", ""), 11, wrap=True)     # why it failed can take two lines
             notes.setToolTip(h.get("notes", ""))
             line.addWidget(notes, 1)
             hist_col.addLayout(line)
@@ -614,7 +614,7 @@ def progress_order(states):
 # Anime and Status sharing the spare width 1.4 : 1.
 ANIME_STRETCH, STATUS_STRETCH = 14, 10
 PROGRESS_W = 260
-ACTS_W = 86               # the play button and ⋯: 40 each, 6 between
+ACTS_W = 172              # play, folder, episodes and ⋯: 40 each, 4 between
 COLUMN_GAP = 24
 COMPACT_BELOW = 980       # px: a narrower list drops the Progress column
 
@@ -696,10 +696,31 @@ class ListHeader(QWidget):
             self.progress.setVisible(not narrow)
 
 
+STATUS_ICONS = {wl.WATCHING: icons.Regular.PLAY_CIRCLE, wl.LATER: icons.Regular.CLOCK,
+                wl.COMPLETED: icons.Regular.CHECK_CIRCLE}
+
+
+def openings_words(found, total, busy):
+    """The menu's openings item: (label, count at the right, can be pressed)."""
+    count = f"{found} of {total}" if total else ""
+    if busy:
+        return "Finding openings\u2026", count, False
+    if total and found >= total:
+        return "Find openings again", count, True
+    return "Find openings to skip", count, True
+
+
+def open_folder(folder):
+    try:
+        os.startfile(folder)
+    except OSError:
+        pass
+
+
 class EntryRow(t.HoverRow):
     """One anime of the list: cover and name, its episodes at a glance, what's
-    new, and -- under the pointer -- play and ⋯. A click opens its episodes
-    and history; ⋯ (or a right-click) has everything else."""
+    new, and its buttons: play or download, its folder, its episodes. A click
+    opens its episodes too; ⋯ (or a right-click) has everything else."""
     primary = pyqtSignal(str)            # url -- watch / rewatch
     download_missing = pyqtSignal(str)   # url -- download what isn't on disk yet
     details = pyqtSignal(str)            # url
@@ -725,6 +746,7 @@ class EntryRow(t.HoverRow):
         Status column, which is why a fully watched anime can stay in Watching."""
         super().__init__(parent)
         self.url = entry.get("url", "")
+        self._entry = entry
         self._parts = entry.get("parts") or []
         self._status = status = entry.get("status")
         self.setMinimumHeight(74)
@@ -737,7 +759,6 @@ class EntryRow(t.HoverRow):
         # pointer and no row showed its ⋯ (the way to Remove) on hover again.
         url = self.url
         self.clicked.connect(lambda: QTimer.singleShot(0, lambda: self.details.emit(url)))
-        self.setMouseTracking(True)          # _sync_acts on every move, a missed Enter or not
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 10, 12, 10)         # the Watchlist row's
         root.setSpacing(COLUMN_GAP)
@@ -811,8 +832,8 @@ class EntryRow(t.HoverRow):
             if downloaded:
                 self._watch_label = "Rewatch"
         elif nxt and nxt[2]:
-            self._watch_label = (f"Continue watching Ep {nxt[1]}" if status == wl.WATCHING
-                                 else f"Start watching Ep {nxt[1]}")
+            self._watch_label = (f"Continue watching episode {nxt[1]}" if status == wl.WATCHING
+                                 else f"Start watching episode {nxt[1]}")
         self._download_label = None
         if not entry.get("parts"):
             self._download_label = "Download"            # looks the episodes up first
@@ -826,87 +847,36 @@ class EntryRow(t.HoverRow):
         root.addWidget(acts)
         al = QHBoxLayout(acts)
         al.setContentsMargins(0, 0, 0, 0)
-        al.setSpacing(6)
+        al.setSpacing(4)
         al.addStretch(1)
+        # The everyday actions are here, always in view: shown on hover only, they
+        # vanished as the pointer reached them -- on two screens of different
+        # scaling Qt sends no hover over a strip on the window's right (2026-12-09).
+        # ⋯ has the occasional ones.
+        def button(icon, words, slot, level=3):
+            b = t.fluent_tool(ToolButton(icon), level=level)
+            b.setToolTip(words)
+            b.setAccessibleName(words)
+            b.clicked.connect(lambda: QTimer.singleShot(0, slot))    # after the click, as details
+            al.addWidget(b)
+            return b
         self.play = None
-        if self._watch_label or self._download_label:
-            # Raised a step (level 2): they only show on the raised row.
-            self.play = t.fluent_tool(ToolButton(icons.PLAY if self._watch_label else icons.DOWNLOAD),
-                                      level=2)
-            what = self._watch_label or self._download_label
-            if not self._watch_label and missing:
+        if self._watch_label:
+            self.play = button(icons.PLAY, self._watch_label,
+                               lambda: self.primary.emit(url), level=2)
+        elif self._download_label:
+            what = self._download_label
+            if missing:
                 from ui.downloader_tab import compact_episode_spec
                 what += f" (Ep {compact_episode_spec(missing[1])})"
-            self.play.setToolTip(what)
-            self.play.setAccessibleName(what)
-            self.play.clicked.connect(lambda: (self.primary if self._watch_label
-                                               else self.download_missing).emit(self.url))
-            al.addWidget(self.play)
-        self.more = t.fluent_tool(ToolButton(icons.MORE), level=3)     # ghost: always there, quiet
-        self.more.setToolTip("Episodes, move, find openings to skip, or remove")
-        self.more.setAccessibleName("More")
-        self.more.clicked.connect(lambda: QTimer.singleShot(       # after the click, as details
-            0, lambda: self._menu(self.more.mapToGlobal(self.more.rect().bottomLeft()))))
-        al.addWidget(self.more)
-        # Play shows under the pointer or with the keyboard on the row (.w-lr:hover
-        # .w-play); hidden, it keeps its place. ⋯ always shows: it is the way to
-        # Remove, and on two screens of different scaling Qt sends no hover at all
-        # over a strip on the window's right -- where these buttons are -- so a
-        # hover-only ⋯ vanished as the pointer reached it (2026-12-09).
-        self._hover_only = [b for b in (self.play,) if b is not None]
-        for b in self._hover_only:
-            b.hide()
-            b.installEventFilter(self)
-
-    # ---- the buttons that show on hover
-    def _pointer_on(self):
-        """The pointer is over this row: by where it is, not underMouse() -- a
-        tooltip window coming up under the pointer, or an Enter Qt never sent
-        (a row built under a still pointer), would hide the buttons otherwise."""
-        from PyQt6 import sip
-        from PyQt6.QtGui import QCursor
-        if sip.isdeleted(self) or not self.isVisible():
-            return False
-        return self.rect().contains(self.mapFromGlobal(QCursor.pos()))
-
-    def _sync_acts(self):
-        from PyQt6 import sip
-        from PyQt6.QtWidgets import QApplication
-        if sip.isdeleted(self):
-            return
-        focus = QApplication.focusWidget()
-        on = (self.underMouse() or self._pointer_on()
-              or (focus is not None and (focus is self or self.isAncestorOf(focus))))
-        for b in self._hover_only:
-            if b.isHidden() == on:
-                b.setVisible(on)
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self._sync_acts()
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self._sync_acts()
-
-    def mouseMoveEvent(self, event):
-        super().mouseMoveEvent(event)
-        if self._hover_only and self._hover_only[0].isHidden():
-            self._sync_acts()
-
-    def focusInEvent(self, event):
-        super().focusInEvent(event)
-        self._sync_acts()
-
-    def focusOutEvent(self, event):
-        super().focusOutEvent(event)
-        QTimer.singleShot(0, self._sync_acts)      # once focus has landed (maybe on play)
-
-    def eventFilter(self, obj, event):
-        from PyQt6.QtCore import QEvent
-        if event.type() == QEvent.Type.FocusOut:
-            QTimer.singleShot(0, self._sync_acts)
-        return super().eventFilter(obj, event)
+            self.play = button(icons.DOWNLOAD, what,
+                               lambda: self.download_missing.emit(url), level=2)
+        self._folder = folder = wl.episodes_folder(entry, _download_dir())
+        self.folder = button(icons.FOLDER, "Open folder", lambda: open_folder(folder)) if folder else None
+        self.episodes = button(icons.LIST, "Episodes and history", lambda: self.details.emit(url))
+        self.more = button(icons.MORE, "More", lambda: self._menu(
+            self.more.mapToGlobal(self.more.rect().bottomLeft())))
+        self.more.setToolTip("Move to another list, find openings or subtitles, or remove")
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
@@ -922,50 +892,43 @@ class EntryRow(t.HoverRow):
         self._menu(event.globalPos())
 
     def _menu(self, pos):
-        status = self._status
-        menu = RoundMenu(parent=self)
-        if self._watch_label:
-            act = Action(icons.Regular.PLAY, self._watch_label)
-            act.triggered.connect(lambda: self.primary.emit(self.url))
-            menu.addAction(act)
-        if self._download_label:
-            act = Action(icons.Regular.DOWNLOAD, self._download_label)
-            act.triggered.connect(lambda: self.download_missing.emit(self.url))
-            menu.addAction(act)
-        details = Action(icons.Regular.HISTORY, "Episodes and history")
-        details.triggered.connect(lambda: self.details.emit(self.url))
-        menu.addAction(details)
-        menu.addSeparator()
+        from ui.menus import QuietMenu
+        menu = QuietMenu(parent=self)
+        # Play, the folder and the episodes are the row's own buttons.
+        if self._watch_label and self._download_label:
+            menu.add(icons.Regular.DOWNLOAD, self._download_label,
+                     lambda: self.download_missing.emit(self.url))
+            menu.addSeparator()
         for key in wl.STATUSES:
-            if key != status:
-                act = Action(icons.Regular.FORWARD, f"Move to {wl.STATUS_LABELS[key]}")
-                act.triggered.connect(lambda _c=False, k=key: self.move.emit(self.url, k))
-                menu.addAction(act)
+            if key != self._status:
+                menu.add(STATUS_ICONS[key], f"Move to {wl.STATUS_LABELS[key]}",
+                         lambda k=key: self.move.emit(self.url, k))
+        if self._folder:           # left out until there are episodes to look in
+            menu.addSeparator()
+            label, hint, enabled = openings_words(*self._openings())
+            menu.add(icons.Regular.SKIP, label, lambda: self.find_skips.emit(self.url),
+                     hint, enabled)
+            menu.add(icons.Regular.SUBTITLES, "Find Arabic subtitles",
+                     lambda: self.find_subtitles.emit(self.url))
         menu.addSeparator()
+        # Not a bin: the episodes stay on the disk.
+        menu.add(icons.Regular.REMOVE, "Remove from Library", lambda: self.remove.emit(self.url))
+        menu.exec(pos)
+
+    def _openings(self):
+        """(episodes whose opening is known, episodes on disk, looking now)."""
+        from utils.skip_times import is_queued, skip_counts
         found = total = 0
+        busy = False
         try:
-            from utils.skip_times import skip_counts
             for part in self._parts:
-                f, n = skip_counts(wl.part_folder(part, _download_dir()))
+                folder = wl.part_folder(part, _download_dir())
+                f, n = skip_counts(folder)
                 found, total = found + f, total + n
+                busy = busy or bool(folder and is_queued(folder))
         except Exception:
             pass
-        label = "Find openings to skip"
-        if total:
-            label += f"  ({found} / {total} found)"
-        skips = Action(icons.Regular.SKIP, label)
-        skips.setEnabled(total >= 1)          # under 3 episodes: from AniSkip
-        skips.triggered.connect(lambda: self.find_skips.emit(self.url))
-        menu.addAction(skips)
-        subs = Action(icons.Regular.SUBTITLES, "Find Arabic subtitles")
-        subs.setEnabled(total >= 1)
-        subs.triggered.connect(lambda: self.find_subtitles.emit(self.url))
-        menu.addAction(subs)
-        menu.addSeparator()
-        rm = Action(icons.Regular.DELETE, "Remove from Library")
-        rm.triggered.connect(lambda: self.remove.emit(self.url))
-        menu.addAction(rm)
-        menu.exec(pos)
+        return found, total, busy
 
 
 class WatchLaterWidget(QWidget):
@@ -1844,5 +1807,6 @@ class WatchLaterWidget(QWidget):
         if entry is None:
             return
         self.refresh()
-        show_undo(self.window(), f"Removed '{entry.get('title', 'anime')}' from your Library.",
+        kept = " Its episodes are still on the disk." if wl.episodes_folder(entry, _download_dir()) else ""
+        show_undo(self.window(), f"Removed '{entry.get('title', 'anime')}' from your Library.{kept}",
                   lambda: wl.restore(entry, index) and self.refresh())

@@ -12,10 +12,10 @@ stderr that doesn't exist. Code now writes one line here instead:
         log.warning("Couldn't save the cover of %s: %s", title, e)
 
 Nothing is written until setup() runs (main.py, after the old logs are
-cleared), so tests and the background watcher never touch the file. Lines
+put away), so tests and the background watcher never touch the file. Lines
 logged before it (the config loads first) are held, the last few hundred, and
-written once it runs. The file starts empty every session
-(utils/log_cleanup.py clears *.log) and is capped at MAX_BYTES, with one older
+written once it runs. The file starts empty every session (the last few
+sessions' are in logs/, utils/log_cleanup.py) and is capped at MAX_BYTES, with one older
 copy (app.log.1), so a session that goes wrong in a loop can't fill the disk.
 
 Unexpected errors -- the ones no code caught -- still go to last_errors.txt

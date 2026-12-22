@@ -33,6 +33,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 
+from core.run_outcome import corrected
 from utils.config import APP_DIR
 from utils.naming import safe_folder_name, VIDEO_EXTENSIONS
 
@@ -108,6 +109,10 @@ def _load():
             e["status"] = LATER
         if not isinstance(e.get("parts"), list):
             e["parts"] = []
+        for h in e.get("history") or []:
+            # Kept as failed before 2026-12-23, though nothing had.
+            if isinstance(h, dict) and h.get("status") == "Failed":
+                h["status"], h["notes"] = corrected(h["status"], h.get("notes"))
     return data
 
 
@@ -1376,6 +1381,18 @@ def part_folder(part, download_dir):
     if not part.get("profile") or not download_dir:
         return ""
     return os.path.join(download_dir, safe_folder_name(part["profile"]))
+
+
+def episodes_folder(entry, download_dir):
+    """The folder "Open folder" shows: the season played last when it has episodes
+    on disk, else the newest season that does. "" when nothing is downloaded."""
+    last = (entry.get("last_played") or {}).get("profile")
+    parts = list(reversed(entry.get("parts") or []))
+    for part in sorted(parts, key=lambda p: not (last and p.get("profile") == last)):
+        folder = part_folder(part, download_dir)
+        if folder and episode_files(folder):
+            return folder
+    return ""
 
 
 def next_episode(entry, download_dir):

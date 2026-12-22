@@ -582,7 +582,8 @@ class ServerFallbackTests(unittest.TestCase):
             return False
         self.assertEqual(("ep", 7), next_episode(retry, work, thread_finishes))
 
-    def run_download(self, lines_per_attempt, returncodes, on_failed=True, url="https://host.example/v.mp4"):
+    def run_download(self, lines_per_attempt, returncodes, on_failed=True, url="https://host.example/v.mp4",
+                     placed=None):
         """Drive aria2c_downloader with a fake aria2c process."""
         from unittest import mock
         import core.selenium_engine as eng
@@ -618,7 +619,7 @@ class ServerFallbackTests(unittest.TestCase):
             eng.aria2c_downloader(
                 1, url, "v.mp4", [], "ua", tmp, cancel,
                 lambda: calls.__setitem__("completed", calls["completed"] + 1),
-                None, 99, None, None,
+                None if placed is None else lambda ep, folder: placed, 99, None, None,
                 (lambda ep: calls["failed"].append(ep)) if on_failed else None)
         return calls
 
@@ -634,6 +635,16 @@ class ServerFallbackTests(unittest.TestCase):
         calls = self.run_download(ok, [0])
         self.assertEqual(1, calls["completed"])
         self.assertEqual([], calls["failed"])
+
+    def test_a_file_with_no_video_goes_to_the_next_server(self):
+        """A damaged archive counted as downloaded, with nothing in the folder."""
+        import core.selenium_engine as eng
+        done = ["[#1 421MiB/421MiB(100%) CN:16 DL:5.1MiB ETA:1s]"]
+        calls = self.run_download(done, [0], placed=False)
+        self.assertEqual(([1], 0, 1), (calls["failed"], calls["completed"], calls["popen"]))
+        self.assertIn("no video", eng.link_failures[1])
+        calls = self.run_download(done, [0], placed=True)
+        self.assertEqual(([], 1), (calls["failed"], calls["completed"]))
 
     def test_without_fallback_a_failure_still_completes(self):
         calls = self.run_download(["[#1 0B/0B CN:1 DL:0B]"], [2] * 6, on_failed=False)
