@@ -43,6 +43,11 @@ class Notifier:
         self._tray = None
         self._on_click = None     # the last notification's own action, if any
 
+    def close(self):
+        """The app is closing: take its icon out of the notification area."""
+        if self._tray is not None:
+            self._tray.hide()
+
     def _ensure_tray(self):
         if self._tray is None and QSystemTrayIcon.isSystemTrayAvailable():
             icon = self._window.windowIcon()

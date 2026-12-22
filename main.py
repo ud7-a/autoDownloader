@@ -205,6 +205,7 @@ def cleanup_old_exe():
 if __name__ == "__main__":
     # Grey anti-aliased, unhinted text instead of ClearType's fringes (ui/theme.py).
     from ui.theme import qt_args, smooth_text
+    from utils.leave import leave              # sys.exit() crashes in PyQt's clean-up
     app = QApplication(qt_args(sys.argv))
     smooth_text(app)
     _startup_mark("QApplication created")
@@ -410,7 +411,7 @@ if __name__ == "__main__":
                         forward_open_library()
                 except Exception:
                     pass
-            sys.exit(0)
+            leave(0)
 
     # Fresh logs every session, the last few sessions' kept in logs/. Placed after the instance
     # check -- a second launch that only focuses the running window must not wipe
@@ -449,7 +450,7 @@ if __name__ == "__main__":
         if app_settings.get("cloud_notify_enabled"):
             initial_commands = cloud_fetch_commands()
         if not initial_commands:
-            sys.exit(0)
+            leave(0)
     _startup_mark("remote commands checked")
 
     # Now import and instantiate the main app window
@@ -537,4 +538,4 @@ if __name__ == "__main__":
     from utils.backup import relaunch
     relaunch()                    # only after a restore was asked for
 
-    sys.exit(exit_code)
+    leave(exit_code)

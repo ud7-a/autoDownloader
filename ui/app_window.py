@@ -1712,6 +1712,8 @@ class AppWindow(FluentWindow):
         except Exception:
             pass
 
+        self.notifier.close()           # else its icon stays in the tray until pointed at
+
         # Cancel any in-flight background detection threads so they return before
         # their C++ objects are destroyed (avoids "QThread destroyed while running").
         # Cancellation is cooperative (poll flags at loop boundaries), so a bounded
@@ -1776,7 +1778,8 @@ class AppWindow(FluentWindow):
         try:
             import threading
             from ui.search_tab import shutdown_shared_driver
-            threading.Thread(target=shutdown_shared_driver, daemon=True).start()
+            from utils.leave import BROWSER_CLOSER
+            threading.Thread(target=shutdown_shared_driver, name=BROWSER_CLOSER, daemon=True).start()
         except Exception:
             pass
 
