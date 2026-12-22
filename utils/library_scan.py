@@ -357,8 +357,13 @@ def _part_from_profile(name, profile, files, watch=None, note=None):
     template = ((profile or {}).get("url") or (watch or {}).get("latest_template", "")
                 or note.get("template", ""))
     sources = {k: v for k, v in (note.get("episodes") or {}).items() if isinstance(v, dict)}
-    return {"label": "", "template": template, "max_ep": last, "first_ep": first,
+    part = {"label": "", "template": template, "max_ep": last, "first_ep": first,
             "profile": name, "watched": [], "progress": {}, "sources": sources}
+    # Made from Search: what it is on AniList. Without it a film whose website
+    # was found meanwhile was nobody's in the Watch order, and never Completed.
+    if isinstance((profile or {}).get("anilist_id"), int):
+        part["anilist_id"] = profile["anilist_id"]
+    return part
 
 
 def _match_watch(folder_name, template, watchlist):

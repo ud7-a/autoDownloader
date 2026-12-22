@@ -62,6 +62,14 @@ def episodes_words(eps):
     return "Episodes " + compact_episode_spec(eps)
 
 
+def _is_film(profile):
+    from core.film import length
+    try:
+        return bool(profile) and length(profile) is not None
+    except Exception:
+        return False
+
+
 def finished_text(report):
     """What the finished screen says about a run (the engine's run_report:
     {"profile", "episodes", "failed"}): {"heading", "detail", "note", "watch",
@@ -73,6 +81,11 @@ def finished_text(report):
     got = [e for e in episodes if e not in failed and e not in cancelled]
     title = (report or {}).get("profile") or ""
     n = len(episodes)
+    if (report or {}).get("film") and episodes:
+        return {"heading": "Film downloaded" if got else "Nothing was downloaded",
+                "detail": f"{title}." if title else "", "note": "The film failed." if failed else "",
+                "watch": "Watch the film", "retry": "Try the film again" if failed else "",
+                "got": len(got), "total": n, "failed": failed}
     if not episodes:
         return {"heading": "Download finished", "detail": "", "note": "", "watch": "Start watching",
                 "retry": "", "got": 0, "total": 0, "failed": []}
@@ -369,7 +382,8 @@ class ProgressTab(QWidget):
         if item is None:
             return                               # over: its result stays as it is
         eps, title = dq.episodes_of(item), dq.title_of(item)
-        self.run_panel.set_run(title, episodes_words(eps) if eps else "", self._covers([title])[0])
+        self._film_run = _is_film(title)
+        self.run_panel.set_run(title, "Film" if self._film_run else episodes_words(eps) if eps else "", self._covers([title])[0])
 
     # ---- settings that can change while paused ---------------------------------
     def _build_paused_panel(self, layout):
@@ -544,7 +558,7 @@ class ProgressTab(QWidget):
         layout = QHBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        title = t.label(f"Episode {ep_num}", 15, 600)
+        title = t.label("Film" if getattr(self, "_film_run", False) else f"Episode {ep_num}", 15, 600)
         title.setMinimumWidth(92)
         stats = t.Elided("Starting…", 14, 400, t.MUTED)
         stats.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -649,6 +663,7 @@ class ProgressTab(QWidget):
         report = dict(self._report)
         if failed and not report.get("failed"):
             report["failed"] = list(failed)
+        report.setdefault("film", _is_film(report.get("profile")))
         words = finished_text(report)
         self.ring.set_counts(*((words["got"], words["total"]) if words["total"] else (1, 1)))
         self.lbl_done.setText(words["heading"])

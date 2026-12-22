@@ -1,7 +1,9 @@
 """core/watch_order.py: a story's seasons, films and specials in the order to watch them."""
+import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from core import watch_order as wo
 
@@ -115,6 +117,27 @@ class OrderTests(unittest.TestCase):
         # Season 3 started, the first two watched somewhere else: 3, not 1.
         only = {i: dict(s, state="get", seen=0) if i in (1, 2, 7) else s for i, s in said.items()}
         self.assertEqual(2, wo.up_next(steps, only))
+
+    def test_marked_as_watched_without_being_in_the_library(self):
+        from utils import watch_later as wl
+        steps = [{"versions": [[entry(1)]]}, {"versions": [[entry(2)]]}, {"versions": [[entry(3, status="RELEASING")]]},
+                 {"versions": [[entry(4)]]}]
+        library = [{"url": "u", "anilist_id": 2, "parts": [{"max_ep": 12, "watched": [1]}]}]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(wl, "FILE", os.path.join(d, "wl.json")):
+            with open(wl.FILE, "w", encoding="utf-8") as f:
+                json.dump({"entries": library}, f)
+            self.assertEqual(set(), wl.seen_elsewhere())
+            wl.mark_seen_elsewhere(1)
+            wl.mark_seen_elsewhere(1)
+            self.assertEqual({1}, wl.seen_elsewhere())
+            said = wo.states(steps, library, d, elsewhere=wl.seen_elsewhere())
+            # The Library counts its own (2), and one still airing (3) isn't over.
+            self.assertEqual([("watched", False), ("get", None), ("get", None), ("get", True)],
+                             [(said[i]["state"], said[i]["mark"]) for i in (1, 2, 3, 4)])
+            self.assertEqual((True, 1), (wo.seen_step(steps[0], said), wo.up_next(steps, said)))
+            wl.mark_seen_elsewhere(1, False)
+            self.assertEqual(set(), wl.seen_elsewhere())
+            self.assertEqual(1, len(wl.entries()))                   # the Library is as it was
 
     def test_an_airing_season_watched_so_far_is_up_to_date(self):
         airing = dict(entry(2, episodes=13, status="RELEASING"), nextAiringEpisode={"episode": 13, "airingAt": 9e9})

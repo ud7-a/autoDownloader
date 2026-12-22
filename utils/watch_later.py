@@ -547,6 +547,10 @@ def resolve_profiles(profiles):
             for p in e.get("parts", []):
                 name = p.get("profile")
                 if name and name in profiles and not profiles[name].get("_transient"):
+                    known = profiles[name].get("anilist_id")
+                    if isinstance(known, int) and not (aid or e.get("anilist_id") or p.get("anilist_id")):
+                        p["anilist_id"] = known        # added before parts kept their profile's
+                        changed = True
                     continue
                 # A show no site has: its torrent profile, found by AniList id
                 # (renamed in Profile Manager, its season kept the old name).
@@ -1144,6 +1148,23 @@ def part_ident(part):
     only as a folder -- its folder."""
     t = part.get("template")
     return ("t", _part_key(t)) if t else ("f", safe_folder_name(part.get("profile") or "").lower())
+
+
+def seen_elsewhere():
+    """AniList ids of the seasons, films and specials marked as watched in a Watch
+    order without being in the Library: watched before the app, or somewhere else."""
+    with _lock:
+        ids = _load().get("seen_elsewhere")
+    return {i for i in ids if isinstance(i, int)} if isinstance(ids, list) else set()
+
+
+def mark_seen_elsewhere(anilist_id, seen=True):
+    with _lock:
+        data = _load()
+        kept = data.get("seen_elsewhere")
+        ids = {i for i in kept if isinstance(i, int)} if isinstance(kept, list) else set()
+        data["seen_elsewhere"] = sorted(ids | {int(anilist_id)} if seen else ids - {int(anilist_id)})
+        _save(data)
 
 
 def _part_of(e, part_index, ident=None):

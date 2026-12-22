@@ -237,6 +237,8 @@ class ReleasePickerDialog(MessageBoxBase):
         self.rows = []
         # Said in the title and on the button: under "Choose a release for Ep 1",
         # the other chosen episodes seemed to be left out (2026-12-22).
+        from ui.progress_tab import _is_film
+        self.film = _is_film(show)
         everything = "both episodes" if len(episodes) == 2 else f"all {len(episodes)} episodes"
         if self.several:
             from ui.progress_tab import episodes_words
@@ -245,8 +247,8 @@ class ReleasePickerDialog(MessageBoxBase):
                     f"another release{' or the website' if website_backup else ''}. "
                     "Times and sizes are for one episode.")
         else:
-            title = f"Choose a release for Ep {ep}"
-            text = (f"{show}. The next episodes come from the same group, in the same quality"
+            title = f"Choose a release for {'the film' if self.film else f'Ep {ep}'}"
+            text = (f"{show}." if self.film else f"{show}. The next episodes come from the same group, in the same quality"
                     + ("; any no torrent has come from the website." if website_backup else "."))
         self.title = SubtitleLabel(title)
         self.viewLayout.addWidget(self.title)
@@ -287,7 +289,7 @@ class ReleasePickerDialog(MessageBoxBase):
         state.setContentsMargins(0, 8, 0, 8)
         self.ring = IndeterminateProgressRing()
         self.ring.setFixedSize(22, 22)
-        self.state_text = BodyLabel(f"Looking for Ep {ep} on SeaDex, Nyaa and Torrentio...")
+        self.state_text = BodyLabel(f"Looking for {'the film' if self.film else f'Ep {ep}'} on SeaDex, Nyaa and Torrentio...")
         self.state_text.setWordWrap(True)
         self.retry = PushButton(icons.Regular.REFRESH, "Try again")
         self.retry.hide()

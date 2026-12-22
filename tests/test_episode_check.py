@@ -275,7 +275,7 @@ class EngineTests(StateCase):
                                         self.RELEASES)
         self.assertEqual([], failed)
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "Show", "Show Ep9.mkv")))
-        self.assertEqual(os.path.join(self.tmp, ec.ASIDE, "Show", "a" * 40 + ".mkv"), doubt["path"])
+        self.assertEqual(os.path.join(self.tmp, ec.ASIDE, "Show", "a" * 8 + ".mkv"), doubt["path"])
         self.assertTrue(os.path.exists(doubt["path"]))
         self.assertEqual(["a" * 40], ec.known_wrong("Show", 9))
         # The next download of this episode doesn't take it again.

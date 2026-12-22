@@ -64,7 +64,8 @@ class LookupThread(QThread):
             record = anime_news.load()["shows"].get(self.entry.get("url"))
             with config_lock:
                 profiles = dict(sites_data)
-            answer = (self._resolve or ns.resolve)(self.entry, record, profiles, wl.entries())
+            answer = (self._resolve or ns.resolve)(self.entry, record, profiles, wl.entries(),
+                                                        elsewhere=wl.seen_elsewhere())
         except Exception as e:
             self.failed.emit(self.entry, str(e))
             return

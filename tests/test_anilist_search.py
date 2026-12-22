@@ -630,6 +630,9 @@ class TorrentOnly(unittest.TestCase):
 
     def test_the_torrent_search_uses_anilists_names(self):
         from core import torrent
+        nobody = mock.patch("core.right_show.show_of", return_value=None)      # Kitsu isn't asked who it is
+        nobody.start()
+        self.addCleanup(nobody.stop)
         self.profiles["Show X"] = {"url": "", "torrent_names": ["Show X?", "Show X EN"]}
         with mock.patch("utils.watch_later.entries", return_value=[]):
             self.assertEqual((["Show X", "Show X?", "Show X EN"], 1), torrent.show_names("Show X"))

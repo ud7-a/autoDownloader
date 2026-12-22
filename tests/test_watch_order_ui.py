@@ -1,5 +1,6 @@
 """ui/watch_order.py: what the window's buttons do, and the choice of a story told twice."""
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -60,6 +61,18 @@ class WatchOrderTests(unittest.TestCase):
         self.assertEqual((True, False), (series.lines[0].button.isHidden(), film.lines[0].button.isHidden()))
         film.lines[0].button.click()
         self.assertEqual(2, dlg.chosen[0]["id"])
+
+    def test_marking_a_season_watched_and_taking_it_back(self):
+        from utils import watch_later as wl
+        steps = [{"versions": [[entry(i)]], "before": None} for i in (1, 2)]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(wl, "FILE", os.path.join(d, "wl.json")):
+            dlg, threads = self.dialog()
+            threads[0].found.emit(steps, wo.states(steps, [], ""))
+            dlg.rows[0].lines[0].mark.click()
+            self.assertEqual(({1}, "Watch order, 1 of 2 watched"), (wl.seen_elsewhere(), dlg.lead.text()))
+            self.assertIsNone(dlg.rows[0].lines[0].button)           # "Watched", no Download
+            dlg.rows[0].lines[0].mark.click()
+            self.assertEqual((set(), "Watch order, 0 of 2 watched"), (wl.seen_elsewhere(), dlg.lead.text()))
 
     def test_the_version_already_started_is_chosen(self):
         from ui.watch_order import Versions

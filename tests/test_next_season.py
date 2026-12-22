@@ -87,6 +87,10 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(2, self.resolve(records, library=[film])["media"]["id"])
         film["parts"][0]["watched"] = []
         self.assertEqual(ns.HAVE, self.resolve(records, library=[film])["kind"])
+        # Marked as watched in the Watch order: the season after it too.
+        fake = Fake(records)
+        self.assertEqual(2, ns.resolve({"url": "u", "title": "Show", "anilist_id": 1, "parts": [{"label": ""}]}, None, {},
+                                       [], media_of=fake, full_media=fake, gap=0, elsewhere={5})["media"]["id"])
         # The film finished in its turn leads on.
         entry = {"url": "f", "title": "Show 5", "anilist_id": 5, "parts": [{"label": ""}]}
         self.assertEqual(2, self.resolve(records, entry=entry)["media"]["id"])

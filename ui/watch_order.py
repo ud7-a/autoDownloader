@@ -77,7 +77,7 @@ class OrderThread(QThread):
             if steps is None:
                 self.failed.emit("unknown")
                 return
-            said = wo.states(steps, wl.entries(), self.download_dir, self.running)
+            said = wo.states(steps, wl.entries(), self.download_dir, self.running, wl.seen_elsewhere())
         except Exception as e:
             self.failed.emit(str(e) or type(e).__name__)
             return
@@ -138,10 +138,12 @@ class RadioMark(QAbstractButton):
 class EntryLine(QWidget):
     """One season, film or special: poster, name, what it is, its button."""
     act = pyqtSignal(dict, dict)          # the AniList entry, its state
+    marked = pyqtSignal(dict, bool)       # the AniList entry, watched or not
 
-    def __init__(self, m, said=None, note="", newer=False, main=False, parent=None):
+    def __init__(self, m, said=None, note="", newer=False, main=False, raised=False, parent=None):
         super().__init__(parent)
         self.media, self.said, self.url = m, said, cover_url(m)
+        self._raised = raised                 # on a RAISED2 box, where a RAISED2 button can't be seen
         self.setStyleSheet("background: transparent;")
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -174,8 +176,24 @@ class EntryLine(QWidget):
         row.addLayout(words, 1)
         self.button = None
         self.action = self._action(main) if said else None
-        if self.action is not None:
-            row.addWidget(self.action, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.mark = self._mark_button() if said and said.get("mark") is not None else None
+        # "Watched" with its undo after it; Download last, where every row's button is.
+        both = [self.mark, self.action] if self.mark is not None and said["mark"] else [self.action, self.mark]
+        for w in filter(None, both):
+            row.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
+            if w is both[0] and both[1] is not None:
+                row.addSpacing(-8)                       # one group: 8 px apart
+
+    def _mark_button(self):
+        """Seen somewhere else, or before the app: say so here, or take it back."""
+        to_watched = self.said["mark"]
+        btn = ToolButton(icons.Regular.CHECK if to_watched else icons.Regular.RESET)
+        t.fluent_tool(btn, level=0 if not to_watched else 4 if self._raised else 2)
+        words = "Mark as watched" if to_watched else "Mark as not watched"
+        btn.setToolTip(words)
+        btn.setAccessibleName(f"{words}: {title_of(self.media)}")
+        btn.clicked.connect(lambda: self.marked.emit(self.media, to_watched))
+        return btn
 
     def _action(self, main):
         state, m = self.said["state"], self.media
@@ -228,7 +246,8 @@ class Version(QFrame):
         row.addWidget(self.mark)
         col = QVBoxLayout()
         col.setSpacing(10)
-        self.lines = [EntryLine(m, said and said[m["id"]], newer=newer and i == 0, main=main and i == 0)
+        self.lines = [EntryLine(m, said and said[m["id"]], newer=newer and i == 0, main=main and i == 0,
+                                raised=level == "RAISED2")
                       for i, m in enumerate(entries)]
         for line in self.lines:
             col.addWidget(line)
@@ -244,8 +263,8 @@ class Version(QFrame):
     def _show(self, *_):
         self.setStyleSheet(self._qss())
         for line in self.lines:
-            if line.button is not None:
-                t.set_shown(line.button, self.mark.isChecked())
+            for button in filter(None, (line.button, line.mark)):
+                t.set_shown(button, self.mark.isChecked())
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
@@ -323,6 +342,8 @@ class WatchOrderDialog(MessageBoxBase):
     def __init__(self, entry, download_dir, parent=None, running=(), thread=None):
         super().__init__(parent)
         self.entry, self.chosen, self.rows = entry, None, []
+        self.download_dir, self.running = download_dir, set(running)
+        self.steps = []
         self._make = thread or (lambda: OrderThread(entry, download_dir, running))
         self._thread = None
         self.buttonGroup.hide()
@@ -388,21 +409,27 @@ class WatchOrderDialog(MessageBoxBase):
             self._message("This is the whole story",
                           "AniList lists no other season, film or special that continues it.")
             return
+        self.steps, first = steps, not self.steps
+        at = self.scroll.verticalScrollBar().value()
         nxt = wo.up_next(steps, said)
         done = sum(wo.seen_step(s, said) for s in steps)
         self.lead.setText(f"Watch order, {done} of {len(steps)} watched")
         col = self._host()
+        self.rows = []
         for i, step in enumerate(steps):
             row = StepRow(i + 1, step, said, i == nxt)
             for line in row.lines:
                 line.act.connect(self._chose)
+                line.marked.connect(self._mark)
             self.rows.append(row)
             col.addWidget(row)
         col.addStretch(1)
         for url, image in list(_COVERS.items()):
             self.set_cover(url, image)
-        if nxt:                                          # the next one in view, the one before it above
-            from PyQt6.QtCore import QTimer
+        from PyQt6.QtCore import QTimer
+        if not first:                                    # a mark changed: stay where the click was
+            QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(at))
+        elif nxt:                                        # the next one in view, the one before it above
             QTimer.singleShot(0, lambda: self._bring(self.rows[nxt - 1]) if self.rows else None)
 
     def _bring(self, row):
@@ -434,6 +461,12 @@ class WatchOrderDialog(MessageBoxBase):
                     line.set_cover(image)
 
     # ---- what is done
+    def _mark(self, media, watched):
+        from utils import watch_later as wl
+        wl.mark_seen_elsewhere(media["id"], watched)
+        self.show_steps(self.steps, wo.states(self.steps, wl.entries(), self.download_dir, self.running,
+                                              wl.seen_elsewhere()))
+
     def _chose(self, media, said):
         self.chosen = (media, said)
         self.accept()

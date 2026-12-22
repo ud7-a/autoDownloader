@@ -17,6 +17,8 @@ See [the release guide](docs/RELEASING.md).
 - **Watch order** in a show's "…" menu, in the Library and the Watchlist, lists
   its seasons, films and specials in order. Each has its button: Watch,
   Continue or Download.
+- Watched a season before the app, or somewhere else? The check button marks it
+  as watched, and the button beside "Watched" takes the mark off.
 - Only what continues the main story is listed (AniList's sequels and
   prequels). Side stories and recap films are left out.
 - A story told twice, such as Mugen Train (a film and 7 episodes), is one step:
@@ -25,6 +27,13 @@ See [the release guide](docs/RELEASING.md).
   season after it.
 - Fixed: downloading a film from a torrent could bring an episode of its series
   instead. Films are now looked for as films, with their own Arabic subtitles.
+- A film in the Downloader shows its length and where it stands, with no
+  episodes to choose.
+- Fixed: a downloaded film counts in Watch order, and moves to Completed once
+  watched, also when its website was found meanwhile.
+- Fixed: a torrent with long file names stopped at once, and the app said
+  nobody was sharing it. Its temporary folder is shorter now, and when Windows
+  still can't create the files, the app says so.
 
 ### 🧾 Failed downloads say why, and your data is backed up
 <!-- app: The Library's history says why a download failed, and Settings > Help can restore your data from the last 7 days. -->

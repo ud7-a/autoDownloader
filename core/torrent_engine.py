@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from core import episode_check, release_names
+from core import episode_check, film, release_names
 from core import selenium_engine as se
 from core import torrent
 from core.run_outcome import UNEXPECTED, UNKNOWN, outcome
@@ -155,7 +155,16 @@ def _by_value(d):
 _reached = {}
 
 
+# aria2's codes for a file or folder it couldn't make: a path over Windows' 260
+# characters, a full drive, a folder it may not write to.
+_CANT_WRITE = re.compile(r"errorCode=1[5-8]\b")
+_unwritten = set()           # episodes whose last torrent ended that way
+
+
 def _unfinished_words(ep):
+    if ep in _unwritten:
+        return ("its files couldn't be created in the download folder. Their names may be too long for it: "
+                "a folder with a shorter path helps")
     pct = _reached.get(ep)
     return ("nobody was sharing it (no seeders)" if pct is None
             else f"the torrent stopped at {pct}%, nobody was sending the rest")
@@ -183,6 +192,7 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
     (too_slow()); True stops it (False returned) for a better-seeded release."""
     slow_checked = False
     _reached[ep] = None
+    _unwritten.discard(ep)
     while not _stopped(task_id, ep):
         if se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
             signals.update_active_download.emit(ep, "⏸ Paused")
@@ -201,6 +211,8 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
                 if _stopped(task_id, ep) or se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
                     interrupted = True
                     break
+                if _CANT_WRITE.search(line):
+                    _unwritten.add(ep)
                 m = se._ARIA_PROGRESS_RE.search(line)
                 if m:
                     pct = int(m.group(3))
@@ -330,6 +342,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     names, season = torrent.show_names(site_key)
     plan, aside, unchecked = episode_check.Plan(episodes_list), [], []
     subs_from = {}
+    is_film = film.length(site_key) is not None
     status = lambda text, color="#ffffff": signals.update_status.emit(f"Status: {text}", color)  # noqa: E731
     try:
         if not os.path.exists(ARIA2C_PATH):
@@ -342,13 +355,15 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
         for ep in episodes_list:
             if se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id:
                 break
+            named, what = ("The film", "film") if is_film else (f"Ep {ep}", "episode")
             se.ep_pause_events.setdefault(ep, threading.Event())
             se.ep_cancel_events.setdefault(ep, threading.Event())
             signals.add_active_download.emit(ep)
             signals.update_active_download.emit(ep, "🔎 Looking on Nyaa and Torrentio...")
-            status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
+            status(f"Looking for {'the film' if is_film else named} on Nyaa and Torrentio...")
             tried, release, video, temp_dir = [], None, None, None
             wrong, found = episode_check.known_wrong(site_key, ep), None
+            _unwritten.discard(ep)
             why = "no torrent was found"
             # A dead torrent (no peers, never gets its metadata) gives way to the
             # next-best release, up to RELEASE_TRIES of them.
@@ -366,8 +381,11 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 # No Arabic in the release and none on SubDL yet: the episode's
                 # English subtitles are machine-translated after the download
                 # (ensure_arabic), so the torrent is taken either way.
-                status(f"Ep {ep}: {release_names.status_words(release)}", "#2ecc71")
-                temp_dir = os.path.join(temp_root, release["hash"] or f"ep{ep}")
+                status(f"{named}: {release_names.status_words(release)}", "#2ecc71")
+                # Eight characters of the hash: all forty, and a pack's folder and
+                # file names after them, passed Windows' 260 (Violet Evergarden's
+                # film: aria2 stopped at once, "no seeders").
+                temp_dir = os.path.join(temp_root, (release["hash"] or f"ep{ep}")[:8])
                 os.makedirs(temp_dir, exist_ok=True)
                 try:
                     file_index = release.get("file_index")
@@ -390,12 +408,12 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     if not ok:
                         why = _unfinished_words(ep)
                 except (torrent.TorrentError, OSError, KeyError) as e:
-                    status(f"❌ Ep {ep}: {e}", "#e74c3c")
+                    status(f"❌ {named}: {e}", "#e74c3c")
                     why = str(e) or UNKNOWN
                     ok = False
                 video = video_in(temp_dir, release.get("filename")) if ok else None
                 if video:
-                    signals.update_active_download.emit(ep, "🔎 Checking that it's the right episode...")
+                    signals.update_active_download.emit(ep, f"🔎 Checking that it's the right {what}...")
                     found = _check_file(plan, video, names, season, ep, release, get, site_key, folder)
                     if found.verdict != episode_check.WRONG:
                         break
@@ -409,7 +427,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     video = None
                     why = "the releases found were another episode"
                     aside.append(ep)
-                    status(f"Ep {ep}: not the right episode, {found.why}. Trying another release.", "#f39c12")
+                    status(f"{named}: not the right {what}, {found.why}. Trying another release.", "#f39c12")
                     signals.episode_doubted.emit({"profile": site_key, "ep": ep, "why": found.why,
                                                   "path": kept, "aside": True})
                     if temp_dir:
@@ -426,7 +444,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     reasons[ep] = why
                     _log.warning("%s Ep %s failed: %s (releases tried: %d)", site_key, ep, why, len(tried))
                     signals.update_active_download.emit(
-                        ep, "❌ No torrent found for this episode." if not tried
+                        ep, f"❌ No torrent found for this {what}." if not tried
                         else "❌ The releases found were another episode." if ep in aside
                         else "❌ The torrent didn't finish.")
                 signals.remove_active_download.emit(ep)
@@ -439,7 +457,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 # The old file open in mpv (re-downloading what's being watched),
                 # or the drive gone: this episode fails, not the whole run (2026-12-09).
                 shutil.rmtree(temp_dir, ignore_errors=True)
-                status(f"❌ Ep {ep}: couldn't save it ({e.strerror or e})", "#e74c3c")
+                status(f"❌ {named}: couldn't save it ({e.strerror or e})", "#e74c3c")
                 failed.append(ep)
                 reasons[ep] = f"it couldn't be saved ({e.strerror or e})"
                 _log.warning("%s Ep %s couldn't be saved: %s", site_key, ep, e)
@@ -453,7 +471,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                 from core import animetosho
                 subs_from[ep] = arabic_subs.ensure_arabic(
                     target, names, season, ep, subdl_key, deepl_key, release["group"],
-                    status=lambda text: status(f"Ep {ep}: {text}"), gemini_key=gemini_key, machine=machine,
+                    status=lambda text: status(f"{named}: {text}"), gemini_key=gemini_key, machine=machine,
                     # The releases seen with Arabic beside this one first (one
                     # picked by hand without it, say), by hash; then the show's.
                     borrow=lambda: animetosho.arabic_subtitles(names, season, ep, get,
@@ -488,7 +506,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             if not done:
                 status("❌ No episode could be downloaded.", "#e74c3c")
             else:
-                status(f"🎉 Done. {subtitle_summary(subs_from)} {check_summary(aside, unchecked)}".rstrip(), "#2ecc71")
+                said = f"🎉 Done. {subtitle_summary(subs_from)} {check_summary(aside, unchecked)}".rstrip()
+                status(said.replace("Ep 1", "the film") if is_film else said, "#2ecc71")
                 _finish_alerts(site_key, failed, webhook_url, selected_sound, volume)
     except Exception:
         status("❌ The download stopped on an unexpected error. What happened is in app.log (Settings > Help).", "#e74c3c")

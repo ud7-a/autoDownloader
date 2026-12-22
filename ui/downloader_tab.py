@@ -311,8 +311,16 @@ class DownloaderWidget(QWidget):
         from ui.episode_bar import EpisodeBar
         self.ep_bar = EpisodeBar()
         self.ep_bar.range_picked.connect(self._on_bar_picked)
-        sheet.addSpacing(26)
-        sheet.addWidget(self.ep_bar)
+        # All that is about episodes, in one box: a film has none (_look_if_film).
+        self._film = None                    # its minutes (0: not known), or None
+        self.episode_part = QWidget()
+        self.episode_part.setStyleSheet("background: transparent;")
+        about_episodes = QVBoxLayout(self.episode_part)
+        about_episodes.setContentsMargins(0, 0, 0, 0)
+        about_episodes.setSpacing(0)
+        sheet.addWidget(self.episode_part)
+        about_episodes.addSpacing(26)
+        about_episodes.addWidget(self.ep_bar)
 
         # Source first (it decides what Start does), then which episodes.
         self._build_source_options(main_layout)
@@ -458,15 +466,15 @@ class DownloaderWidget(QWidget):
         # controls in one column beside it, then the action under both.
         indent = EpisodeRangePicker.LABEL_W + EpisodeRangePicker.ROW_SPACING
         self.ep_picker.changed.connect(self._refresh_bar_selection)
-        sheet.addSpacing(22)
-        sheet.addWidget(self.ep_picker)
+        about_episodes.addSpacing(22)
+        about_episodes.addWidget(self.ep_picker)
         # The filler switch narrows the episodes, so it sits under the ranges.
         filler_row = QHBoxLayout()
         filler_row.setContentsMargins(indent, 0, 0, 0)
         filler_row.addWidget(self.chk_skip_filler)
         filler_row.addStretch(1)
-        sheet.addSpacing(6)
-        sheet.addLayout(filler_row)
+        about_episodes.addSpacing(6)
+        about_episodes.addLayout(filler_row)
 
         # Where they go: the folder as a field, its Change button beside it (the
         # folder itself is a setting: Settings > Downloads). Shortened in the
@@ -593,10 +601,35 @@ class DownloaderWidget(QWidget):
                 return entry
         return None
 
+    def _look_if_film(self, profile):
+        """A profile for one film: no episodes to choose, so none are shown."""
+        from core import film
+        try:
+            self._film = film.length(profile) if profile else None
+        except Exception:
+            _log.exception("The Downloader couldn't tell whether %s is a film", profile)
+            self._film = None
+        if hasattr(self, "episode_part"):
+            t.set_shown(self.episode_part, self._film is None)
+
+    def _film_words(self, profile):
+        """"Film, 2 h 20 min. Downloaded, not watched yet."."""
+        from core.watch_order import kind_words
+        from ui import episode_bar as eb
+        from ui.downloader_overview import library_part
+        _ep, kind, percent = next((e for e in self._bar_episodes(profile) if e[0] == 1), (1, eb.MISSING, 0))
+        stands = {eb.DOWNLOADING: f"Downloading, {percent}%", eb.WATCHED: "Watched",
+                  eb.READY: "Downloaded, not watched yet", eb.FAILED: "The last download failed"}.get(kind)
+        if stands is None:
+            stands = ("Not downloaded" if library_part(profile)[0] else
+                      "Not in your Library yet. It's added after the first download")
+        return f"{kind_words({'format': 'MOVIE', 'episodes': 1, 'duration': self._film})}. {stands}."
+
     def _refresh_overview(self):
         if not hasattr(self, "overview"):
             return                       # on_site_select runs before it is built
         profile = self._current_profile()
+        self._look_if_film(profile)
         try:
             watch = self._watch_entry(profile) or {}
             self.overview.set_profile(profile, self.txt_dir.text(),
@@ -834,6 +867,8 @@ class DownloaderWidget(QWidget):
         if not profile:
             return
         try:
+            if self._film is not None:
+                self.overview.show_film(self._film_words(profile))
             self.ep_bar.set_episodes(self._bar_episodes(profile))
         except Exception:
             _log.exception("The Downloader couldn't read %s's episodes from the Library", profile)
@@ -1296,12 +1331,12 @@ class DownloaderWidget(QWidget):
                     self.btn_start.setEnabled(False)
                 return
             extra = f" ({skipped} filler skipped)" if skipped else ""
-            self.lbl_ep_feedback.setText(episodes_phrase(eps) + extra)
+            self.lbl_ep_feedback.setText("The film" if self._film is not None else episodes_phrase(eps) + extra)
             self._feedback_style(t.TEXT)
             limits = self.ep_picker.limits()
             self.lbl_ep_feedback.setToolTip(
                 f"This anime has episodes {limits[0]} to {limits[1]}. Newer ones show up after a "
-                f"Watchlist check or loading it from Search again." if limits else "")
+                f"Watchlist check or loading it from Search again." if limits and self._film is None else "")
         # Only touch the button while idle -- during a task the picker is disabled,
         # and during a connection check we must not re-enable Start under the checker.
         if self.ep_picker.isEnabled() and not self._checking:
@@ -1428,6 +1463,7 @@ class DownloaderWidget(QWidget):
         super().hideEvent(event)
 
     def on_site_select(self, text):
+        self._look_if_film(text if text in sites_data else "")
         with config_lock:
             if text in sites_data: 
                 self.lbl_url.setText(unquote(sites_data[text].get("url", "")))
@@ -1441,7 +1477,7 @@ class DownloaderWidget(QWidget):
                         spec = s if s == e else f"{s}-{e}"
                 if hasattr(self, 'txt_dir'):
                     spec = opening_spec(spec, library_missing(text, self.txt_dir.text()))
-                spec = spec or "1"
+                spec = "1" if self._film is not None else spec or "1"
                 if hasattr(self, 'ep_picker'):
                     self.ep_picker.blockSignals(True)
                     # Profiles made from Search know the site's first/last episode;

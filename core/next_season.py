@@ -92,8 +92,11 @@ def already_have(anilist_id, profiles, library):
                for e in library or ())
 
 
-def watched(anilist_id, library):
-    """Is every episode of this one watched, in the Library?"""
+def watched(anilist_id, library, elsewhere=()):
+    """Is every episode of this one watched: in the Library, or marked so in a
+    Watch order (elsewhere: watch_later.seen_elsewhere)?"""
+    if anilist_id in elsewhere:
+        return True
     from core.anilist_search import anilist_of
     from utils.watch_later import all_watched
     for e in library or ():
@@ -126,7 +129,7 @@ def _story(media_of, gap):
 
 
 def resolve(entry, record=None, profiles=None, library=(), media_of=None, full_media=None,
-            gap=REQUEST_GAP):
+            gap=REQUEST_GAP, elsewhere=()):
     """{"kind": OUT / NOT_OUT / HAVE, "after": the finished season's id or None,
     "media": what comes next (full_media's record, with its cover) when out,
     "episodes": how many are out (None: some, AniList doesn't say how many),
@@ -147,7 +150,7 @@ def resolve(entry, record=None, profiles=None, library=(), media_of=None, full_m
                    "before": None, "coming": None}
         for step in steps:
             versions = step["versions"]
-            if any(all(watched(m["id"], library) for m in v) for v in versions):
+            if any(all(watched(m["id"], library, elsewhere) for m in v) for v in versions):
                 continue
             if any(already_have(m["id"], profiles, library) for v in versions for m in v):
                 return dict(nothing, kind=HAVE)

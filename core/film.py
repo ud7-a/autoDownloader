@@ -134,6 +134,28 @@ def is_one(names):
         return False
 
 
+def length(profile):
+    """How many minutes the film a Downloader profile is for lasts (0: not known),
+    or None when it isn't for one film. Reads what is kept, asks nobody: the
+    Downloader asks this as it is drawn."""
+    from core import right_show
+    from utils import config, watch_later
+    data = config.sites_data.get(profile)
+    data = data if isinstance(data, dict) else {}
+    aid = data.get("anilist_id") or next(
+        (p.get("anilist_id") for e in watch_later.entries() for p in e.get("parts") or []
+         if p.get("profile") == profile), None)
+    kept = right_show.kept_media(aid) if aid else None
+    if kept:
+        return (kept.get("duration") or 0) if is_single(kept) else None
+    return data.get("film")
+
+
+def is_single(media):
+    """Is this AniList record one film (not a run of them under one entry)?"""
+    return media.get("format") == FORMAT and (media.get("episodes") or 1) == 1
+
+
 def _on_torrentio(names, get):
     from core import right_show, torrentio
     aid = right_show.id_of(names)

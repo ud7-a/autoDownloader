@@ -1394,6 +1394,37 @@ class DesignADownloaderTests(unittest.TestCase):
         self.assertEqual("8 episodes: 1 to 5, 8, 9 and 12", episodes_phrase([1, 2, 3, 4, 5, 8, 9, 12]))
         self.assertEqual("No episodes chosen", episodes_phrase([]))
 
+    def test_a_film_has_no_episodes_to_choose(self):
+        from unittest import mock
+        import ui.downloader_tab as dt
+        from ui.progress_tab import finished_text
+        from ui.search_tab import created_words
+        from utils import config
+        film = {"url": "", "torrent_names": ["Film"], "film": 140, "last_episodes": "1"}
+        series = {"url": "", "torrent_names": ["Series"], "last_episodes": "2-3"}
+        with mock.patch.dict(config.sites_data, {"Film": film, "Series": series}, clear=True), \
+                mock.patch.object(dt, "save_config", lambda: None):
+            w = dt.DownloaderWidget()
+            w._save_timer.stop()
+            self.addCleanup(w.deleteLater)
+            w.combo_site.setCurrentText("Series")
+            w.on_site_select("Series")
+            self.assertFalse(w.episode_part.isHidden())
+            w.combo_site.setCurrentText("Film")
+            w.on_site_select("Film")
+            self.assertTrue(w.episode_part.isHidden())
+            self.assertEqual("The film", w.lbl_ep_feedback.text())
+            self.assertEqual([1], w.selected_episodes()[0])
+            self.assertTrue(w.overview.details.text().startswith("Film, 2 h 20 min. "))
+            w._live, w._live_profile = {1: 40}, "Film"
+            w._refresh_bar()
+            self.assertEqual("Film, 2 h 20 min. Downloading, 40%.", w.overview.details.text())
+        done = finished_text({"profile": "Film", "episodes": [1], "failed": [], "film": True})
+        self.assertEqual(("Film downloaded", "Film.", "Watch the film"), (done["heading"], done["detail"], done["watch"]))
+        self.assertEqual("Try the film again", finished_text({"episodes": [1], "failed": [1], "film": True})["retry"])
+        self.assertEqual(["'A' created with 1 episode.", "'A' created with 12 episodes.", "'A' is ready to download."],
+                         [created_words("A", 1), created_words("A", 12), created_words("A", 1, True)])
+
     def test_meta_line_has_no_middle_dots(self):
         from ui.downloader_overview import meta_line
         self.assertEqual("New episode every Sunday. 8 of 12 episodes downloaded, 5 watched.",

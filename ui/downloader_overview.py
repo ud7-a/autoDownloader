@@ -133,6 +133,12 @@ class AnimeOverview(QWidget):
         else:
             self.btn_missing.hide()
 
+    def show_film(self, words):
+        """The profile is for one film: what it is and where it stands, in place
+        of episode counts."""
+        self.details.setText(words)
+        self.btn_missing.hide()
+
     def _show_poster(self):
         """The poster made for this screen's pixels (ui/sharp_cover.py)."""
         from ui.sharp_cover import cover_or_placeholder

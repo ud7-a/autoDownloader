@@ -208,12 +208,29 @@ def give_site_to_torrent_profile(name, template, domain, max_ep=None, first_ep=1
     return True
 
 
-def open_or_create_torrent_profile(name, names, anilist_id, last_ep):
+def created_words(name, count, film=False):
+    """"'Frieren' created with 28 episodes." / "'Jujutsu Kaisen 0' is ready to download."."""
+    if film:
+        return f"'{name}' is ready to download."
+    return f"'{name}' created with {count} episode{'s' if count != 1 else ''}."
+
+
+def _film_of(result):
+    """For the profile of a search result: a film's length in minutes (0: not
+    known), or None for anything else."""
+    from core.film import is_single
+    media = (result or {}).get("media") or {}
+    return (media.get("duration") or 0) if is_single(media) else None
+
+
+def open_or_create_torrent_profile(name, names, anilist_id, last_ep, film=None):
     """A profile for a show no download site has: no page, no click steps --
     the Downloader takes its episodes from torrents (core/torrent_engine.py),
     searched by `names` (AniList's titles, kept as "torrent_names"). The profile
     already made for the same AniList show is opened instead, its range widened
-    to the episodes out now. Returns (name, created, new range spec or None)."""
+    to the episodes out now. film: _film_of() its result, kept with it so the
+    Downloader shows a film (core/film.length).
+    Returns (name, created, new range spec or None)."""
     last_ep = max(1, int(last_ep or 1))
     with config_lock:
         existing = torrent_profile_for(sites_data, anilist_id)
@@ -227,6 +244,8 @@ def open_or_create_torrent_profile(name, names, anilist_id, last_ep):
                                  "anilist_id": anilist_id, "torrent_names": list(names)}
             set_episode_bounds(sites_data[final], 1, last_ep)
             found = (final, True, None)
+        if film or film is not None and "film" not in sites_data[found[0]]:
+            sites_data[found[0]]["film"] = film
     save_config()
     return found
 
@@ -2833,9 +2852,11 @@ class AnimeSearchWidget(QWidget):
         """Seeded: the show's torrent profile, now; its site in the background."""
         title = result["title"]
         name, created, new_range = open_or_create_torrent_profile(
-            title, result.get("names") or [title], result.get("id"), result.get("last_ep"))
+            title, result.get("names") or [title], result.get("id"), result.get("last_ep"), _film_of(result))
         if created:
-            msg = (f"'{name}' created with {result.get('last_ep') or 1} episode(s). Its episodes come "
+            film = _film_of(result) is not None
+            msg = (f"{created_words(name, result.get('last_ep') or 1, film)} "
+                   f"{'It comes' if film else 'Its episodes come'} "
                    f"from torrents; {self._sites()} is the backup once it's found there.")
         else:
             msg = (f"You already have a profile for this show, so '{name}' was opened instead of making "
@@ -3045,10 +3066,11 @@ class AnimeSearchWidget(QWidget):
                              "so there's nowhere to download it from yet.")
             return
         name, created, new_range = open_or_create_torrent_profile(
-            title, result.get("names") or [title], result.get("id"), result.get("last_ep"))
+            title, result.get("names") or [title], result.get("id"), result.get("last_ep"), _film_of(result))
         if created:
-            msg = (f"'{name}' created with {result.get('last_ep') or 1} episode(s). It isn't on "
-                   f"{self._sites()}, so its episodes come from torrents.")
+            film = _film_of(result) is not None
+            msg = (f"{created_words(name, result.get('last_ep') or 1, film)} It isn't on "
+                   f"{self._sites()}, so {'it comes' if film else 'its episodes come'} from torrents.")
         else:
             msg = (f"You already have a profile for this show, so '{name}' was opened instead of making "
                    f"a copy. {f'Its range was set to the new episodes: {new_range}.' if new_range else ''}"
@@ -3156,7 +3178,7 @@ class AnimeSearchWidget(QWidget):
                                 created=False)
             return existing
         created = self._create_profile(name, template, max_ep, first_ep=first_ep, anilist_id=anilist_id)
-        self._go_to_profile(created, f"'{created}' created with {max_ep} episode(s). Head to the Downloader.")
+        self._go_to_profile(created, f"{created_words(created, max_ep)} Head to the Downloader.")
         return created
 
     def _go_to_profile(self, name, msg, created=True):

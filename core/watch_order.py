@@ -276,15 +276,20 @@ WATCHED, GOING, READY, BUSY, NOT_OUT, GET = "watched", "going", "ready", "busy",
 UP_TO_DATE = "up_to_date"          # still airing, everything out so far watched
 
 
-def states(steps_, library, download_dir, running=()):
-    """{AniList id: {"state", "url", "part", "ep", "seen"}} for every entry of the
-    order. running: the AniList ids downloading now."""
+def states(steps_, library, download_dir, running=(), elsewhere=()):
+    """{AniList id: {"state", "url", "part", "ep", "seen", "mark"}} for every entry
+    of the order. running: the AniList ids downloading now; elsewhere: the ones
+    marked as watched by hand (watch_later.seen_elsewhere).
+    mark: True when it can be marked so -- all of it is out, and it isn't in the
+    Library, which counts its own episodes; False when it was, so the mark can be
+    taken off; None for the rest."""
     from core.next_season import episodes_out
     from utils import watch_later as wl
     have, out = _parts(library, steps_), {}
     for m in (m for s in steps_ for v in s["versions"] for m in v):
         entry, i = have.get(m["id"], (None, None))
-        said = {"state": GET if is_out(m) else NOT_OUT, "url": (entry or {}).get("url"), "part": i, "ep": None, "seen": 0}
+        said = {"state": GET if is_out(m) else NOT_OUT, "url": (entry or {}).get("url"), "part": i, "ep": None, "seen": 0,
+                "mark": None}
         if entry is not None and i is not None:
             part = entry["parts"][i]
             seen = {ep for ep in part.get("watched") or []}
@@ -299,6 +304,10 @@ def states(steps_, library, download_dir, running=()):
                 said["state"] = UP_TO_DATE
         if m["id"] in running and said["state"] != WATCHED:
             said["state"] = BUSY
+        elif m["id"] in elsewhere and said["state"] != WATCHED:
+            said.update(state=WATCHED, mark=False)
+        elif said["state"] == GET and i is None and m.get("status") == "FINISHED":
+            said["mark"] = True
         out[m["id"]] = said
     return out
 

@@ -97,6 +97,16 @@ class Runs(unittest.TestCase):
         def stalls(ep, *a, **k):
             te._reached[ep] = 43
             return False
+
+        def too_long(ep, _file, temp_dir, *a, **k):
+            # All forty characters of the hash took a pack's paths past Windows' 260.
+            self.assertEqual("abababab", os.path.basename(temp_dir))
+            with mock.patch.object(te.subprocess, "Popen") as popen:
+                popen.return_value.stdout = ["Exception: [util.cc:1948] errNum=2 errorCode=18 Failed to make the directory C:/x"]
+                popen.return_value.wait.return_value = 18
+                return real(ep, _file, temp_dir, *a, **k)
+        real = te.download_torrent
+        self.assertIn("a shorter path helps", self.torrents([1], lambda *a, **k: self.RELEASE, too_long)[1])
         self.assertIn("stopped at 43%", self.torrents([1], lambda *a, **k: self.RELEASE, stalls)[1])
         self.assertEqual([1], self.reports[-1]["failed"])
 

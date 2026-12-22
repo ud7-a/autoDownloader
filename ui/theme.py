@@ -580,9 +580,10 @@ def fluent(widget, make):
 def _levels(level):
     """A control's colour and its hover colour: ghost, bare until hovered (0,
     the preview's .ghost / .w-ico); on the page or a panel (1); on a list row
-    that is itself raised under the pointer (2); or ghost on such a row (3)."""
+    that is itself raised under the pointer (2); ghost on such a row (3); or on
+    a RAISED2 box (4)."""
     return {0: ("transparent", RAISED), 1: (RAISED, RAISED2),
-            3: ("transparent", RAISED2)}.get(level, (RAISED2, RAISED3))
+            3: ("transparent", RAISED2), 4: (RAISED3, RAISED3)}.get(level, (RAISED2, RAISED3))
 
 
 def fluent_button_qss(kind="normal", level=1, height=40, weight=None):

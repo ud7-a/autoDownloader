@@ -100,6 +100,33 @@ class FilmTests(unittest.TestCase):
             kept.return_value = dict(JJK, episodes=24)                   # more of it than is known here
             self.assertFalse(wl.is_finished(entry, None, None))
 
+    def test_a_downloaded_film_keeps_its_anilist_id(self):
+        import os
+        import tempfile
+        from core import next_season
+        from utils import library_scan, watch_later as wl
+        profile = {"url": "https://witanime.site/watch/movie/zero", "anilist_id": 131573, "episode_bounds": [1, 1]}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(wl, "FILE", os.path.join(d, "wl.json")):
+            entry = library_scan.entry_for_profile("Zero", profile, d, [])
+            self.assertEqual(131573, next_season.own_id(entry))
+            del entry["parts"][0]["anilist_id"]                       # one added by an older version
+            wl.add_imported([entry])
+            self.assertTrue(wl.resolve_profiles({"Zero": profile}))
+            self.assertEqual(131573, next_season.own_id(wl.entries()[0]))
+            self.assertFalse(wl.resolve_profiles({"Zero": profile}))
+
+    def test_a_profile_for_one_film(self):
+        from utils import config
+        profiles = {"Zero": {"anilist_id": 131573, "film": 0}, "New": {"anilist_id": 7, "film": 95},
+                    "Show": {"anilist_id": 113415}, "Site": {"url": "https://x/{x}"}}
+        kept = {131573: dict(ZERO, duration=105), 113415: dict(JJK, duration=24)}
+        with mock.patch.dict(config.sites_data, profiles, clear=True), \
+                mock.patch.object(right_show, "kept_media", side_effect=kept.get), \
+                mock.patch("utils.watch_later.entries", return_value=[
+                    {"parts": [{"profile": "Site", "anilist_id": 131573}]}]):
+            self.assertEqual([105, 95, None, 105, None], [film.length(p) for p in ("Zero", "New", "Show", "Site", "?")])
+        self.assertFalse(film.is_single(dict(ZERO, episodes=3)))          # several films under one entry
+
     def test_the_search_never_falls_back_to_episodes_of_the_series(self):
         names = right_show.with_id(["Jujutsu Kaisen 0"], 131573)
         rss = ('<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item><title>[SubsPlease] Jujutsu Kaisen - 01 '
