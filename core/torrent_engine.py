@@ -220,8 +220,8 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
                             interrupted = slow = True
                             break
                     peers = ""
-                    if "SD:" in line:
-                        peers = "   •   " + line.split("SD:")[1].split()[0].rstrip("]") + " seeders"
+                    if "SD:" in line:             # of the seeders the release list counts
+                        peers = "   •   connected to " + line.split("SD:")[1].split()[0].rstrip("]")
                     signals.update_active_bar.emit(ep, pct)
                     signals.update_active_download.emit(
                         ep, f"🧲 {se._aria_convert_unit(m.group(4))}/s   •   {pct}% of "

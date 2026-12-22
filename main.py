@@ -433,6 +433,11 @@ if __name__ == "__main__":
         app_log.get("main").info("Version %s started on %s", _VERSION, time.strftime("%Y-%m-%d"))
     except Exception:
         pass
+    try:                                       # off the start's path: there can be hundreds
+        from utils.log_cleanup import remove_work_folders
+        threading.Thread(target=remove_work_folders, name="work-folders", daemon=True).start()
+    except Exception:
+        pass
 
     # Launched at login with --autostart: stay only if a remote download command is
     # waiting, so this one launch has to ask the cloud before showing anything. A

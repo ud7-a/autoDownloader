@@ -81,8 +81,18 @@ class QueueCase(unittest.TestCase):
         self.addCleanup(self.q.deleteLater)
 
     def settle(self, ms=60):
+        """Let the queue take its turns. A busy PC runs its timers late: longer
+        while one is due (with a busy engine there always is one)."""
         from PyQt6.QtTest import QTest
         QTest.qWait(ms)
+        self.until(lambda: self.dl.busy or not self.q._timer.isActive())
+
+    def until(self, happened, seconds=5):
+        import time
+        from PyQt6.QtTest import QTest
+        end = time.monotonic() + seconds
+        while not happened() and time.monotonic() < end:
+            QTest.qWait(5)
 
     def titles(self):
         return [self.dq.title_of(i) for i in self.q.items]
@@ -139,7 +149,7 @@ class Turns(QueueCase):
         self.dl.busy = True
         self.q.add([watch("a")])
         self.q.start_next()
-        self.settle(150)
+        self.until(lambda: self.dl.started)
         self.assertEqual(1, len(self.dl.started))
 
     def test_a_late_cancel_signal_leaves_downloads_queued_since(self):

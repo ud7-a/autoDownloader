@@ -974,15 +974,11 @@ class WatchCard(t.HoverRow):
         self.apply_entry(entry)
 
     def _menu(self, anchor):
-        from qfluentwidgets import Action, RoundMenu
-        menu = RoundMenu(parent=self)
-        check = Action(icons.Regular.REFRESH, "Check now")
-        check.triggered.connect(lambda: self.check_one.emit(self.url))
-        menu.addAction(check)
+        from ui.menus import QuietMenu
+        menu = QuietMenu(parent=self)
+        menu.add(icons.Regular.REFRESH, "Check now", lambda: self.check_one.emit(self.url))
         menu.addSeparator()
-        stop = Action(icons.Regular.DELETE, "Stop following")
-        stop.triggered.connect(lambda: self.remove_one.emit(self.url))
-        menu.addAction(stop)
+        menu.add(icons.Regular.REMOVE, "Stop following", lambda: self.remove_one.emit(self.url))
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     @property

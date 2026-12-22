@@ -52,6 +52,14 @@ See [the release guide](docs/RELEASING.md).
   website: no torrent was found").
 - After a switch, the count covers the whole download, not only the website's part.
 
+### 🔧 Small fixes
+<!-- app: Clearer seeder numbers, and no leftover temporary files. -->
+- A torrent says "connected to 6" instead of "6 seeders": it is how many of
+  the release's seeders the download uses right now, not how many there are.
+- Folders left in Windows' temporary files, when the app closed while reading an
+  episode's sound, are removed at the next start.
+- The Watchlist's "…" menu looks like the Library's.
+
 ### 📋 Buttons on each Library show
 <!-- app: Each show in the Library has its own buttons: play or download, open its folder, and its episodes. -->
 - Each show has buttons that are always in view: play or download, open the

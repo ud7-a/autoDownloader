@@ -21,6 +21,7 @@ every update's log the moment it was written.
 import os
 import re
 import shutil
+import tempfile
 import time
 
 LOGS_DIR = "logs"
@@ -60,6 +61,37 @@ def put_away_logs(app_dir, keep=KEEP_SESSIONS):
         (cleared if _put_away(path, to) else busy).append(name)
     _drop_old(os.path.join(app_dir, LOGS_DIR), keep)
     return cleared, busy
+
+
+# Folders the app works in under %TEMP%, and all that is ever in them: an episode's
+# sound (utils/intro_detect.py), frames of one (core/episode_check.py).
+_WORK = re.compile(r"aed_(skip|check)_[a-z0-9_]{8}$")
+_WORK_FILES = re.compile(r".+\.(wav|png|jpe?g)$", re.IGNORECASE)
+WORK_AGE = 3600                               # s: a younger one may be in use
+
+
+def remove_work_folders(temp_dir=None, now=None):
+    """Delete the work folders of sessions that ended in the middle of one: each
+    is removed when its work is done, but closing the app doesn't wait for that
+    (443 of them, 190 MB, by 2026-12-23). Returns how many went. Never raises."""
+    temp_dir = temp_dir or tempfile.gettempdir()
+    now = time.time() if now is None else now
+    try:
+        names = [n for n in os.listdir(temp_dir) if _WORK.match(n)]
+    except OSError:
+        return 0
+    removed = 0
+    for name in names:
+        path = os.path.join(temp_dir, name)
+        try:
+            if os.path.islink(path) or not os.path.isdir(path) or now - os.path.getmtime(path) < WORK_AGE:
+                continue
+            if all(_WORK_FILES.match(f) for _dir, _dirs, files in os.walk(path) for f in files):
+                shutil.rmtree(path, ignore_errors=True)
+                removed += not os.path.exists(path)
+        except OSError:
+            continue
+    return removed
 
 
 def _put_away(path, to):

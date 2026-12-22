@@ -610,6 +610,30 @@ sys.exit(app.exec())
         with open(error_report._path, encoding="utf-8") as f:
             self.assertIn("error 399", f.read())               # newest kept
 
+    def test_work_folders_of_ended_sessions_go(self):
+        # Closing the app while it read an episode's sound left one each time.
+        import time
+        from utils.log_cleanup import WORK_AGE, remove_work_folders
+        temp = tempfile.mkdtemp(prefix="aed_worktest_")
+        self.addCleanup(shutil.rmtree, temp, True)
+
+        def make(name, *files):
+            for f in files:
+                path = os.path.join(temp, name, f)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "wb").close()
+            os.makedirs(os.path.join(temp, name), exist_ok=True)
+        make("aed_skip_te1616ux", "a.wav")
+        make("aed_skip_empty_00")
+        make("aed_check_abcd_123", "tmpx/00000001.jpg")
+        make("aed_skip_someones", "notes.txt")                 # not only the app's work: kept
+        make("aed_skip_mine", "a.wav")                         # not a name of the app's
+        make("other", "a.wav")
+        self.assertEqual(0, remove_work_folders(temp))         # just made: may be in use
+        self.assertEqual(3, remove_work_folders(temp, time.time() + WORK_AGE + 60))
+        self.assertEqual(["aed_skip_mine", "aed_skip_someones", "other"], sorted(os.listdir(temp)))
+        self.assertEqual(0, remove_work_folders(os.path.join(temp, "gone")))
+
     def test_the_report_survives_the_clear_on_start(self):
         from utils.log_cleanup import put_away_logs
         from utils import error_report

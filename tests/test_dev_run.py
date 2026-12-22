@@ -25,9 +25,13 @@ def run_python(code, timeout=180):
     return its last stdout line parsed as JSON."""
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
     prelude = f"import sys, json; sys.path.insert(0, {ROOT!r}); sys.path.insert(0, {os.path.join(ROOT, 'tools')!r})\n"
-    res = subprocess.run([sys.executable, "-B", "-c", prelude + textwrap.dedent(code)],
-                         cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", timeout=timeout)
+    # Its own %TEMP%: the pretend download starts looking for openings, and the
+    # process ends in the middle of it.
+    with tempfile.TemporaryDirectory(prefix="aed_sandbox_", ignore_cleanup_errors=True) as temp:
+        env.update(TEMP=temp, TMP=temp)
+        res = subprocess.run([sys.executable, "-B", "-c", prelude + textwrap.dedent(code)],
+                             cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=timeout)
     if res.returncode != 0:
         raise AssertionError(f"exit {res.returncode}\n{res.stdout[-2000:]}\n{res.stderr[-4000:]}")
     return json.loads(res.stdout.strip().splitlines()[-1])

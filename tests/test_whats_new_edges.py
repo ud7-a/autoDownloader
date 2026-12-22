@@ -6,6 +6,7 @@ Run with: py -m unittest discover -s tests
 """
 
 import os
+import shutil
 import sys
 import tempfile
 import types
@@ -116,8 +117,9 @@ class ChangelogTextEdgeTests(unittest.TestCase):
 
     def test_windows_line_endings(self):
         crlf = LOG.replace("\n", "\r\n")
-        path = os.path.join(tempfile.mkdtemp(prefix="aed_crlf_"), "CHANGELOG.md")
-        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        folder = tempfile.mkdtemp(prefix="aed_crlf_")
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "CHANGELOG.md")
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(crlf)
         with mock.patch.object(self.c, "bundled_path", return_value=path):
