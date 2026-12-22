@@ -161,7 +161,7 @@ class DeleteWatchedTests(TempDirTest):
             def exec(self):
                 return True
         fake = SimpleNamespace(apply=lambda: None, _keep_all=False, url="u", window=lambda: None,
-                               accept=mock.Mock(), btn_free=mock.Mock())
+                               accept=mock.Mock(), btn_free=mock.Mock(), _film=None)
         with mock.patch.object(wlt, "MessageBox", Yes), mock.patch.object(wlt, "_settings", return_value={}), \
                 mock.patch.object(wlt, "_download_dir", return_value=self.tmp), \
                 mock.patch.object(wlt, "_announce_cleanup"), \

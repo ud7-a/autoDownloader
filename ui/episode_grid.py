@@ -36,6 +36,7 @@ class EpisodeGrid(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._captions = {}             # episode -> small second line, e.g. its site
+        self._names = {}                # episode -> what its cell says instead of the number ("Film")
         self._eps = []
         self._sel = []
         self._hover = None
@@ -63,6 +64,11 @@ class EpisodeGrid(QWidget):
     def set_captions(self, captions):
         """A small line under each episode number ({episode: text})."""
         self._captions = dict(captions or {})
+        self.update()
+
+    def set_names(self, names):
+        """Words in place of an episode's number ({episode: text})."""
+        self._names = dict(names or {})
         self.update()
 
     def episodes(self):
@@ -152,7 +158,7 @@ class EpisodeGrid(QWidget):
             if caption:
                 number = QRectF(r.left(), r.top() + 2, r.width(), r.height() * 0.55)
                 p.drawText(number, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
-                           str(self._eps[i]))
+                           self._names.get(self._eps[i], str(self._eps[i])))
                 small = QFont(self.font())
                 small.setPixelSize(10)
                 small.setStrikeOut(False)
@@ -163,7 +169,7 @@ class EpisodeGrid(QWidget):
                                                   int(line.width()))
                 p.drawText(line, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, text)
             else:
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, str(self._eps[i]))
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._names.get(self._eps[i], str(self._eps[i])))
         p.end()
 
     # ---- mouse

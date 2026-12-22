@@ -29,6 +29,8 @@ See [the release guide](docs/RELEASING.md).
   instead. Films are now looked for as films, with their own Arabic subtitles.
 - A film in the Downloader shows its length and where it stands, with no
   episodes to choose.
+- The Library calls a film a film: "Film, 2 h 20 min" and "Watch the film", not
+  "0 of 1 watched" and "Resume episode 1".
 - Fixed: a downloaded film counts in Watch order, and moves to Completed once
   watched, also when its website was found meanwhile.
 - Fixed: a torrent with long file names stopped at once, and the app said

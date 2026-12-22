@@ -119,6 +119,30 @@ class Words(unittest.TestCase):
         two = {"parts": [{"label": "Season 1"}, {"label": "Season 2"}]}
         self.assertEqual("Season 2, episode 3 is next", continue_words(two, 1, 3, "f", 0)[0])
 
+    def test_a_film_has_no_episode_words(self):
+        from core import film, right_show
+        from ui import theme as t
+        from ui.notifier import finished_message
+        from ui.watch_later_tab import continue_words, film_length, progress_words, status_line
+        from utils import watch_later as wl
+        e = {"parts": [{"anilist_id": 5, "max_ep": 1, "profile": "F"}], "status": wl.WATCHING}
+        kept = {5: {"format": "MOVIE", "episodes": 1, "duration": 140}, 6: {"format": "TV", "episodes": 12}}
+        with mock.patch.object(right_show, "kept_media", side_effect=kept.get):
+            self.assertEqual(140, film_length(e))
+            self.assertIsNone(film_length({"parts": [{"anilist_id": 6}]}))
+            self.assertIsNone(film_length({"parts": [{"anilist_id": 5}, {"anilist_id": 6}]}))
+        self.assertEqual(("Film", "Film, 1 h"), (film.words(0), film.words(60)))
+        self.assertEqual([("Film, 2 h 20 min", "Watch the film"), ("Film, 2 h 20 min, 40% watched", "Resume the film"),
+                          ("Film, 2 h 20 min, not downloaded yet", "Download the film")],
+                         [continue_words(e, 0, 1, f, p, 140) for f, p in (("f", 0), ("f", 40.0), (None, 0))])
+        self.assertEqual("Film, 2 h 20 min", progress_words(e, 0, 1, 140))
+        self.assertEqual([("Ready to watch", t.MINT), ("Watched", t.MUTED), ("Not downloaded", t.MUTED)],
+                         [status_line(e, [s], None, 140) for s in ("r", "w", "")])
+        failed = dict(e, history=[{"episodes": "1", "status": "Failed"}])
+        self.assertEqual("The film failed, try again", status_line(failed, [""], None, 140)[0])
+        self.assertEqual("F: the film is downloaded.", finished_message("F", [1], [], True)[1])
+        self.assertEqual("Download failed", finished_message("F", [1], [1], True)[0])
+
     def test_the_progress_words_and_lead(self):
         from ui.watch_later_tab import WatchLaterWidget, progress_words
         self.assertEqual("5 of 12 watched", progress_words({"parts": [{"profile": "X"}]}, 5, 12))

@@ -138,17 +138,39 @@ def length(profile):
     """How many minutes the film a Downloader profile is for lasts (0: not known),
     or None when it isn't for one film. Reads what is kept, asks nobody: the
     Downloader asks this as it is drawn."""
-    from core import right_show
     from utils import config, watch_later
     data = config.sites_data.get(profile)
     data = data if isinstance(data, dict) else {}
     aid = data.get("anilist_id") or next(
         (p.get("anilist_id") for e in watch_later.entries() for p in e.get("parts") or []
          if p.get("profile") == profile), None)
+    return _kept_length(aid, data)
+
+
+def _kept_length(aid, profile):
+    from core import right_show
     kept = right_show.kept_media(aid) if aid else None
     if kept:
         return (kept.get("duration") or 0) if is_single(kept) else None
-    return data.get("film")
+    return profile.get("film")
+
+
+def length_of(entry):
+    """length() of a Library entry: one part, and that part a film."""
+    from core import next_season
+    from utils import config
+    parts = (entry or {}).get("parts") or []
+    if len(parts) != 1:
+        return None
+    data = config.sites_data.get(parts[0].get("profile"))
+    data = data if isinstance(data, dict) else {}
+    return _kept_length(next_season.own_id(entry) or data.get("anilist_id"), data)
+
+
+def words(minutes):
+    """"Film, 2 h 20 min", or "Film" when nobody knows how long."""
+    from core.watch_order import kind_words
+    return kind_words({"format": FORMAT, "episodes": 1, "duration": minutes})
 
 
 def is_single(media):

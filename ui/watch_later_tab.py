@@ -236,6 +236,8 @@ class EntryDialog(MessageBoxBase):
         super().__init__(parent)
         self.url = entry.get("url", "")
         self._entry = entry
+        self._film = film_length(entry)
+        film = self._film is not None
         self._catch_up = catch_up         # reads mpv.net's progress log; see apply
         self._grids = []
         self._opened = {}                 # part index -> watched when the dialog opened
@@ -261,9 +263,9 @@ class EntryDialog(MessageBoxBase):
         row.addStretch(1)
         head.addLayout(row)
         self._keep_all = bool(entry.get("keep_all"))
-        self.check_keep_all = CheckBox("Keep every episode")
+        self.check_keep_all = CheckBox("Keep the film" if film else "Keep every episode")
         self.check_keep_all.setChecked(self._keep_all)
-        self.check_keep_all.setToolTip("Never delete this anime's episodes after watching "
+        self.check_keep_all.setToolTip(f"Never delete {'it' if film else "this anime's episodes"} after watching "
                                        "(Library > Free up space)")
         head.addWidget(self.check_keep_all)
         head.addStretch(1)
@@ -284,7 +286,7 @@ class EntryDialog(MessageBoxBase):
 
         parts = entry.get("parts") or []
         self.part_idents = [wl.part_ident(p) for p in parts]
-        col.addWidget(self._section("Episodes"))
+        col.addWidget(self._section(film_words(self._film) if film else "Episodes"))
         if not parts:
             col.addWidget(_muted("Episodes aren't known yet. Use Refresh episodes "
                                  "to look them up.", wrap=True))
@@ -301,9 +303,10 @@ class EntryDialog(MessageBoxBase):
             # Freed up by the app, or watched and then deleted some other way.
             cleaned = sorted(wl._done_with(part) - set(files))
             if files:
-                head.addWidget(_muted(f"Downloaded: {compact_episode_spec(sorted(files))}", 11))
+                head.addWidget(_muted("Downloaded" if film else
+                                      f"Downloaded: {compact_episode_spec(sorted(files))}", 11))
             if cleaned:
-                head.addWidget(_muted(f"Deleted after watching: "
+                head.addWidget(_muted("Deleted after watching" if film else f"Deleted after watching: "
                                       f"{compact_episode_spec(cleaned)}", 11))
             if not files and not part.get("profile"):
                 head.addWidget(_muted("Not downloaded yet — no profile until you download.", 11))
@@ -313,7 +316,8 @@ class EntryDialog(MessageBoxBase):
             if no_arabic:
                 btn_subs = PushButton(icons.Regular.SUBTITLES, "Find Arabic subtitles")
                 btn_subs.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn_subs.setToolTip(f"No human Arabic subtitles yet: Ep {compact_episode_spec(no_arabic)}. "
+                which = "" if film else f": Ep {compact_episode_spec(no_arabic)}"
+                btn_subs.setToolTip(f"No human Arabic subtitles yet{which}. "
                                     "Looks them up on SubDL, else machine-translates the English ones.")
                 btn_subs.clicked.connect(lambda _c, idx=i: (self.apply(), self.find_subtitles.emit(idx)))
                 head.addWidget(btn_subs)
@@ -325,6 +329,8 @@ class EntryDialog(MessageBoxBase):
             if eps:
                 grid = WatchedGrid()
                 grid.set_episodes(eps, part.get("watched", []))
+                if film:
+                    grid.set_names({ep: "Film" for ep in eps})
                 # Under each number: the site that episode was downloaded from.
                 from ui.search_tab import site_display_name
                 sources = wl.part_sources(part, _download_dir())
@@ -332,7 +338,8 @@ class EntryDialog(MessageBoxBase):
                                    for ep, src in sources.items() if src.get("site")})
                 col.addWidget(grid)
                 from utils.skip_times import skip_status
-                skips = skip_status(wl.part_folder(part, _download_dir()))
+                # An opening is found by comparing episodes: nothing to say of a film.
+                skips = "" if film else skip_status(wl.part_folder(part, _download_dir()))
                 if skips:
                     col.addWidget(_muted(skips, 11, wrap=True))
                 # Saved on Done (see apply), not on every click.
@@ -344,7 +351,9 @@ class EntryDialog(MessageBoxBase):
             self.lbl_next = _muted("", 12, wrap=True)
             col.addWidget(self.lbl_next)
             self._update_next()
-            col.addWidget(_muted("Click an episode to tick or untick it, then press Done. Episodes "
+            col.addWidget(_muted("Click the film to tick or untick it, then press Done. Played in mpv.net, "
+                                 "it is ticked automatically." if film else
+                                 "Click an episode to tick or untick it, then press Done. Episodes "
                                  "you play in mpv.net are ticked automatically. Under each number "
                                  "is the website it was downloaded from.", 11, wrap=True))
 
@@ -374,7 +383,7 @@ class EntryDialog(MessageBoxBase):
             line = QHBoxLayout()
             line.setSpacing(10)
             line.addWidget(_muted(h.get("date", ""), 11))
-            line.addWidget(BodyLabel(f"Ep {h.get('episodes', '')}"))
+            line.addWidget(BodyLabel("Film" if film else f"Ep {h.get('episodes', '')}"))
             st = QLabel(h.get("status", ""))
             st.setStyleSheet(f"color: {STATUS_COLORS.get(h.get('status'), '#cccccc')}; "
                              "background: transparent;")
@@ -387,7 +396,7 @@ class EntryDialog(MessageBoxBase):
         scroll.setWidget(host)
         self.viewLayout.addWidget(scroll, 1)
 
-        self.btn_refresh = PushButton(icons.Regular.REFRESH, "Refresh episodes")
+        self.btn_refresh = PushButton(icons.Regular.REFRESH, "Refresh" if film else "Refresh episodes")
         self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh.clicked.connect(self._on_refresh)
         self.buttonLayout.insertWidget(0, self.btn_refresh)
@@ -402,14 +411,16 @@ class EntryDialog(MessageBoxBase):
         size = storage.episode_bytes(found)             # with their subtitles
         self.btn_free = PushButton(icons.Regular.DELETE, f"Delete watched ({storage.size_text(size)})")
         self.btn_free.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_free.setToolTip(f"{len(found)} watched episodes are still on disk")
+        self.btn_free.setToolTip("It's still on disk" if film else
+                                 f"{len(found)} watched episodes are still on disk")
         t.set_shown(self.btn_free, bool(found))
         self.btn_free.clicked.connect(self._on_free_space)
         self.buttonLayout.insertWidget(1, self.btn_free)
         # Where a click on a row leads: Remove is here too, not only behind ⋯.
         self.btn_remove = PushButton(icons.Regular.REMOVE, "Remove from Library")
         self.btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_remove.setToolTip("Takes it off the list (Undo comes up). Its episodes stay on disk.")
+        self.btn_remove.setToolTip("Takes it off the list (Undo comes up). "
+                                   f"{'The film stays' if film else 'Its episodes stay'} on disk.")
         self.btn_remove.clicked.connect(lambda: (self.remove_entry.emit(), self.reject()))
         self.buttonLayout.insertWidget(2, self.btn_remove)
         self.widget.setMinimumWidth(620)
@@ -473,8 +484,12 @@ class EntryDialog(MessageBoxBase):
                 wl.edit_watched(parts[idx], selected - was, was - selected)
         nxt = wl.next_episode(entry, _download_dir())
         if nxt is None:
-            return "Up next: nothing, every episode is ticked."
+            return ("It's ticked as watched." if self._film is not None else
+                    "Up next: nothing, every episode is ticked.")
         i, ep, file, percent = nxt
+        if self._film is not None:
+            return (f"{int(percent)}% watched." if percent else "Not watched yet.") + (
+                "" if file else " Not downloaded yet.")
         season = parts[i].get("label") if len(parts) > 1 else ""
         text = f"Up next: {season + ', ' if season else ''}Ep {ep}"
         if percent:
@@ -510,7 +525,10 @@ class EntryDialog(MessageBoxBase):
         permanent = bool(settings.get(storage.PERMANENT_SETTING))
         where = ("They are deleted permanently." if permanent else
                  "They go to the Recycle Bin.")
-        box = MessageBox("Delete watched episodes?",
+        film = self._film is not None
+        if film:
+            names, where = "the film", where.replace("They are", "It is").replace("They go", "It goes")
+        box = MessageBox("Delete the watched film?" if film else "Delete watched episodes?",
                          f"{entry.get('title', 'Anime')}: {names} ({storage.size_text(size)}). "
                          f"{where}", self.window())
         box.yesButton.setText("Delete")
@@ -537,9 +555,30 @@ class EntryDialog(MessageBoxBase):
         self.accept()
 
 
-def continue_words(entry, part_index, ep, file, percent):
+def film_length(entry):
+    """core/film.length_of, for drawing: None (episodes) when it can't be told."""
+    from core import film
+    try:
+        return film.length_of(entry)
+    except Exception:
+        return None
+
+
+def film_words(minutes):
+    from core import film
+    return film.words(minutes)
+
+
+def continue_words(entry, part_index, ep, file, percent, film=None):
     """(where you are, the button) on the Continue sheet:
-    ("Episode 6, 40% watched", "Resume episode 6")."""
+    ("Episode 6, 40% watched", "Resume episode 6"). film: film_length(entry)."""
+    if film is not None:
+        what = film_words(film)
+        if not file:
+            return f"{what}, not downloaded yet", "Download the film"
+        if percent:
+            return f"{what}, {int(percent)}% watched", "Resume the film"
+        return what, "Watch the film"
     parts = entry.get("parts") or []
     season = parts[part_index].get("label") if len(parts) > 1 and part_index < len(parts) else ""
     name = f"{season}, episode {ep}" if season else f"Episode {ep}"
@@ -580,7 +619,8 @@ class ContinueCard(QFrame):
         info = QVBoxLayout()
         info.setSpacing(0)
         root.addLayout(info, 1)
-        where, action = continue_words(entry, part_index, ep, file, percent)
+        film = film_length(entry)
+        where, action = continue_words(entry, part_index, ep, file, percent, film)
         info.addStretch(1)
         self.title = t.Elided(entry.get("title", "Anime"), 22, 800)
         info.addWidget(self.title)
@@ -595,7 +635,7 @@ class ContinueCard(QFrame):
         kind = PrimaryPushButton if primary else PushButton
         self.button = kind(icons.Regular.PLAY if file else icons.Regular.DOWNLOAD, action)
         t.fluent_button(self.button, "primary" if primary else "normal", height=40, weight=700)
-        if not file:
+        if not file and film is None:
             self.button.setToolTip(f"Download Ep {ep} and the rest of its season")
         self.button.clicked.connect(lambda: self.play.emit(self.url, self.part_index, self.ep))
         info.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
@@ -643,8 +683,10 @@ def _cell():
     return cell
 
 
-def progress_words(entry, watched, total):
-    """Under a row's episode strip: "5 of 12 watched"."""
+def progress_words(entry, watched, total, film=None):
+    """Under a row's episode strip: "5 of 12 watched", "Film, 2 h 20 min"."""
+    if film is not None:
+        return film_words(film)
     if not entry.get("parts"):
         return "Episodes not looked up yet"
     if not any(p.get("profile") for p in entry["parts"]):
@@ -652,18 +694,23 @@ def progress_words(entry, watched, total):
     return f"{watched} of {total or '?'} watched"
 
 
-def status_line(entry, states, missing):
+def status_line(entry, states, missing, film=None):
     """(words, colour) for a row's Status column (design A's .st): a download
     that failed, then episodes out that aren't downloaded, then episodes ready
     to watch. `states` as episode_states, `missing` as wl.missing_episodes."""
     history = [h for h in entry.get("history") or [] if isinstance(h, dict)]
     if history and history[0].get("status") == "Failed":          # newest first
         eps = history[0].get("episodes", "")
+        if film is not None:
+            return "The film failed, try again", t.CORAL
         return (f"Ep {eps} failed, try again" if eps else "Download failed, try again"), t.CORAL
     if not entry.get("parts"):
         return "Episodes not looked up yet", t.MUTED
     if entry.get("status") == wl.COMPLETED:
         return "Finished", t.MUTED
+    if film is not None:
+        return (("Ready to watch", t.MINT) if "r" in states else ("Watched", t.MUTED) if "w" in states
+                else ("Not downloaded", t.MUTED))
     ready = states.count("r")
     started = ready or "w" in states
     if missing and missing[1] and started:
@@ -795,7 +842,8 @@ class EntryRow(t.HoverRow):
         self.title = t.Elided(entry.get("title", "Anime"), 17, 600)
         names.addWidget(self.title)
         watched, total, downloaded = wl.summary(entry, _download_dir())
-        text = progress_words(entry, watched, total)
+        film = film_length(entry)
+        text = progress_words(entry, watched, total, film)
         self.compact = t.Elided(text, 13, 400, t.MUTED)
         self.compact.hide()
         names.addWidget(self.compact)
@@ -828,7 +876,7 @@ class EntryRow(t.HoverRow):
         s.setContentsMargins(0, 0, 0, 0)
         s.setSpacing(0)
         missing = wl.missing_episodes(entry, _download_dir())
-        words, color = status_line(entry, states, missing)
+        words, color = status_line(entry, states, missing, film)
         self.status = t.label(words, 14, 600, color)
         self.status.setMinimumWidth(1)          # gives way in a narrow row, never widens it
         s.addWidget(self.status)
@@ -847,6 +895,8 @@ class EntryRow(t.HoverRow):
         if status == wl.COMPLETED:
             if downloaded:
                 self._watch_label = "Rewatch"
+        elif nxt and nxt[2] and film is not None:
+            self._watch_label = "Resume the film" if nxt[3] else "Watch the film"
         elif nxt and nxt[2]:
             self._watch_label = (f"Continue watching episode {nxt[1]}" if status == wl.WATCHING
                                  else f"Start watching episode {nxt[1]}")
@@ -882,14 +932,15 @@ class EntryRow(t.HoverRow):
                                lambda: self.primary.emit(url), level=2)
         elif self._download_label:
             what = self._download_label
-            if missing:
+            if missing and film is None:
                 from ui.downloader_tab import compact_episode_spec
                 what += f" (Ep {compact_episode_spec(missing[1])})"
             self.play = button(icons.DOWNLOAD, what,
                                lambda: self.download_missing.emit(url), level=2)
         self._folder = folder = wl.episodes_folder(entry, _download_dir())
         self.folder = button(icons.FOLDER, "Open folder", lambda: open_folder(folder)) if folder else None
-        self.episodes = button(icons.LIST, "Episodes and history", lambda: self.details.emit(url))
+        self.episodes = button(icons.LIST, "Episodes and history" if film is None else "Details and history",
+                               lambda: self.details.emit(url))
         self.more = button(icons.MORE, "More", lambda: self._menu(
             self.more.mapToGlobal(self.more.rect().bottomLeft())))
         self.more.setToolTip("Move to another list, find openings or subtitles, or remove")
@@ -923,9 +974,10 @@ class EntryRow(t.HoverRow):
                          lambda k=key: self.move.emit(self.url, k))
         if self._folder:           # left out until there are episodes to look in
             menu.addSeparator()
-            label, hint, enabled = openings_words(*self._openings())
-            menu.add(icons.Regular.SKIP, label, lambda: self.find_skips.emit(self.url),
-                     hint, enabled)
+            if film_length(self._entry) is None:       # openings are found by comparing episodes
+                label, hint, enabled = openings_words(*self._openings())
+                menu.add(icons.Regular.SKIP, label, lambda: self.find_skips.emit(self.url),
+                         hint, enabled)
             menu.add(icons.Regular.SUBTITLES, "Find Arabic subtitles",
                      lambda: self.find_subtitles.emit(self.url))
             if timing_jobs(self._entry):
@@ -1245,7 +1297,8 @@ class WatchLaterWidget(QWidget):
         entry = wl.find(url) or {}
         jobs = subtitle_jobs(entry, part_index)
         if not jobs:
-            InfoBar.success("Nothing missing", "Every downloaded episode already has Arabic "
+            who = "The film" if film_length(entry) is not None else "Every downloaded episode"
+            InfoBar.success("Nothing missing", f"{who} already has Arabic "
                             "subtitles (in the video, or as a file).",
                             position=InfoBarPosition.TOP, duration=4000, parent=self.window())
             return
@@ -1758,7 +1811,8 @@ class WatchLaterWidget(QWidget):
             if files:
                 self._play(entry, i, min(files))
                 return
-        InfoBar.info("Nothing downloaded", "None of its episodes are on disk anymore.",
+        InfoBar.info("Nothing downloaded", "The film isn't on disk anymore." if film_length(entry) is not None
+                     else "None of its episodes are on disk anymore.",
                      position=InfoBarPosition.TOP, duration=4000, parent=self.window())
 
     def download(self, entry, part_index=None, episodes=None):
@@ -1884,6 +1938,7 @@ class WatchLaterWidget(QWidget):
         if entry is None:
             return
         self.refresh()
-        kept = " Its episodes are still on the disk." if wl.episodes_folder(entry, _download_dir()) else ""
+        what = "The film is" if film_length(entry) is not None else "Its episodes are"
+        kept = f" {what} still on the disk." if wl.episodes_folder(entry, _download_dir()) else ""
         show_undo(self.window(), f"Removed '{entry.get('title', 'anime')}' from your Library.{kept}",
                   lambda: wl.restore(entry, index) and self.refresh())

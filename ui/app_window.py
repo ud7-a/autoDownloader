@@ -1600,8 +1600,9 @@ class AppWindow(FluentWindow):
         cancelled = set(report.get("cancelled") or []) - set(report.get("failed") or [])
         episodes = [e for e in report.get("episodes", []) if e not in cancelled]
         if episodes or not cancelled:            # nothing to say of a run cancelled whole
+            from ui.progress_tab import _is_film
             self.notifier.notify(*finished_message(report.get("profile", ""), episodes,
-                                                   report.get("failed", [])))
+                                                   report.get("failed", []), _is_film(report.get("profile"))))
         failed = report.get("failed") or []
         if failed and self.stackedWidget.currentWidget() is not self.progress_interface:
             from ui.progress_tab import episodes_words

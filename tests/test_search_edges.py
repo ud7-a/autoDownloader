@@ -146,13 +146,15 @@ class TorrentCheckTests(unittest.TestCase):
 
     def test_one_sources_odd_answer_doesnt_stop_the_others(self):
         # SeaDex laid out differently ended the look-up before Nyaa was asked.
-        from core import torrent
+        from core import film, right_show, torrent
         asked = []
 
         def nyaa(*a, **k):
             asked.append("nyaa")
             return [{"title": "x"}]
         with mock.patch.object(torrent, "_seadex_releases", side_effect=KeyError("releases")), \
+                mock.patch.object(film, "film_of", return_value=None), \
+                mock.patch.object(right_show, "unproven", return_value=False), \
                 mock.patch.object(torrent, "_episode_releases", side_effect=nyaa), \
                 mock.patch.object(torrent, "candidates", side_effect=lambda found, *a, **k: found):
             self.assertTrue(torrent.has_releases(["Show"], 1, 1, gap=0))

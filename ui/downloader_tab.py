@@ -614,7 +614,7 @@ class DownloaderWidget(QWidget):
 
     def _film_words(self, profile):
         """"Film, 2 h 20 min. Downloaded, not watched yet."."""
-        from core.watch_order import kind_words
+        from core import film
         from ui import episode_bar as eb
         from ui.downloader_overview import library_part
         _ep, kind, percent = next((e for e in self._bar_episodes(profile) if e[0] == 1), (1, eb.MISSING, 0))
@@ -623,7 +623,7 @@ class DownloaderWidget(QWidget):
         if stands is None:
             stands = ("Not downloaded" if library_part(profile)[0] else
                       "Not in your Library yet. It's added after the first download")
-        return f"{kind_words({'format': 'MOVIE', 'episodes': 1, 'duration': self._film})}. {stands}."
+        return f"{film.words(self._film)}. {stands}."
 
     def _refresh_overview(self):
         if not hasattr(self, "overview"):

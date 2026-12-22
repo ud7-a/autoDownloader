@@ -13,12 +13,15 @@ from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 from utils.config import app_settings
 
 
-def finished_message(profile, episodes, failed):
+def finished_message(profile, episodes, failed, film=False):
     """(title, text) for a finished download run."""
     total = len(episodes or [])
     failed = list(failed or [])
     ok = max(0, total - len(failed))
     name = profile or "Download"
+    if film and total:
+        return (("Download failed", f"{name}: the film couldn't be downloaded.") if failed
+                else ("Download complete", f"{name}: the film is downloaded."))
     if total and not failed:
         return ("Download complete",
                 f"{name}: {ok} episode{'s' if ok != 1 else ''} downloaded.")
