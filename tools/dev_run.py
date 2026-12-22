@@ -199,6 +199,7 @@ def make_fake_download(clip):
                                  headless=bool(headless), controller=controller)
         signals.concurrency_changed.emit(controller.describe())
         signals.update_progress.emit(0, len(episodes))
+        signals.run_source.emit({"source": "website"})
         signals.update_status.emit(f"Status: [sandbox] Pretend-downloading {len(episodes)} "
                                    "episode(s)...", "#f39c12")
         done = []

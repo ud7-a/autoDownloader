@@ -28,6 +28,10 @@ class WorkerSignals(QObject):
     # task_finished only fires when something succeeded, so it can't report a
     # run where everything failed.
     run_report = pyqtSignal(dict)
+    # Where the run's episodes come from now: {"source": "torrent" | "website"}.
+    # When a torrent run hands episodes to the website, also "why": {episode:
+    # the reason, as run_outcome's}, "done" (landed already) and "total".
+    run_source = pyqtSignal(dict)
     # A downloaded episode turned out to be another one (core/episode_check.py):
     # {"profile", "ep", "why", "path", "aside": True (set aside, another release
     # is tried) or False (found later: it's still in the Library)}.

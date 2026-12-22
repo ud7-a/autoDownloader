@@ -28,7 +28,8 @@ from ui import theme as t
 from ui.episode_grid import EpisodeGrid
 from ui.styles import rounded_pixmap, show_undo
 from ui.library_threads import AniListEpisodesThread, PosterThread
-from ui.library_subtitles import describe_subtitle_check, SubsProgressDialog, SubsCheckThread
+from ui.library_subtitles import (describe_subtitle_check, describe_timing, SubsProgressDialog,
+                                  SubsCheckThread, TimingThread)
 from ui.library_shortcuts import ShortcutThread, ShortcutDialog
 
 # An anime found only as a folder on disk: no profile or Watchlist entry says
@@ -139,6 +140,19 @@ def subtitle_jobs(entry, part_index=None):
         names, season = torrent.show_names(part["profile"])
         label = part.get("label") or ("" if len(parts) == 1 else f"Season {i + 1}")
         jobs.append((label, names, season, videos))
+    return jobs
+
+
+def timing_jobs(entry):
+    """[(season label, {ep: path})]: the downloaded episodes with an Arabic file."""
+    from utils import arabic_subs
+    parts = entry.get("parts") or []
+    jobs = []
+    for i, part in enumerate(parts):
+        files = wl.episode_files(wl.part_folder(part, _download_dir()))
+        videos = {ep: path for ep, path in files.items() if arabic_subs.existing_sidecar(path)}
+        if videos:
+            jobs.append((part.get("label") or ("" if len(parts) == 1 else f"Season {i + 1}"), videos))
     return jobs
 
 
@@ -728,6 +742,7 @@ class EntryRow(t.HoverRow):
     remove = pyqtSignal(str)             # url
     find_skips = pyqtSignal(str)         # url -- look for openings/endings again
     find_subtitles = pyqtSignal(str)     # url -- SubDL for episodes without Arabic
+    fix_timing = pyqtSignal(str)         # url -- Arabic files against the episodes' sound
 
     PROGRESS_W = PROGRESS_W
     COMPACT_BELOW = COMPACT_BELOW
@@ -910,6 +925,9 @@ class EntryRow(t.HoverRow):
                      hint, enabled)
             menu.add(icons.Regular.SUBTITLES, "Find Arabic subtitles",
                      lambda: self.find_subtitles.emit(self.url))
+            if timing_jobs(self._entry):
+                menu.add(icons.Regular.TIMING, "Fix subtitle timing",
+                         lambda: self.fix_timing.emit(self.url))
         menu.addSeparator()
         # Not a bin: the episodes stay on the disk.
         menu.add(icons.Regular.REMOVE, "Remove from Library", lambda: self.remove.emit(self.url))
@@ -1151,6 +1169,52 @@ class WatchLaterWidget(QWidget):
         else:
             InfoBar.warning("Nothing to look at", "No downloaded episodes found for this anime.",
                             position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+
+    def on_fix_timing(self, url):
+        """Library: put this anime's Arabic files in time with its episodes' sound."""
+        if any(th is not None and th.isRunning() for th in (getattr(self, "_subs_thread", None),
+                                                            getattr(self, "_timing_thread", None))):
+            InfoBar.info("Already working on subtitles", "Try again once that is done.",
+                         position=InfoBarPosition.TOP, duration=3000, parent=self.window())
+            return
+        entry = wl.find(url) or {}
+        jobs = timing_jobs(entry)
+        if not jobs:
+            InfoBar.info("No subtitle files", "Its episodes have no Arabic subtitle files to check.",
+                         position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+            return
+        dlg = SubsProgressDialog(entry.get("title", "this anime"), sum(len(v) for _l, v in jobs),
+                                 self.window(), heading="Subtitle timing of {}")
+        hidden = []
+        dlg.accepted.connect(lambda: hidden.append(not dlg.complete))
+        th = TimingThread(jobs)
+        th.progress.connect(dlg.set_status)
+        th.advanced.connect(dlg.episode_done)
+
+        def finished(results):
+            from utils import sub_timing
+            kind, title, body = describe_timing(results)
+            moved = [videos[ep] for (_l, videos), (_l2, r) in zip(jobs, results)
+                     for ep, (verdict, _p) in r.items() if verdict == sub_timing.MOVED]
+
+            def offer_undo():
+                show_undo(self.window(), "Subtitle timing changed.",
+                          lambda: [sub_timing.undo_file(v) for v in moved], seconds=15)
+            if hidden and hidden[0]:
+                getattr(InfoBar, kind)(title, body, position=InfoBarPosition.TOP,
+                                       duration=8000, parent=self.window())
+                dlg.deleteLater()
+                if moved:
+                    offer_undo()
+            else:
+                dlg.finish(title, body)
+                if moved:
+                    dlg.accepted.connect(offer_undo)
+                dlg.accepted.connect(dlg.deleteLater)
+        th.done.connect(finished)
+        self._timing_thread = th
+        th.start()
+        dlg.show()
 
     def on_find_subtitles(self, url, part_index=None):
         """Library: look SubDL up for this anime's downloaded episodes that have
@@ -1476,6 +1540,7 @@ class WatchLaterWidget(QWidget):
             row.remove.connect(self.on_remove)
             row.find_skips.connect(self.on_find_skip_times)
             row.find_subtitles.connect(self.on_find_subtitles)
+            row.fix_timing.connect(self.on_fix_timing)
             self.list_col.addWidget(row)
             self._rows.append(row)
         self.list_header.setVisible(bool(items))

@@ -1406,7 +1406,9 @@ class EngineTests(unittest.TestCase):
             with open(os.path.join(temp_dir, "x.mkv"), "wb") as f:
                 f.write(b"\0")
             return True
-        history, prefs = [], []
+        history, prefs, sources = [], [], []
+        te.signals.run_source.connect(sources.append)
+        self.addCleanup(te.signals.run_source.disconnect, sources.append)
         fallback = {"headless": True, "concurrency": 2, "step_paths_override": {"a": []}, "ask_hd": True}
         with mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 1)), \
                 mock.patch.object(te.torrent, "find_release",
@@ -1425,6 +1427,9 @@ class EngineTests(unittest.TestCase):
                                 site_fallback=fallback)
         site.assert_called_once_with("Show", [2, 3], self.tmp, True, "hook", "", 100, 2, {"a": []}, True)
         self.assertEqual([("Show", "1", "Success")], [h[:3] for h in history])    # the torrent's part
+        none = "no torrent was found"                                             # Active Tasks says why
+        self.assertEqual([{"source": "torrent"}, {"source": "website", "why": {2: none, 3: none},
+                                                  "done": 1, "total": 3}], sources)
         self.assertEqual("720p", prefs[0][0])                                     # the pick's resolution
         self.assertEqual("SubsPlease", prefs[0][1]["group"])
 

@@ -1,5 +1,5 @@
-"""The Library's "Find Arabic subtitles": the check run off the GUI thread,
-its progress dialog, and what its result says. Moved out of
+"""The Library's "Find Arabic subtitles" and "Fix subtitle timing": each run off
+the GUI thread, their progress dialog, and what the results say. Moved out of
 ui/watch_later_tab.py (which keeps subtitle_jobs, the episodes to check)."""
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from qfluentwidgets import MessageBoxBase, SubtitleLabel, BodyLabel, ProgressBar
@@ -53,6 +53,40 @@ def describe_subtitle_check(results, gemini_missing=False):
     return "info", "No human subtitles on SubDL yet", " ".join(lines)
 
 
+def moved_words(pieces):
+    """"2.4 s later", or "in 3 parts" when the release was cut differently."""
+    from utils.sub_timing import SAME
+    if len(pieces) > 1 and any(abs(s) > SAME for _at, s in pieces):
+        return f"in {len(pieces)} parts, its release was cut differently"
+    shift = pieces[0][1]
+    return f"{abs(shift):.1f} s {'later' if shift > 0 else 'earlier'}"
+
+
+def describe_timing(results):
+    """(InfoBar kind, title, body) for TimingThread's results [(label, {ep: (verdict, pieces)})]."""
+    from ui.downloader_tab import compact_episode_spec
+    from utils.sub_timing import MOVED, RIGHT, UNSURE
+
+    def of(verdict):
+        found = [(label, sorted(ep for ep, (v, _p) in r.items() if v == verdict)) for label, r in results]
+        return "; ".join(f"{label + ' ' if label else ''}Ep {compact_episode_spec(eps)}" for label, eps in found if eps)
+    lines = [f"{label + ' ' if label else ''}Ep {ep} moved {moved_words(pieces)}."
+             for label, r in results for ep, (v, pieces) in sorted(r.items()) if v == MOVED]
+    moved, right, unsure, unheard = bool(lines), of(RIGHT), of(UNSURE), of(None)
+    if right:
+        lines.append(f"Already in time: {right}.")
+    if unsure:
+        lines.append(f"Left as it was: {unsure}. Its lines don't match the sound well enough to be sure.")
+    if unheard:
+        lines.append(f"Couldn't read the sound of {unheard}. This needs mpv.net.")
+    body = " ".join(lines)
+    if moved:
+        return "success", "Subtitle timing fixed", body
+    if right and not unsure and not unheard:
+        return "success", "Subtitles are in time", body
+    return "warning", "Nothing was changed", body
+
+
 def subtitle_step(text):
     """(where the current episode is, 0-1; creeps) for a status line from
     arabic_subs: SubDL is quick, a Gemini translation takes about a minute
@@ -70,11 +104,11 @@ class SubsProgressDialog(MessageBoxBase):
     leaves it running; the result then comes as a notification."""
     CREEP_SECONDS = 12                # a Gemini request (~25 s): the bar eases towards 90%
 
-    def __init__(self, title, total, parent=None):
+    def __init__(self, title, total, parent=None, heading="Arabic subtitles for {}"):
         super().__init__(parent)
         self.total, self.complete, self.episodes_done = max(1, total), False, 0
         self._frac, self._creep_from, self._creep_start = 0.0, None, 0.0
-        heading = SubtitleLabel(f"Arabic subtitles for {title}")
+        heading = SubtitleLabel(heading.format(title))
         heading.setWordWrap(True)
         self.viewLayout.addWidget(heading)
         self.lbl_count = BodyLabel("")
@@ -148,6 +182,36 @@ class SubsProgressDialog(MessageBoxBase):
         self.lbl_status.setText(f"{title}. {body}")
         self.yesButton.setText("Done")
         self.yesButton.setToolTip("")
+
+
+class TimingThread(QThread):
+    """Compares each Arabic file with its episode's sound and moves its lines
+    into place (utils/sub_timing.py), off the GUI thread."""
+    progress = pyqtSignal(str)
+    advanced = pyqtSignal(int)
+    done = pyqtSignal(object)         # [(label, {ep: (verdict, pieces)})]
+
+    def __init__(self, jobs):
+        super().__init__()
+        self.jobs = jobs              # [(label, {ep: path})]
+
+    def run(self):
+        from utils import sub_timing
+        from utils.app_log import get
+        results, count = [], 0
+        for label, videos in self.jobs:
+            found = {}
+            for ep, path in sorted(videos.items()):
+                self.progress.emit(f"Ep {ep}: comparing the subtitles with the sound...")
+                try:
+                    found[ep] = sub_timing.fix_file(path)
+                except Exception:                        # a broken file must not kill the thread
+                    get(__name__).exception("Couldn't check the subtitle timing of %s", path)
+                    found[ep] = (None, [])
+                count += 1
+                self.advanced.emit(count)
+            results.append((label, found))
+        self.done.emit(results)
 
 
 class SubsCheckThread(QThread):

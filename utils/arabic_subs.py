@@ -5,7 +5,9 @@ In order:
      Crunchyroll's): nothing to do -- mpv.net picks it (slang in mpv.conf);
   2. SubDL (a human translation, needs a free SubDL API key): its subtitle is
      lined up with the release's own English track -- same lines at the same
-     moments, shifted by one offset -- and used only when most lines agree;
+     moments, shifted by one offset -- and used only when most lines agree. The
+     episode's sound then checks it, and stands in for an English track the
+     release doesn't have (utils/sub_timing.py);
   3. DeepL (machine translation, needs a DeepL API key): the release's English
      track translated line by line, so it is always in sync.
 The result is saved in a "Subtitles" folder inside the anime's folder, as
@@ -304,19 +306,50 @@ def starts(text):
     return sorted(out)
 
 
+def _srt_span(m):
+    """(start, end) s of a _SRT_TIME match. The digits are kept as text until
+    here: ",070" is 70 ms, and as the number 70 it was once read as 700."""
+    h, mi, s, ms, h2, mi2, s2, ms2 = m.groups()
+    return (int(h) * 3600 + int(mi) * 60 + int(s) + int(ms.ljust(3, "0")) / 1000,
+            int(h2) * 3600 + int(mi2) * 60 + int(s2) + int(ms2.ljust(3, "0")) / 1000)
+
+
+def timed_lines(text):
+    """[(start, end, style)] of an .ass or .srt text's lines ("" for .srt), as they come."""
+    out = []
+    for line in text.splitlines():
+        m = _ASS_LINE.match(line.strip())
+        if m:
+            out.append((_parse_ass_time(m.group(2)), _parse_ass_time(m.group(3)), m.group(4).split(",")[0]))
+            continue
+        m = _SRT_TIME.search(line)
+        if m:
+            out.append((*_srt_span(m), ""))
+    return out
+
+
 def shift(text, offset):
     """The same .ass / .srt text with every time moved by `offset` seconds."""
-    if not offset:
+    return move(text, [(0.0, offset)])
+
+
+def move(text, pieces):
+    """The same .ass / .srt text with each line moved by its piece's seconds:
+    [(from, offset)], a piece holding for the lines starting at `from` or later."""
+    if not any(offset for _at, offset in pieces):
         return text
 
+    def offset_at(start):
+        return [offset for at, offset in pieces if at <= start + 0.005 or at <= 0][-1]
+
     def ass(m):
+        offset = offset_at(_parse_ass_time(m.group(2)))
         return (f"Dialogue: {m.group(1)},{_ass_time(_parse_ass_time(m.group(2)) + offset)},"
                 f"{_ass_time(_parse_ass_time(m.group(3)) + offset)},{m.group(4)}")
 
     def srt(m):
-        g = [int(x) for x in m.groups()]
-        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
-        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
+        a, b = _srt_span(m)
+        offset = offset_at(a)
         return f"{_srt_time(a + offset)} --> {_srt_time(b + offset)}"
     lines = []
     for line in text.splitlines():
@@ -345,13 +378,21 @@ def best_offset(reference, candidate):
         return 0.0, 0.0
     offset = max(votes, key=lambda k: (votes[k], -abs(k)))
     import bisect
-    hit = 0
-    for c in candidate:
-        t = c + offset
-        i = bisect.bisect_left(reference, t - ALIGN_TOLERANCE)
-        if i < len(reference) and abs(reference[i] - t) <= ALIGN_TOLERANCE:
-            hit += 1
-    return offset, hit / len(candidate)
+    from statistics import median
+
+    def gaps(offset):
+        """From each line, moved by `offset`, to the reference line it starts with."""
+        out = []
+        for c in candidate:
+            t = c + offset
+            i = bisect.bisect_left(reference, t)
+            near = min((reference[j] - t for j in (i - 1, i) if 0 <= j < len(reference)), key=abs)
+            if abs(near) <= ALIGN_TOLERANCE:
+                out.append(near)
+        return out
+    # The bins are 0.2 s wide: the lines that agree say where in it.
+    offset = round(offset + median(gaps(offset) or [0.0]), 2)
+    return offset, len(gaps(offset)) / len(candidate)
 
 
 def coverage(reference, candidate):
@@ -998,24 +1039,62 @@ def subdl_names(names):
     return out
 
 
-def fit_borrowed(video, found, english, reference, align=alass_align):
+class _Ear:
+    """The episode's sound (utils/sub_timing.py), read at most once, and only
+    when a subtitle is about to be saved: 2 to 4 seconds."""
+
+    def __init__(self, video, status=lambda text: None):
+        self.video, self.status, self._measure = video, status, False
+
+    def corrected(self, text):
+        """(sub_timing's verdict, the text in place), or (None, text) with nothing to hear."""
+        from utils import sub_timing
+        if self._measure is False:
+            self.status("Comparing the subtitles with the episode's sound...")
+            self._measure = sub_timing.listen(self.video)
+        if self._measure is None:
+            return None, text
+        state, text, _pieces = sub_timing.corrected(self._measure, text)
+        return state, text
+
+    def placed(self, text):
+        """The text in place when the sound says it is this episode's, else None:
+        for an episode with no English lines to compare with."""
+        from utils import sub_timing
+        state, text = self.corrected(text)
+        return text if state in (sub_timing.RIGHT, sub_timing.MOVED) else None
+
+
+def _save_human(video, text, ext):
+    _retire_machine(video)
+    _write(sidecar(video, ext), fix_direction(text))
+
+
+def fit_borrowed(video, found, english, reference, align=alass_align, ear=None):
     """Save the first of `found` ([(text, ext)]: Arabic subtitles of another
     release of the episode) that can be timed to this release -- one shift,
-    else alass against the English track. True when one was saved."""
+    else alass against the English track; without English lines, by the
+    episode's sound. True when one was saved. One shift fits most lines of a
+    release cut differently halfway: the sound puts the rest in place."""
+    ear = ear or _Ear(video)
     misfits = []
     for text, ext in found:
+        if not reference:
+            placed = ear.placed(text)
+            if placed:
+                _save_human(video, placed, ext)
+                return True
+            continue
         offset, share = best_offset(reference, starts(text))
         if share >= ALIGN_NEEDED:
-            _retire_machine(video)
-            _write(sidecar(video, ext), fix_direction(shift(text, offset)))
+            _save_human(video, ear.corrected(shift(text, offset))[1], ext)
             return True
         misfits.append((text, ext))
     if len(reference) >= ALASS_MIN_LINES:
         for text, ext in misfits:
             aligned = align(english, text, ext)
             if aligned and coverage(reference, starts(aligned)) >= ALASS_NEEDED:
-                _retire_machine(video)
-                _write(sidecar(video, ext), fix_direction(aligned))
+                _save_human(video, aligned, ext)
                 return True
     return False
 
@@ -1045,13 +1124,14 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
         machine = False                             # Gemini's already, or no key: only SubDL improves it
     english = english_ass(video) if tracks else None
     reference = starts(english) if english else []
-    if borrow and reference:                        # without English timings nothing can be checked
+    ear = _Ear(video, status)
+    if borrow:
         status("Looking for Arabic subtitles in other releases of the episode...")
         try:
             found = borrow()
         except Exception:
             found = []
-        if found and fit_borrowed(video, found, english, reference, align):
+        if found and fit_borrowed(video, found, english, reference, align, ear):
             return "release"
     if subdl_key:
         status("Looking for Arabic subtitles on SubDL...")
@@ -1071,13 +1151,14 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
                     text, ext = got
                     offset, share = best_offset(reference, starts(text))
                     if reference and share >= ALIGN_NEEDED:
-                        _retire_machine(video)
-                        _write(sidecar(video, ext), fix_direction(shift(text, offset)))
+                        _save_human(video, ear.corrected(shift(text, offset))[1], ext)
                         return "subdl"
-                    if not reference and group and group.lower() in s["release"].lower():
-                        _retire_machine(video)
-                        _write(sidecar(video, ext), fix_direction(text))   # made for this release
-                        return "subdl"
+                    if not reference:
+                        placed = ear.placed(text)
+                        # Made for this release: as it is when there's nothing to hear.
+                        if placed or (group and group.lower() in s["release"].lower()):
+                            _save_human(video, placed or text, ext)
+                            return "subdl"
                     misfits.append((text, ext))
         except SubsError as e:
             status(f"SubDL: {e}")
@@ -1087,8 +1168,7 @@ def ensure_arabic(video, names, season, ep, subdl_key="", deepl_key="", group=""
             for text, ext in misfits:
                 aligned = align(english, text, ext)
                 if aligned and coverage(reference, starts(aligned)) >= ALASS_NEEDED:
-                    _retire_machine(video)
-                    _write(sidecar(video, ext), fix_direction(aligned))
+                    _save_human(video, aligned, ext)
                     return "subdl"
     if deepl_key and english:
         status("Translating the English subtitles to Arabic (DeepL)...")

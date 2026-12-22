@@ -156,18 +156,25 @@ def read_wav(path):
 # ---------------------------------------------------------------- fingerprint
 
 def fingerprint(samples, rate=RATE):
-    """frames x 47 bits (bool): band energy rising across bands, and over time."""
-    from scipy.signal import stft
+    """frames x 47 bits (bool): band energy rising across bands, and over time.
+    numpy only: the installed app is built without scipy (tools/build_release.py),
+    whose stft this was, and is still compared with in tests/test_player.py."""
     if len(samples) < rate:
         return np.zeros((0, 47), bool)
     hop = int(rate * HOP)
-    f, _t, z = stft(np.asarray(samples, np.float32), rate, nperseg=WINDOW,
-                    noverlap=WINDOW - hop, boundary=None)
-    p = z.real ** 2 + z.imag ** 2
+    x = np.asarray(samples, np.float32)
+    short = max(0, WINDOW - len(x)) or -(len(x) - WINDOW) % hop
+    x = np.pad(x, (0, short))                                # the last frame is a whole one
+    frames = np.lib.stride_tricks.sliding_window_view(x, WINDOW)[::hop]
+    window = np.hanning(WINDOW + 1)[:-1].astype(np.float32)
+    window /= window.sum()
     # Bins -> 24 bands in one matrix product (a mask per band copies the spectrum).
-    band = np.digitize(f, _BANDS) - 1
-    weights = (band[None, :] == np.arange(len(_BANDS) - 1)[:, None]).astype(p.dtype)
-    e = np.log(weights @ p + 1e-6)
+    band = np.digitize(np.fft.rfftfreq(WINDOW, 1 / rate), _BANDS) - 1
+    weights = (band[None, :] == np.arange(len(_BANDS) - 1)[:, None]).astype(np.float32)
+    e = np.empty((len(weights), len(frames)), np.float32)
+    for i in range(0, len(frames), 1024):                    # a piece at a time: little memory
+        z = np.fft.rfft(frames[i:i + 1024] * window, axis=1)
+        e[:, i:i + 1024] = np.log(weights @ (z.real ** 2 + z.imag ** 2).T + 1e-6)
     across = e[1:] > e[:-1]
     over_time = np.diff(e, axis=1, prepend=e[:, :1]) > 0
     return np.vstack([across, over_time]).T

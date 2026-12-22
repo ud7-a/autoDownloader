@@ -27,6 +27,31 @@ See [the release guide](docs/RELEASING.md).
 - The logs of the last 10 sessions are kept (the logs folder). They were deleted
   at every start.
 
+### 🎧 Subtitles in time with the sound
+<!-- app: Arabic subtitles from another release are matched to the episode's own sound, and the Library can fix the timing of ones you have. -->
+- Arabic subtitles made for another release are compared with the episode's
+  sound and moved into place, also when that release was cut differently halfway.
+- An episode without English subtitles to compare with can now get Arabic ones
+  too: the sound tells whether they are the right episode's.
+- A show's "…" menu in the Library has **Fix subtitle timing**, for the
+  subtitle files its episodes already have. It can be undone.
+- Subtitles matched to the English lines are up to 0.1 s more exact.
+- Fixed: about one line in ten of a re-timed `.srt` subtitle came up to 0.9 s
+  late.
+
+### ⏭️ Skip opening in the installed app
+<!-- app: The installed app finds openings and endings from the audio again. Episodes it missed are looked at when you open the Library. -->
+- Fixed: the installed app couldn't find openings and endings from the audio, so
+  "Skip opening" only had times from AniSkip. Episodes it missed are looked at
+  the next time you open the Library.
+
+### 🧭 Where a download comes from
+<!-- app: Active Tasks says whether episodes come from a torrent or the website, and why it switched. -->
+- Active Tasks says whether the episodes come from torrents or the website. When
+  it switches, it says which episodes and why ("Episode 11 comes from the
+  website: no torrent was found").
+- After a switch, the count covers the whole download, not only the website's part.
+
 ### 📋 Buttons on each Library show
 <!-- app: Each show in the Library has its own buttons: play or download, open its folder, and its episodes. -->
 - Each show has buttons that are always in view: play or download, open the

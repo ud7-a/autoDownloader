@@ -55,6 +55,17 @@ class ShippedImportTests(unittest.TestCase):
                      for line, mod in self.imports(p) if mod == "service"]
         self.assertEqual(offenders, [])
 
+    def test_nothing_left_out_of_the_build_is_imported(self):
+        # Works from source, fails installed: scipy did, in utils/intro_detect.py.
+        from tools.build_release import APP_FLAGS
+        left_out = {APP_FLAGS[i + 1] for i, flag in enumerate(APP_FLAGS) if flag == "--exclude-module"}
+        self.assertIn("scipy", left_out)
+        # Its one import is expected to fail there, and falls back (utils/fast_start.py).
+        offenders = [f"{os.path.basename(p)}:{line} imports {mod}" for p in self.client_files()
+                     for line, mod in self.imports(p)
+                     if mod in left_out and os.path.basename(p) != "fast_start.py"]
+        self.assertEqual([], offenders)
+
     def test_every_import_is_stdlib_local_or_a_declared_requirement(self):
         import re
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

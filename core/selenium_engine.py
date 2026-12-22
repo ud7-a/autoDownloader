@@ -1741,6 +1741,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
 
         total_episodes = len(episodes_list)
         signals.update_progress.emit(0, total_episodes)
+        signals.run_source.emit({"source": "website"})
 
         # Work queue: every episode once, plus episodes whose download failed, which
         # come back to try their next server (aria2c_downloader's on_failed). A dead

@@ -730,6 +730,31 @@ class SkipTimesTests(unittest.TestCase):
             audio[int(ed_at * r):int(ed_at * r) + len(self.ending)] = self.ending
         return audio
 
+    def test_fingerprint_is_the_one_scipy_gave(self):
+        try:
+            from scipy.signal import stft
+        except ImportError:
+            self.skipTest("scipy isn't installed")
+        for n in (self.RATE, self.RATE + 1, 4096 + 551 * 20, self.RATE * 70 + 123):
+            x = self.noise(80)[:n]
+            f, _t, z = stft(x, self.RATE, nperseg=4096, noverlap=4096 - 551, boundary=None)
+            band = self.np.digitize(f, self.d._BANDS) - 1
+            e = self.np.log(self.np.array([(abs(z[band == b]) ** 2).sum(0) for b in range(24)]) + 1e-6)
+            want = self.np.vstack([e[1:] > e[:-1], self.np.diff(e, axis=1, prepend=e[:, :1]) > 0]).T
+            got = self.d.fingerprint(x)
+            self.assertEqual(want.shape, got.shape)
+            self.assertGreater((want == got).mean(), 0.9999)     # rounding may flip a tie
+
+    def test_openings_are_found_without_scipy(self):
+        from unittest import mock
+        # The installed app has none: this raised there, and no opening was ever found.
+        gone = {m: None for m in ("scipy", "scipy.signal")}
+        with mock.patch.dict(sys.modules, gone):
+            self.assertEqual((0, 47), self.d.fingerprint(self.noise(0.5)).shape)
+            a = self.d.fingerprint(self.episode(300, op_at=30))
+            b = self.d.fingerprint(self.episode(300, op_at=75))
+            self.assertIsNotNone(self.d.shared_segment(a, b))
+
     def test_shared_opening_found_where_each_episode_puts_it(self):
         a = self.d.fingerprint(self.episode(300, op_at=30))
         b = self.d.fingerprint(self.episode(300, op_at=75))

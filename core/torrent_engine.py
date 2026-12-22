@@ -140,6 +140,16 @@ def learn_speeds():
                 save_config()
 
 
+NO_ARABIC = "the torrent has no Arabic subtitles yet"
+
+
+def _by_value(d):
+    out = {}
+    for k, v in sorted(d.items()):
+        out.setdefault(v, []).append(k)
+    return out
+
+
 # {episode: percent}: how far its last torrent got, or None with nobody sending
 # it. For the reason kept in the history (_unfinished_words).
 _reached = {}
@@ -328,6 +338,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             ensure_aria2c()
         os.makedirs(folder, exist_ok=True)
         signals.update_progress.emit(0, len(episodes_list))
+        signals.run_source.emit({"source": "torrent"})
         for ep in episodes_list:
             if se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id:
                 break
@@ -507,6 +518,12 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                             "Completed successfully. (torrent, Nyaa)")
                 _after_download(site_key, done, folder)
             status(f"From the website: Ep {se.compact_spec(to_site)}...", "#f39c12")
+            why = {ep: reasons.get(ep) or UNKNOWN for ep in failed}
+            why.update({ep: NO_ARABIC for ep in awaiting})
+            for reason, eps in _by_value(why).items():
+                _log.info("%s Ep %s from the website: %s", site_key, se.compact_spec(eps), reason)
+            signals.run_source.emit({"source": "website", "why": why, "done": len(done),
+                                     "total": len(done) + len(to_site)})
             try:
                 se.run_selenium_task(site_key, to_site, download_dir, site_fallback.get("headless", True),
                                      webhook_url, selected_sound, volume, site_fallback.get("concurrency", 3),

@@ -29,6 +29,20 @@ def tool(icon, tip, size=36):
     return btn
 
 
+def source_words(info):
+    """"From torrents.", "From the website.", or after a switch "Episode 11 comes
+    from the website: no torrent was found.", a sentence for each reason."""
+    from ui.progress_tab import episodes_words
+    why = info.get("why") or {}
+    if not why:
+        return {"torrent": "From torrents.", "website": "From the website."}.get(info.get("source"), "")
+    groups = {}
+    for ep, reason in sorted(why.items()):
+        groups.setdefault(reason, []).append(ep)
+    return " ".join(f"{episodes_words(eps)} {'comes' if len(eps) == 1 else 'come'} from the website: "
+                    f"{str(reason).strip().rstrip('.')}." for reason, eps in groups.items())
+
+
 class RunPanel(QFrame):
     """The run going now: poster, name, "Episodes 9 to 12. 1 of 4 downloaded.",
     and under them a line for each episode downloading (`rows`, filled by
@@ -41,7 +55,7 @@ class RunPanel(QFrame):
         from qfluentwidgets import IndeterminateProgressRing
         self.setObjectName("RunPanel")
         t.rounded_panel(self, "SHEET", 20)
-        self.episodes, self.count = "", None
+        self.episodes, self.count, self.base = "", None, (0, 0)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(24, 22, 18, 22)
         lay.setSpacing(24)
@@ -54,6 +68,11 @@ class RunPanel(QFrame):
         col.addWidget(self.title)
         col.addSpacing(2)
         col.addWidget(self.detail)
+        # Where they come from: a torrent, the website, and why it changed.
+        self.source, self._switched = t.label("", 14, 400, t.MUTED, wrap=True), False
+        self.source.hide()
+        col.addSpacing(2)
+        col.addWidget(self.source)
         col.addSpacing(12)
         self.waiting = QWidget()                 # until the first episode begins
         self.waiting.setStyleSheet("background: transparent;")
@@ -84,11 +103,24 @@ class RunPanel(QFrame):
         self._words()
 
     def set_count(self, done, total):
-        self.count = (done, total)
+        # After a switch the website counts only its own episodes.
+        before, whole = self.base
+        self.count = (before + done, max(whole, before + total))
         self._words()
 
+    def set_source(self, info):
+        """signals.run_source: said once the run knows it."""
+        if self._switched and not info.get("why"):
+            return                               # the website's own start, after a switch
+        self._switched = bool(info.get("why"))
+        self.base = (info.get("done", 0), info.get("total", 0))
+        self.source.setText(source_words(info))
+        t.set_shown(self.source, bool(self.source.text()))
+
     def reset(self):
-        self.count = None
+        self.count, self.base, self._switched = None, (0, 0), False
+        self.source.setText("")
+        self.source.hide()
         self._words()
         self.set_waiting(True)
 

@@ -342,6 +342,7 @@ class ProgressTab(QWidget):
         signals.update_active_download.connect(self.update_active_card)
         signals.update_active_bar.connect(self.update_active_bar_ui)
         signals.remove_active_download.connect(self.remove_active_card)
+        signals.run_source.connect(self.run_panel.set_source)
         signals.task_started.connect(self.reset_ui)
         # The engines send run_report just before task_finished: what the run was.
         signals.run_report.connect(self._remember_report)

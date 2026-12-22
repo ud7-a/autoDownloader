@@ -262,6 +262,7 @@ class Regular:
     STOP = Glyph("x-circle", "regular")
     SUBTITLES = Glyph("text-aa", "regular")
     TAG = Glyph("tag", "regular")
+    TIMING = Glyph("arrows-horizontal", "regular")
     TORRENT = Glyph("cloud-arrow-down", "regular")
     UNPIN = Glyph("push-pin-slash", "regular")
     UPDATE = Glyph("arrow-clockwise", "regular")

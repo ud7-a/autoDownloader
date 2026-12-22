@@ -30,6 +30,9 @@ os.environ["AED_NO_MPVNET_LOOKUP"] = "1"
 # Search loads this season's anime from AniList the first time it shows
 # (ui/search_tab.show_browse): tests ask for it themselves, with a fake answer.
 os.environ["AED_NO_AUTO_BROWSE"] = "1"
+# Tests' videos are made up: mpv.net isn't asked for the sound of one unless a
+# test says so (utils/sub_timing.listen).
+os.environ["AED_NO_LISTENING"] = "1"
 
 
 # No test reaches the internet. A connection or name lookup for anything but this
