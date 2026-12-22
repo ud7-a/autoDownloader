@@ -32,6 +32,20 @@ def open_app_folder():
         pass
 
 
+def show_in_explorer(path):
+    """Explorer with this file selected (its folder when the file is gone)."""
+    import os
+    import subprocess
+    path = os.path.normpath(path)
+    try:
+        if os.path.exists(path):
+            subprocess.Popen(f'explorer /select,"{path}"')
+        else:
+            os.startfile(os.path.dirname(path))
+    except OSError:
+        pass
+
+
 def error_notice_due(last_shown, now, gap=ERROR_NOTICE_GAP):
     """Whether to tell the user about an error recorded `now`, when the last
     notice went up at `last_shown` (None: none yet this session)."""
@@ -385,6 +399,7 @@ class AppWindow(FluentWindow):
         # as soon as the user navigates elsewhere.
         signals.task_finished.connect(self.on_task_finished)
         signals.run_report.connect(self._on_run_report)
+        signals.episode_doubted.connect(self._on_episode_doubted)
         self.progress_interface.watch_requested.connect(self.on_start_watching)
         self.progress_interface.retry_requested.connect(self.on_retry_failed)
         self.stackedWidget.currentChanged.connect(self._dismiss_finished_tab_on_navigate)
@@ -1452,6 +1467,12 @@ class AppWindow(FluentWindow):
         self._watchlist_timer.timeout.connect(lambda: self._link_anilist(then_check=True))
         self._watchlist_timer.start(30 * 60 * 1000)
 
+        # Downloaded episodes still to be checked (core/episode_check.py).
+        self._later(90 * 1000, self._check_episodes)
+        self._episode_timer = QTimer(self)
+        self._episode_timer.timeout.connect(self._check_episodes)
+        self._episode_timer.start(30 * 60 * 1000)
+
         # What's new: once, on the first launch after an update.
         self._later(self.WHATS_NEW_DELAY_MS, self._maybe_show_whats_new)
 
@@ -1504,8 +1525,33 @@ class AppWindow(FluentWindow):
         self._await_finish_dismiss = True
         self._finish_seen = self.stackedWidget.currentWidget() is self.progress_interface
 
+    def _check_episodes(self):
+        from core import episode_check
+        episode_check.start()                  # in the background; nothing when none is due
+
+    def _on_episode_doubted(self, found):
+        """A downloaded episode is another one: set aside during its download, or
+        found out later, with the file still in the Library."""
+        from qfluentwidgets import InfoBar, InfoBarPosition, PushButton
+        why = found.get("why") or ""
+        if found.get("aside"):
+            title, text = "A wrong file was set aside", f"{why}. The app is trying another release."
+        else:
+            title, text = "This may be the wrong episode", (
+                f"{why}. It's still in your Library. Download it again to get another release.")
+        # Stacked: two long names and a button don't fit beside the title.
+        bar = InfoBar.warning(title, f"{found.get('profile')} Ep {found.get('ep')}: {text}",
+                              orient=Qt.Orientation.Vertical, position=InfoBarPosition.TOP, duration=30000, parent=self)
+        path = found.get("path") or ""
+        if path:
+            btn = PushButton("Show the file")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda: show_in_explorer(path))
+            bar.addWidget(btn)
+
     def _on_run_report(self, report):
         """Every run that ended on its own -- including one where everything failed."""
+        self._later(5000, self._check_episodes)
         cancelled = set(report.get("cancelled") or []) - set(report.get("failed") or [])
         episodes = [e for e in report.get("episodes", []) if e not in cancelled]
         if episodes or not cancelled:            # nothing to say of a run cancelled whole
@@ -1663,6 +1709,11 @@ class AppWindow(FluentWindow):
                 t.requestInterruption()   # cooperative: threads bail at loop boundaries
             except Exception:
                 pass
+        try:
+            from core.episode_check import stop as stop_episode_check
+            stop_episode_check()
+        except Exception:
+            pass
         # Opening/ending detection: finish the episode being decoded (~1 s), no more.
         try:
             from utils.skip_times import stop as stop_skip_times

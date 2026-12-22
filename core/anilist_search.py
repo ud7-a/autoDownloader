@@ -43,6 +43,21 @@ MEDIA_QUERY = """query ($id: Int) {
   }
 }"""
 
+# A show with everything it could be mistaken for (core/right_show.py): the
+# entries it is related to, four steps back through the seasons before it, and
+# what a search for its name finds.
+_FAMILY_NODE = ("id format episodes status startDate { year month day } endDate { year month day } "
+                "title { romaji english } synonyms ")
+
+
+def _with_relations(depth):
+    inner = _with_relations(depth - 1) if depth > 1 else ""
+    return ("relations { edges { relationType(version: 2) node { type " + _FAMILY_NODE + inner + "} } }")
+
+
+FAMILY_QUERY = ("query ($id: Int, $q: String) { Media(id: $id, type: ANIME) { duration " + _FAMILY_NODE + _with_relations(4)
+                + " } Page(perPage: 25) { media(search: $q, type: ANIME) { " + _FAMILY_NODE + " } } }")
+
 DOMAIN = "anilist.co"
 LINK = "https://anilist.co/anime/{}"
 _LINK_ID = re.compile(r"anilist\.co/anime/(\d+)", re.IGNORECASE)
@@ -195,6 +210,15 @@ def aired_episodes(media):
     return None
 
 
+def rating_words(media):
+    """The show's AniList rating out of ten ("9.1"; AniList counts to 100), or ""
+    before enough people have rated it."""
+    score = media.get("averageScore")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < score <= 100:
+        return ""
+    return f"{score / 10:.1f}"
+
+
 def result(media):
     """One search result in the shape the Search tab's cards use."""
     names = names_of(media)
@@ -206,6 +230,7 @@ def result(media):
             "link": LINK.format(media.get("id")),
             "cover_url": cover.get("extraLarge") or cover.get("large") or "", "cover": "",
             "movie": media.get("format") == "MOVIE", "meta": meta_words(media),
+            "rating": rating_words(media),
             # AniList's own: whether it airs now (RELEASING), and the record, which
             # Anime news follows a show by.
             "status": media.get("status") or "", "media": media}
@@ -239,9 +264,9 @@ TOP = "top"
 BROWSE_TTL = 12 * 3600                  # a page is asked again after this many seconds
 # Raised when _BROWSE_FIELDS changes: a page kept from before lacks the new
 # fields, so it's asked again at once (and shown only if AniList can't be reached).
-BROWSE_VERSION = 2                      # 2: nextAiringEpisode.airingAt (2026-12-21)
+BROWSE_VERSION = 3                      # 2: nextAiringEpisode.airingAt (2026-12-21); 3: averageScore
 
-_BROWSE_FIELDS = """id format status episodes seasonYear
+_BROWSE_FIELDS = """id format status episodes seasonYear averageScore
       title { romaji english }
       coverImage { extraLarge large }
       nextAiringEpisode { episode airingAt }
@@ -417,6 +442,25 @@ def media(anilist_id, request=None):
     if not isinstance(found, dict) or not found.get("id"):
         raise SearchError("AniList doesn't have this show anymore.")
     return found
+
+
+def family(anilist_id, query, request=None):
+    """(the show's record with its relations, [what a search for `query` finds]):
+    FAMILY_QUERY, one request. Raises SearchError."""
+    body = json.dumps({"query": FAMILY_QUERY, "variables": {"id": int(anilist_id), "q": query}}).encode("utf-8")
+    try:
+        raw = (request or _request)(API_URL, data=body, headers={
+            "Content-Type": "application/json", "Accept": "application/json"})
+        data = json.loads(raw.decode("utf-8"))["data"]
+        found, others = data["Media"], [m for m in data["Page"]["media"] if isinstance(m, dict)]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise SearchError("AniList answered with something the app can't read. "
+                          "Try again in a few minutes.") from e
+    except Exception as e:
+        raise SearchError(_problem(e)) from e
+    if not isinstance(found, dict) or not found.get("id"):
+        raise SearchError("AniList doesn't have this show anymore.")
+    return found, others
 
 
 def release_day(media_):

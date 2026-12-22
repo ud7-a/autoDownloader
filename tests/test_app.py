@@ -131,10 +131,10 @@ class ReviewFixTests(unittest.TestCase):
         with mock.patch.object(mt, "sites_data", sites), mock.patch.object(mt, "save_config"):
             w = mt.SiteManagerWidget()
             w.load_profile("Z")
-            tab = w.path_tabs.widget(0)
-            hidden = [o["card"].isHidden() for o in tab.step_widgets]
-            self.assertEqual([False, True, False], hidden)       # the script row isn't shown
-            w.save_profile()
+            w._edit_step(w._servers[0], 2)                       # the step after the script
+            w._editor.wait.setText("4")
+            self.assertTrue(w.save_profile())                    # what is typed counts without Done
+            steps[2]["delay"] = 4.0
             self.assertEqual(steps, sites["Z"]["step_paths"]["FHD - mp4upload"])
 
 
@@ -193,9 +193,15 @@ class SecondReviewFixTests(unittest.TestCase):
             for k in mt.ANIME_SPECIFIC_FIELDS:
                 self.assertNotIn(k, sites["A"])
             w.load_profile("A")
-            w.name_entry.setText("B")                                 # renamed onto B
-            w.save_profile()
-            self.assertNotIn("filler_source", sites["B"])             # B's fields don't leak in
+            w.name_entry.setText("B")                                 # B is another show
+            with mock.patch.object(mt.InfoBar, "warning") as warned:
+                self.assertFalse(w.save_profile())
+            self.assertIn("already", warned.call_args[0][1])
+            self.assertEqual("B's cache", sites["B"]["filler_source"])     # neither is lost
+            self.assertIn("A", sites)
+            w.name_entry.setText("A2")
+            self.assertTrue(w.save_profile())
+            self.assertEqual({"A2", "B"}, set(sites))
 
 
 class WindowGuardTests(unittest.TestCase):
@@ -1016,7 +1022,7 @@ class DeferredTabsTests(unittest.TestCase):
         for widget in (d.overview, d.ep_bar, d.ep_picker, d.chk_skip_filler, d.btn_start):
             self.assertTrue(d.sheet.isAncestorOf(widget), widget)
         self.assertFalse(hasattr(d, "recent"))                            # no Recent downloads
-        self.assertEqual(3, len(sections(w.manager_interface)))           # Profile, Details, Automation paths
+        self.assertEqual(0, len(sections(w.manager_interface)))           # nor Website downloads
 
     def test_the_downloader_shows_the_anime(self):
         from unittest import mock

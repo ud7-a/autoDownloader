@@ -22,6 +22,8 @@ from core import torrent
 
 STREAM_URL = "https://torrentio.strem.fun/stream/series/kitsu:{id}:{ep}.json"
 KITSU_URL = "https://kitsu.io/api/edge/anime?filter[text]={q}&page[limit]=10"
+MAPPED_URL = ("https://kitsu.io/api/edge/mappings?filter[externalSite]=anilist/anime"
+              "&filter[externalId]={id}&include=item")
 KINDS = ("TV", "ONA", "OVA")              # Kitsu subtypes that have episodes
 SOURCE = "torrentio"
 
@@ -33,8 +35,10 @@ _TRACKER = re.compile("⚙️?\\s*([^\n]+?)\\s*$")           # ⚙️ NyaaSi
 _HASH = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 _NAME_RES = {"4k": "2160p", "8k": "4320p"}
 
-_IDS = {}       # (names, season) -> Kitsu id or None, for this run of the app
+_IDS = {}       # core.right_show.key -> Kitsu id or None, for this run of the app
+_MAPPED = {}    # AniList id -> Kitsu id or None
 _TITLES = {}    # Kitsu id -> its Latin-script titles (romaji, English, short names)
+_ENDED = {}     # Kitsu id -> the year it ended (none while it airs)
 _LATIN = re.compile(r"^[\x20-\x7eÀ-ɏ‘-”]+$")
 
 
@@ -45,13 +49,48 @@ def _json(raw, what):
         raise torrent.TorrentError(f"{what} answered with something unreadable") from e
 
 
+def _titles_of(attributes):
+    titles = [attributes.get("canonicalTitle"), *(attributes.get("titles") or {}).values(),
+              *(attributes.get("abbreviatedTitles") or [])]
+    return [t for t in titles if isinstance(t, str) and t.strip()]
+
+
+def kitsu_of(anilist_id, get=torrent._get):
+    """The Kitsu id of the very show an AniList id is, or None when Kitsu has no
+    link between the two."""
+    if anilist_id not in _MAPPED:
+        data = _json(get(MAPPED_URL.format(id=int(anilist_id))), "Kitsu")
+        item = next((i for i in data.get("included") or [] if i.get("type") == "anime" and i.get("id")), None)
+        if item:
+            _TITLES[str(item["id"])] = _latin(_titles_of(item.get("attributes") or {}))
+        _MAPPED[anilist_id] = str(item["id"]) if item else None
+    return _MAPPED[anilist_id]
+
+
 def kitsu_id(names, season, get=torrent._get):
-    """The Kitsu id of this season of the show, or None: the first search hit
-    (TV / ONA / OVA) with a title that is the show and says this season."""
-    key = (tuple(names), season)
+    """The Kitsu id of this season of the show, or None: the one linked to the
+    AniList id the names carry (core.right_show.Names). By name when there is
+    no such id or link: the search hit (TV / ONA / OVA) called exactly that,
+    else the first with a title that is the show and says this season."""
+    from core import right_show, seadex
+    key = right_show.key(names, season)
     if key in _IDS:
         return _IDS[key]
-    found, near = None, []
+    aid = right_show.id_of(names)
+    if aid and kitsu_of(aid, get):
+        _IDS[key] = kitsu_of(aid, get)
+        return _IDS[key]
+    found = _by_name(names, season, get)
+    # The name found an entry linked to another AniList show (a remake): not it.
+    if found and aid and seadex.anilist_of_kitsu(found, get) not in (None, aid):
+        found = None
+    _IDS[key] = found
+    return found
+
+
+def _by_name(names, season, get):
+    found, near, alike = None, [], []
+    exact = {torrent.core_name(n) for n in names} - {""}
     for name in names:
         if found or not (name or "").strip():
             continue
@@ -60,15 +99,22 @@ def kitsu_id(names, season, get=torrent._get):
             a = item.get("attributes") or {}
             if a.get("subtype") not in KINDS:
                 continue
-            titles = [a.get("canonicalTitle"), *(a.get("titles") or {}).values(),
-                      *(a.get("abbreviatedTitles") or [])]
-            titles = [t for t in titles if isinstance(t, str) and t.strip()]
-            if any(torrent.same_show(t, names) and torrent.season_of(t) == season for t in titles):
+            titles = _titles_of(a)
+            ended = str(a.get("endDate") or "")[:4]
+            if ended.isdigit():
+                _ENDED[str(item.get("id"))] = int(ended)
+            if any(torrent.core_name(t) in exact and torrent.season_of(t) == season for t in titles):
                 found = str(item.get("id"))
                 _TITLES[found] = _latin(titles)
                 break
+            if any(torrent.same_show(t, names) and torrent.season_of(t) == season for t in titles):
+                alike.append((str(item.get("id")), titles))
+                continue
             if any(_starts_with(t, names) and torrent.season_of(t) == season for t in titles):
                 near.append((str(a.get("startDate") or "9999"), str(item.get("id")), titles))
+    if not found and alike:
+        found, titles = alike[0]
+        _TITLES[found] = _latin(titles)
     if not found and near:
         # Only a longer title starts with the name ("Kaguya-sama wa Kokurasetai:
         # Tensai-tachi no Renai Zunousen" for "Kaguya-sama wa Kokurasetai"): the
@@ -76,7 +122,6 @@ def kitsu_id(names, season, get=torrent._get):
         # a number ("...: Ultra Romantic" is season 3).
         _date, found, titles = min(near)
         _TITLES[found] = _latin(titles)
-    _IDS[key] = found
     return found
 
 
@@ -119,10 +164,12 @@ def episode_in(text):
     return int(m.group(1) or m.group(2)) if m else None
 
 
-def parse_stream(stream, season, ep):
+def parse_stream(stream, season, ep, any_number=False):
     """A Torrentio stream as a release dict like core.torrent.search's, or None
     (no hash, nobody seeds it, or its name says another episode: Torrentio's
-    Kitsu mapping is sometimes off, e.g. "[Cap.207]" listed as season 2's Ep 7)."""
+    Kitsu mapping is sometimes off, e.g. "[Cap.207]" listed as season 2's Ep 7).
+    any_number: the caller checks the number itself (core/right_show.py knows
+    that S01E14 can be this season's Ep 2)."""
     info_hash = (stream.get("infoHash") or "").lower()
     lines = [line.strip() for line in (stream.get("title") or "").split("\n")]
     stats = next((i for i, line in enumerate(lines) if "\U0001F464" in line or "\U0001F4BE" in line), None)
@@ -140,7 +187,7 @@ def parse_stream(stream, season, ep):
     filename = hints.get("filename") or ""
     # The file's name first: a season pack's title names no episode.
     named = next((n for n in (episode_in(filename), episode_in(title)) if n is not None), None)
-    if named is not None and named != ep:
+    if named is not None and named != ep and not any_number:
         return None
     info = torrent.parse_title(title) or torrent.parse_title(filename) or {}
     group = info.get("group") or ""
@@ -169,17 +216,50 @@ def parse_stream(stream, season, ep):
             "source": SOURCE, "tracker": tracker.group(1) if tracker else ""}
 
 
+# "Monster.2026.S01E01", "Monster (2017) S01": the year right after the name.
+_NAME_YEAR = re.compile(r"^(?:\[[^\]]*\]\s*)?[^\[(]*?[\s._(]((?:19|20)\d\d)(?![\dp])")
+
+
+def other_show(r, names, ended=None):
+    """Is this plainly another show? Torrentio matches by words: for "Monster"
+    (2004-2005) it also lists Re:Monster, Netflix's "Monster.2026" and a 2017
+    Norwegian series, and Re:Monster's Arabic had it recommended (2026-12-22).
+    Only on evidence -- a year after the show ended, or a name that merely ends
+    with the show's. A name that isn't recognized is kept: it is mostly the show
+    in another language ("L'attacco dei giganti")."""
+    texts = [t for t in (r.get("title"), r.get("filename")) if t]
+    years = [int(m.group(1)) for m in map(_NAME_YEAR.match, texts) if m]
+    if ended and years and min(years) > ended + 1:
+        return True
+    known = [k for k in map(torrent.core_name, names) if k]
+    longer = False
+    for text in texts:
+        info = torrent.parse_title(text)
+        # "Monster (2004) | Naoki Urasawa's Monster", "Блич / Bleach": each name alone.
+        parts = [info["name"]] if info else re.split(r"[|/]|\s-\s", re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", text))
+        for part in parts:
+            name = torrent.core_name(re.split(r"[\[(]", part)[0])
+            if any(name == k or name.startswith(k + " ") for k in known) or torrent.same_show(name, names):
+                return False
+            longer = longer or any(name.endswith(" " + k) for k in known)
+    return longer
+
+
 def releases(names, season, ep, get=torrent._get):
     """Torrentio's seeded releases of this episode ([] when Kitsu doesn't know
-    the show). Raises core.torrent.TorrentError."""
+    the show), other shows' left out. Raises core.torrent.TorrentError."""
+    from core import right_show
     kid = kitsu_id(names, season, get)
     if not kid:
         return []
     data = _json(get(STREAM_URL.format(id=kid, ep=ep)), "Torrentio")
     out, seen = [], set()
+    known = [*names, *_TITLES.get(kid, [])]
+    show = right_show.show_of(names, season, get)
     for stream in data.get("streams") or []:
-        r = parse_stream(stream, season, ep)
-        if r and r["hash"] not in seen:
+        r = parse_stream(stream, season, ep, any_number=bool(show))
+        # With the show known, core/torrent.py judges each release by it.
+        if r and r["hash"] not in seen and (show or not other_show(r, known, _ENDED.get(kid))):
             seen.add(r["hash"])
             out.append(r)
     return out

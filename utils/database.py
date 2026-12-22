@@ -25,6 +25,25 @@ def init_db():
         conn.commit()
         conn.close()
 
+def recent_torrents(limit=20):
+    """[(profile, episodes as logged, finished at)] of the last downloads that
+    came from torrents, newest first."""
+    with db_lock:
+        conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+        try:
+            rows = conn.execute("SELECT date, profile, episodes FROM downloads_v2 WHERE status = 'Success'"
+                                " AND notes LIKE '%(torrent%' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        finally:
+            conn.close()
+    out = []
+    for date, profile, episodes in rows:
+        try:
+            out.append((profile, episodes, datetime.strptime(date, "%b %d, %Y • %I:%M %p")))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def log_history(profile, episodes_str, status, notes):
     try:
         # We import signals here to avoid Circular Import errors when starting the app!

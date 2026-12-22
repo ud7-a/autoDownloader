@@ -281,7 +281,13 @@ class FastPages(QObject):
         """The tab on screen now: once it is laid out and painted."""
         page = self.window.stackedWidget.currentWidget()
         if page is not None:
-            QTimer.singleShot(0, lambda: self.apply(page))
+            QTimer.singleShot(0, lambda: self._apply_shown(page))
+
+    def _apply_shown(self, page):
+        try:
+            self.apply(page)
+        except RuntimeError:                               # the window closed first
+            pass
 
     def recolour(self):
         for page in list(self.done):

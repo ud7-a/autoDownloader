@@ -28,6 +28,10 @@ class WorkerSignals(QObject):
     # task_finished only fires when something succeeded, so it can't report a
     # run where everything failed.
     run_report = pyqtSignal(dict)
+    # A downloaded episode turned out to be another one (core/episode_check.py):
+    # {"profile", "ep", "why", "path", "aside": True (set aside, another release
+    # is tried) or False (found later: it's still in the Library)}.
+    episode_doubted = pyqtSignal(dict)
     # A profile's known episode range grew (a Watchlist check found newer
     # episodes); carries the profile name so an open Downloader can widen its boxes.
     profile_limits_changed = pyqtSignal(str)

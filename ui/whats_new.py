@@ -40,8 +40,8 @@ TARGETS = (
     ("watchlist", "watchlist_interface", "Open the Watchlist"),
     ("settings", "settings_interface", "Open Settings"),
     ("search", "search_interface", "Open Search"),
-    ("profile", "manager_interface", "Open Profile Manager"),
-    ("witanime", "manager_interface", "Open Profile Manager"),
+    ("profile", "manager_interface", "Open Website downloads"),
+    ("witanime", "manager_interface", "Open Website downloads"),
     ("download", "downloader_interface", "Open the Downloader"),
 )
 

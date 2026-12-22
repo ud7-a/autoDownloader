@@ -48,7 +48,7 @@ _DASH_EP = re.compile(r"\s-\s(\d{1,4})(?:v\d)?(?=[\s\[\(._]|$)")
 _EP_WORD = re.compile(r"\b(?:E|EP|Episode)[\s._]?(\d{1,4})(?:v\d)?\b", re.IGNORECASE)
 _BARE = re.compile(r"(?<![\dx])(\d{1,3})(?:v\d)?(?![\dp]|bit)", re.IGNORECASE)
 
-_SHOWS = {}            # (names, season) -> [(pack, files)], for this run of the app
+_SHOWS = {}            # core.right_show.key -> [(pack, files)], for this run of the app
 
 
 # ------------------------------------------------------------------ pack titles
@@ -110,6 +110,51 @@ def covers(title, names, season):
     if season not in held:
         return None
     return "multi" if len(named) > 1 else "single"
+
+
+def holds_show(title, show):
+    """covers() for a show whose family is known (core.right_show.Show): a pack
+    of exactly it, or of the series with its season in it."""
+    parts = name_parts(title)
+    whose = [show.whose(p) for p in parts]
+    if "own" not in whose and "series" not in whose:
+        return None
+    if whose[0] == "rival":
+        return None
+    named = seasons_in(right_season_text(title))
+    seasons = {s for s, _e in show.numbered(1)}
+    if not named:
+        number = number_season(parts[0], show.titles)
+        # The plain name of a later season is the first one's, unless it says more.
+        if "own" not in whose and show.before and number not in seasons:
+            return None
+    elif not named & (seasons | ({1} if "own" in whose else set())):
+        return None
+    return "multi" if len(named) > 1 else "single"
+
+
+def right_season_text(title):
+    """The title without "Part 2" and the like, which isn't a season."""
+    from core import right_show
+    return right_show._PART.sub(" ", title or "")
+
+
+def file_of(show, pack, files, ep):
+    """episode_file for a show whose family is known: numbered as this episode
+    the way any group counts it."""
+    from core import right_show
+    multi, names = pack["kind"] == "multi", pack.get("names", ())
+    for season, number in sorted(show.numbered(ep), key=lambda n: n[0] != show.season):
+        hit = episode_file(files, season, number, multi=multi, names=names)
+        if hit and right_show.verdict(show, {"filename": hit[1], "pack": pack["title"]}, ep) != right_show.WRONG:
+            return hit
+    # A pack of only this show, counted from 1 ("... Ultra Romantic - 02").
+    if multi or "own" not in [show.whose(p) for p in name_parts(pack["title"])]:
+        return None
+    hit = episode_file(files, 1, ep, names=names)
+    if hit and right_show.verdict(show, {"filename": hit[1], "pack": pack["title"]}, ep) != right_show.WRONG:
+        return hit
+    return None
 
 
 def in_range(title, ep):
@@ -248,7 +293,8 @@ def show_packs(names, season, get=torrent._get, gap=1.0):
     """[(pack, files)]: the seeded packs of this show that hold the season, most
     seeded first, with their .torrent's file list. Kept for the run of the app
     once found; a search that fails is asked again next time."""
-    key = (tuple(names), season)
+    from core import right_show
+    key, show = right_show.key(names, season), right_show.show_of(names, season, get)
     if key in _SHOWS:
         return _SHOWS[key]
     every = all_names(names, season, get)
@@ -264,7 +310,7 @@ def show_packs(names, season, get=torrent._get, gap=1.0):
         for item in items:
             if item["seeders"] <= 0 or not is_pack(item["title"]):
                 continue
-            kind = covers(item["title"], every, season)
+            kind = holds_show(item["title"], show) if show else covers(item["title"], every, season)
             if kind:
                 found.setdefault(item["hash"] or item["torrent"], dict(item, kind=kind, names=every))
     packs = []
@@ -301,11 +347,15 @@ def _size(length):
 def releases(names, season, ep, get=torrent._get, gap=1.0):
     """This episode's files in the show's season packs, as core/torrent.py's
     release dicts (plus "pack": the pack's title, and the file to pick)."""
-    out = []
+    from core import right_show
+    out, show = [], right_show.show_of(names, season, get)
     for pack, files in show_packs(names, season, get, gap):
-        if pack["kind"] == "single" and not in_range(pack["title"], ep):
+        if show:
+            hit = file_of(show, pack, files, ep)
+        elif pack["kind"] == "single" and not in_range(pack["title"], ep):
             continue
-        hit = episode_file(files, season, ep, multi=pack["kind"] == "multi", names=pack.get("names", names))
+        else:
+            hit = episode_file(files, season, ep, multi=pack["kind"] == "multi", names=pack.get("names", names))
         if not hit:
             continue
         index, name, length = hit

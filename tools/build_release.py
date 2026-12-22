@@ -82,8 +82,8 @@ BUNDLE_DATA = [
     ("assets/app_icon.svg", "assets"),                # window and tray icon, in the user's
     ("assets/app_icon_small.svg", "assets"),          # colours (ui/app_icon.py); 32 px and under
     ("assets/finishingDownloadSound.wav", "assets"),  # "downloads finished" sound
-    ("assets/more_dark.svg", "assets"),               # Profile Manager's menu button
-    ("assets/more_light.svg", "assets"),
+    ("assets/fonts", "assets/fonts"),                 # the app's typeface and its license
+    ("assets/icons/phosphor", "assets/icons/phosphor"),  # every icon (ui/icons.py), and theirs
     ("assets/site_icons", "assets/site_icons"),       # Search's site badges
     ("assets/mpvnet", "assets/mpvnet"),               # mpv.net config, shaders, scripts
     ("tools/aria2c.exe", "tools"),                    # the downloader
@@ -117,6 +117,8 @@ REQUIRED_IN_BUNDLE = [
     os.path.join("_internal", "tools", "alass-cli.exe"),
     os.path.join("_internal", "tools", "alass-LICENSE.txt"),
     os.path.join("_internal", "assets", "finishingDownloadSound.wav"),
+    os.path.join("_internal", "assets", "fonts", "SchibstedGrotesk-Variable.ttf"),
+    os.path.join("_internal", "assets", "icons", "phosphor", "arrow-down-regular.svg"),
     # The mpv.net script the Library's watched-episode tracking depends on.
     os.path.join("_internal", "assets", "mpvnet", "scripts", "aed-progress.lua"),
     # ... and the one that offers "Skip opening" from the detected times.

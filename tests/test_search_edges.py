@@ -154,7 +154,7 @@ class TorrentCheckTests(unittest.TestCase):
             return [{"title": "x"}]
         with mock.patch.object(torrent, "_seadex_releases", side_effect=KeyError("releases")), \
                 mock.patch.object(torrent, "_episode_releases", side_effect=nyaa), \
-                mock.patch.object(torrent, "candidates", side_effect=lambda found, *a: found):
+                mock.patch.object(torrent, "candidates", side_effect=lambda found, *a, **k: found):
             self.assertTrue(torrent.has_releases(["Show"], 1, 1, gap=0))
         self.assertEqual(["nyaa"], asked)
 

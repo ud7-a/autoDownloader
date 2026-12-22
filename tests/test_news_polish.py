@@ -252,7 +252,7 @@ class ShelvesTests(TabBase):
         self.assertTrue(forward.isEnabled())
         for _ in range(10):
             shelf.page(1)                                 # never past the last poster
-        self.assertEqual(shelf.width() - shelf.strip.width(), shelf._x)
+        self.assertEqual(12 - shelf._across(), shelf._first)
         self.assertFalse(forward.isEnabled())
         self.assertTrue(back.isEnabled())
         view_all = shelf.controls[2]
@@ -262,6 +262,104 @@ class ShelvesTests(TabBase):
         self.assertEqual(12, sum(1 for r in w._rows if r.url.startswith("c")))
         w._switch("coming")                               # the Coming filter is a grid too
         self.assertEqual([], w.findChildren(Shelf))
+
+    def test_view_all_and_back_dont_shake_the_page(self):
+        """The page was painted once half laid out, and folding it while scrolled
+        down moved all of it: it is laid out by the time the click returns, and
+        stays where it was scrolled to."""
+        w = self.tab(n_coming=30, width=900)
+        w.resize(900, 560)
+        self._app.processEvents()
+        bar, page = w.scroll.verticalScrollBar(), w.scroll.widget()
+
+        def places():
+            return [(b.y(), b.height()) for b in w._headings] + [page.height(), bar.value()]
+        row_height = page.height()
+        w._toggle_coming_grid()
+        now = places()
+        for _ in range(4):
+            self._app.processEvents()
+        self.assertEqual(now, places())
+        self.assertGreater(page.height(), row_height)
+        down = row_height - w.scroll.viewport().height() + 90            # further than the row goes
+        bar.setValue(down)
+        w._toggle_coming_grid()
+        now = places()
+        self.assertEqual(down, bar.value())
+        for _ in range(4):
+            self._app.processEvents()
+        self.assertEqual(now, places())
+        bar.setValue(0)                                                   # and no longer than needed
+        self._app.processEvents()
+        self.assertEqual(row_height, page.height())
+
+    def test_the_slide_ends_on_the_page_it_was_sent_to(self):
+        from ui.news_tab import Shelf
+        from ui.smooth_scroll import clock
+        w = self.tab(n_coming=30)
+        shelf, = w.findChildren(Shelf)
+        n = shelf._across()
+        shelf.page(1)
+        self.assertTrue(clock().running(shelf.slide))        # at the screen's rate, not Qt's 60 Hz
+        self.assertFalse(shelf.slide.isHidden())
+        shelf.slide.val = shelf.slide.dist // 2
+        shelf.page(1)                                        # clicked again on the way
+        self.assertEqual(2 * n, shelf._first)
+        shelf.slide.val = shelf.slide.dist                   # there
+        self.assertTrue(shelf.slide.isHidden())
+        self.assertFalse(clock().running(shelf.slide))
+        self.assertEqual(shelf._left(), shelf.strip.pos())
+        shelf.page(-1)
+        shelf.resize(shelf.width() - 200, shelf.height())    # the window resized on the way
+        self.assertTrue(shelf.slide.isHidden())
+        self.assertEqual(shelf._left(), shelf.strip.pos())
+
+    def test_a_touchpad_swipe_is_one_page(self):
+        """Every small step of a swipe went a page further: to the end at once."""
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QWheelEvent
+        from ui.news_tab import Shelf
+        w = self.tab(n_coming=31)
+        shelf, = w.findChildren(Shelf)
+
+        def turn(dx):
+            shelf.wheelEvent(QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(dx, 0),
+                                         Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                         Qt.ScrollPhase.NoScrollPhase, False))
+        for _ in range(20):
+            turn(-15)
+        self.assertEqual(shelf._across(), shelf._first)
+        shelf.slide.val = shelf.slide.dist
+        turn(120)                                            # a mouse wheel's notch: a page
+        self.assertEqual(0, shelf._first)
+
+    def test_only_whole_posters_at_any_width_and_on_any_page(self):
+        """The last poster on the shelf was cut by the window's edge."""
+        from ui.news_tab import TILE_GAP, Shelf
+        w = self.tab(n_coming=30)
+        shelf, = w.findChildren(Shelf)
+        for width in (331, 700, 1013, 1384, 1561, 2438, 3700):
+            shelf.resize(width, 300)
+            for _page in range(4):
+                x = shelf._left().x()
+                edges = [(tile.x() + x, tile.x() + x + tile.width()) for tile in shelf.tiles]
+                seen = [e for e in edges if e[1] > 0 and e[0] < width]
+                self.assertTrue(all(a >= 0 and b <= width for a, b in seen), (width, seen))
+                self.assertEqual(shelf._across(), len(seen))
+                self.assertLess(width - seen[-1][1], TILE_GAP)         # and they fill it
+                shelf.page(1)
+            shelf._first = 0
+
+    def test_a_long_name_is_shown_in_full(self):
+        from ui.news_tab import ComingTile
+        name = "The World's Finest Assassin Gets Reincarnated in Another World as an Aristocrat"
+        tile = ComingTile({"url": "x", "title": name}, {"state": self.state("coming", when="2027")})
+        self.addCleanup(tile.deleteLater)
+        for width in (120, 148, 200):
+            high = tile.fit(width)
+            self.assertEqual(name, tile.title.text())
+            self.assertGreaterEqual(tile.title.height(), tile.title.heightForWidth(width))
+            self.assertGreater(high, tile.poster.height() + tile.title.height())
 
     def test_a_shelf_that_fits_has_no_arrows(self):
         from ui.news_tab import Shelf

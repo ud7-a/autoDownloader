@@ -40,11 +40,9 @@ def _json(raw):
         raise torrent.TorrentError("SeaDex answered with something unreadable") from e
 
 
-def _mapped(names, season, site, cache, get):
-    """The season's id on `site` ("anilist/anime", "anidb"), from its Kitsu id's
+def _mapped(kid, site, cache, get):
+    """A Kitsu entry's id on `site` ("anilist/anime", "anidb"), from its
     mappings; None if unknown."""
-    from core import torrentio
-    kid = torrentio.kitsu_id(names, season, get)
     if not kid:
         return None
     if kid not in cache:
@@ -57,13 +55,26 @@ def _mapped(names, season, site, cache, get):
 
 
 def anilist_id(names, season, get=torrent._get):
-    """The season's AniList id, from its Kitsu id's mappings; None if unknown."""
-    return _mapped(names, season, "anilist/anime", _ANILIST, get)
+    """The season's AniList id: the one the names carry (core.right_show.Names),
+    else from its Kitsu id's mappings; None if unknown."""
+    from core import right_show, torrentio
+    return right_show.id_of(names) or anilist_of_kitsu(torrentio.kitsu_id(names, season, get), get)
+
+
+def anilist_of_kitsu(kid, get=torrent._get):
+    return _mapped(kid, "anilist/anime", _ANILIST, get)
+
+
+def anidb_of(anilist_id, get=torrent._get):
+    """The AniDB id of the show an AniList id is; None if Kitsu doesn't link them."""
+    from core import torrentio
+    return _mapped(torrentio.kitsu_of(anilist_id, get), "anidb", _ANIDB, get)
 
 
 def anidb_id(names, season, get=torrent._get):
     """The season's AniDB id (AnimeTosho files releases by it); None if unknown."""
-    return _mapped(names, season, "anidb", _ANIDB, get)
+    from core import torrentio
+    return _mapped(torrentio.kitsu_id(names, season, get), "anidb", _ANIDB, get)
 
 
 def entry(aid, get=torrent._get):
@@ -100,6 +111,31 @@ def episode_file(files, season, ep):
     return best
 
 
+def file_of(show, files, ep):
+    """episode_file for a show whose family is known (core.right_show.Show): the
+    file numbered as this episode the way any group counts it, never the same
+    number of another season (One Piece's S08E02 is Ep 230, not Ep 2)."""
+    from core import right_show
+    loose = None
+    for i, f in enumerate(files or []):
+        name = os.path.basename(str((f or {}).get("name") or "").replace("\\", "/"))
+        if not name.lower().endswith(VIDEO) or EXTRAS.search(name):
+            continue
+        season, number, part, _head = right_show._read(name)
+        running = [int(n) for n in _ABSOLUTE.findall(name) if not 1960 <= int(n) < 2050]     # not "(2011)"
+        if not show.before and ep in running:
+            return i, dict(f, name=name)
+        if number is None or (running and not show.before and season != 1):
+            continue
+        if (season, number) in show.numbered(ep):
+            return i, dict(f, name=name)
+        # Counted from 1: not in the second half of a season, whose first half
+        # is usually in the same torrent.
+        if loose is None and show.fits(season, number, ep, "series" if show.offset else "own", part):
+            loose = i, dict(f, name=name)
+    return loose
+
+
 def seeders(page, get=torrent._get):
     """Seeders on the release's Nyaa page (0 when it can't be read)."""
     if page not in _SEEDS:
@@ -126,17 +162,20 @@ def _size(length):
 def releases(names, season, ep, get=torrent._get):
     """This episode's SeaDex releases on Nyaa, in the shape core/torrent.py uses
     (plus "seadex": "best" / "alt" and the file to pick), best first."""
+    from core import right_show
     aid = anilist_id(names, season, get)
     found = entry(aid, get) if aid else None
     if not found:
         return []
-    out = []
+    out, show = [], right_show.show_of(names, season, get)
     for tr in found["trs"]:
         if not isinstance(tr, dict) or tr.get("tracker") != "Nyaa":
             continue
         page = str(tr.get("url") or "")
         m = NYAA_VIEW.match(page)
-        hit = episode_file(tr.get("files"), season, ep) if m else None
+        hit = None
+        if m:
+            hit = file_of(show, tr.get("files"), ep) if show else episode_file(tr.get("files"), season, ep)
         if not hit:
             continue
         _i, f = hit

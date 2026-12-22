@@ -20,6 +20,10 @@ current stable version; prereleases are intended for testing.
 - Cloud notification setup sends the configured webhook to the service and
   synchronizes followed-show information. Authenticated service calls use the
   subscriber token. This does not synchronize the local download-history database.
+- With **Settings > Downloads > Check each new episode's picture** on (the
+  default), two or three small still pictures from each new episode are sent to
+  [trace.moe](https://trace.moe) to confirm it is the right one. No file name,
+  profile or account detail goes with them.
 
 ## Cloud service
 

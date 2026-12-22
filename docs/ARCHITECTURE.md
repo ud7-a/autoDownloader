@@ -15,7 +15,8 @@ Fluent-style dark appearance; the widgets are Qt widgets.
 | `ui/search_tab.py` | Source search, show details, and loading built-in profiles |
 | `ui/watchlist_tab.py` | Followed shows, release schedules, and cloud notification settings |
 | `ui/watch_later_tab.py` | Library: Watching, Watch later, Completed, and playback actions |
-| `ui/manager_tab.py` | Editable site automation paths and profile import/export |
+| `ui/manager_tab.py` | Website downloads page: each show's address, its website's download servers, import/export |
+| `core/site_servers.py` | Which shows share a website's servers, which servers the app still updates, steps in words |
 | `core/selenium_engine.py` | Chrome navigation, mirror selection, and aria2c download execution |
 | `core/watcher.py` | Remote command polling when the main app is closed |
 | `utils/config.py` | Settings, profiles, and desktop cloud-service calls |

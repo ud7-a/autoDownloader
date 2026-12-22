@@ -1422,13 +1422,16 @@ class DesignADownloaderTests(unittest.TestCase):
         self.assertEqual((datetime.date(2026, 12, 7), "", ["A"]), days["monday"])   # next Monday
         self.assertEqual(("", ["B"]), days["saturday"][1:])
         self.assertEqual(["C"], [i["title"] for i in week["unknown"]])
-        self.assertEqual([], week["finished"])
-        # A season AniList says has ended goes under "Season finished", not unknown.
+        # A season AniList says has ended isn't on the board, but for what was missed of it.
         over = {"title": "D", "finished": True, "latest_max": 12, "seen_max": 12}
         week = build_week(wl + [over], today, lambda e: e["title"], lambda p: {12} if p == "D" else set(),
                           lambda p: set())
         self.assertEqual(["C"], [i["title"] for i in week["unknown"]])
-        self.assertEqual([("D", "Episode 12 ready")], [(i["title"], i["line"]) for i in week["finished"]])
+        self.assertNotIn("D", [i["title"] for _k, _d, _s, items in week["days"] for i in items])
+        self.assertEqual([], [i["title"] for i in week["missed"] if i["title"] == "D"])
+        week = build_week([over], today, lambda e: e["title"], lambda p: {11}, lambda p: set())
+        self.assertEqual([("D", [12])], [(i["title"], i["episodes"]) for i in week["missed"]])
+        week = build_week(wl, today, lambda e: e["title"], lambda p: {4} if p == "A" else set(), lambda p: set())
         monday =dict((k, items) for k, _d, _s, items in week["days"])["monday"][0]
         self.assertEqual(("Episode 5", "soon"), (monday["line"], monday["tone"]))  # 4 is downloaded
 
@@ -1517,7 +1520,7 @@ class DesignADownloaderTests(unittest.TestCase):
 
     def test_board_refilled_on_screen_keeps_its_days(self):
         # The Downloader refills the board in its showEvent, with the board on
-        # screen. Its new day columns (and finished shows) must count in the
+        # screen. Its new day columns (and shows without a day) must count in the
         # layout at once, not on the event loop's next pass: at start-up that
         # pass waited for the other tabs to build, and the board showed no days.
         import datetime
@@ -1525,7 +1528,7 @@ class DesignADownloaderTests(unittest.TestCase):
         from ui.week_board import WeekBoard, build_week
         today = datetime.date(2026, 12, 21)
         wl = [{"title": "Thu", "release_day": "thursday", "latest_max": 12, "seen_max": 11},
-              {"title": "Done", "finished": True, "latest_max": 12, "seen_max": 12}]
+              {"title": "New", "latest_max": 12, "seen_max": 12}]
         week = build_week(wl, today, lambda e: e["title"], lambda p: set(), lambda p: set())
         board = WeekBoard()
         self.addCleanup(board.deleteLater)
@@ -1537,7 +1540,8 @@ class DesignADownloaderTests(unittest.TestCase):
         self.assertEqual(7, len(days))
         self.assertFalse(any(d.isHidden() for d in days))
         self.assertGreater(board.grid_host.sizeHint().height(), 0)
-        row = board.finished_row
+        row = board.unknown_row
+        self.assertEqual(1, row.count())
         self.assertFalse(any(row.itemAt(i).widget().isHidden() for i in range(row.count())))
 
     def test_download_from_board_starts_those_episodes(self):

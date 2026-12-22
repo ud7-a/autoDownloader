@@ -56,13 +56,22 @@ def settings_used():
     return used
 
 
+def settings_listed():
+    """The keys of app_settings as utils/config.py writes them: the live dict
+    loses some to other tests (an ended download pops "unfinished_session")."""
+    with open(os.path.join(ROOT, "utils", "config.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    listed = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                  and any(_is_settings(t) for t in node.targets))
+    return {key.value for key in listed.keys if isinstance(key, ast.Constant)}
+
+
 class EverySettingIsKept(unittest.TestCase):
     def test_all_are_listed(self):
-        from utils import config
-        used = settings_used()
+        used, listed = settings_used(), settings_listed()
         self.assertIn("cleanup_keep", used)              # found through its constant
         self.assertIn("download_dir", used)
-        self.assertEqual({}, {k: where for k, where in used.items() if k not in config.app_settings})
+        self.assertEqual({}, {k: where for k, where in used.items() if k not in listed})
 
 
 if __name__ == "__main__":

@@ -151,3 +151,12 @@ RETIRED_FLOWS = {
     }),
 }
 
+# The same for single servers: flow_fingerprint({name: steps}) of every server as
+# it was shipped before the current one. In a profile whose list was changed (a
+# server moved, removed, edited or added), the ones still as the app shipped them
+# keep getting fixes; only the edited ones stay behind. Starts empty: a server
+# whose steps change here gets its old fingerprint added.
+RETIRED_SERVERS = {
+    "witanime.site": frozenset(),
+}
+

@@ -68,6 +68,29 @@ def speed_words(seeders):
     return "Very slow download"
 
 
+def usual_speed(speeds):
+    """The middle one of the last torrents' speeds (bytes per second), or 0."""
+    good = sorted(s for s in speeds or () if isinstance(s, (int, float)) and s > 0)
+    return good[len(good) // 2] if good else 0
+
+
+def time_words(size, seeders, speed):
+    """'About 25 min': an episode of `size` bytes at `speed`, the usual one here
+    (usual_speed). In words (speed_words) before any torrent has been measured,
+    and for one few people share, whose speed is theirs and not this PC's."""
+    if not size or not speed or seeders < 10:
+        return speed_words(seeders)
+    minutes = size / speed / 60
+    if minutes < 1:
+        return "Under a minute"
+    if minutes < 10:
+        return f"About {round(minutes)} min"
+    minutes = 5 * round(minutes / 5) if minutes < 57.5 else 10 * round(minutes / 10)
+    if minutes < 60:
+        return f"About {minutes} min"
+    return f"About {minutes // 60} h" + (f" {minutes % 60} min" if minutes % 60 else "")
+
+
 def status_words(r):
     """The Downloader's status line for a release being downloaded:
     'Blu-ray by Flugel, fixed version, 1080p'."""

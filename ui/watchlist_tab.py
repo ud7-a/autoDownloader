@@ -219,7 +219,8 @@ def acknowledge_downloaded(entries=None, download_dir=None):
 def torrent_names(entry):
     """([names to search the torrent sites for], season) for a followed anime:
     its profile's names (core/torrent.show_names) when it has one, its title."""
-    from core import torrent
+    from core import right_show, torrent
+    from core.anilist_search import anilist_of
     from utils.config import sites_data, config_lock
     from ui.week_board import profile_for
     title = entry.get("title") or ""
@@ -229,6 +230,8 @@ def torrent_names(entry):
     names, season = torrent.show_names(profile) if profile else ([], torrent.season_of(title))
     if title and title not in names:
         names.append(title)
+    if not right_show.id_of(names):
+        names = right_show.with_id(names, anilist_of(entry))
     return names, season
 
 
@@ -324,7 +327,7 @@ def check_torrent_only(entry, media_of=None, out=None):
     newest aired is asked first -- usually the only question, where counting up
     from the last one found asked once per episode (16 after a season away).
     `out(ep)`: tests; is episode `ep` on torrent (raises when nobody answers)."""
-    from core import anilist_search as al, torrent
+    from core import anilist_search as al, right_show, torrent
     before = int(entry.get("latest_max") or 0)
     try:
         m = (media_of or al.media)(al.anilist_of(entry))
@@ -343,7 +346,7 @@ def check_torrent_only(entry, media_of=None, out=None):
             del info["release_day"]
     names = names or [entry.get("title") or ""]
     season = torrent.season_of(names[0])
-    search = list(names)
+    search = right_show.with_id(names, al.anilist_of(entry))
     if has_site(entry) and out is None:
         # A show on a site: its profile's names too (what its downloads search).
         try:
@@ -1443,7 +1446,8 @@ class WatchlistWidget(QWidget):
                          position=InfoBarPosition.TOP, duration=3000, parent=self.window())
             return
         title, template, _domain, latest, _spec = item
-        go, prefer = self._choose_release(w, title, template, [int(w.get("seen_max") or 0) + 1, latest])
+        go, prefer = self._choose_release(w, title, template,
+                                          range(int(w.get("seen_max") or 0) + 1, latest + 1))
         if not go:
             return
         # Not marked seen here: acknowledge_downloaded() does it once the files
@@ -1474,7 +1478,7 @@ class WatchlistWidget(QWidget):
             return True, None                  # from the site: its own FHD / HD question
         names, season = watch_search_names(title, template)
         dlg = ReleasePickerDialog(title, names, season, min(episodes), self.window(),
-                                  preferred_res=last, website_backup=site)
+                                  preferred_res=last, website_backup=site, episodes=episodes)
         if not dlg.exec():
             return False, None
         if dlg.use_website:

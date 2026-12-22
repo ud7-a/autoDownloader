@@ -16,12 +16,13 @@ the rest of the app can't tell the two sources apart.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 
-from core import release_names
+from core import episode_check, release_names
 from core import selenium_engine as se
 from core import torrent
 from core.signals import signals
@@ -40,6 +41,10 @@ TEMP_DIR = ".aed-torrents"   # inside the download folder: the move is a rename
 # SLOW_AFTER seconds in, while it is under half done and would take SLOW_ETA more.
 SLOW_AFTER = 180
 SLOW_ETA = 40 * 60
+# note_speed: finished torrents remembered, and the least one must have moved.
+SPEEDS_KEPT = 8
+SPEED_MIN_BYTES = 50 * 1024 ** 2
+SPEED_MIN_SECONDS = 10
 # Public trackers asked for peers on top of the torrent's own: an old torrent's
 # few seeders are often only known to some of them. (Nyaa's own tracker first.)
 EXTRA_TRACKERS = (
@@ -86,6 +91,54 @@ def video_in(folder, name=None):
     return best
 
 
+def note_speed(moved, seconds):
+    """Remember how fast a finished torrent came (the last SPEEDS_KEPT), for the
+    release picker's times. A small or very short one says nothing."""
+    if moved < SPEED_MIN_BYTES or seconds < SPEED_MIN_SECONDS:
+        return
+    from utils.config import save_config
+    with config_lock:
+        kept = [*(app_settings.get("torrent_speeds") or []), round(moved / seconds)]
+        app_settings["torrent_speeds"] = kept[-SPEEDS_KEPT:]
+        save_config()
+
+
+def learn_speeds():
+    """With no torrent measured yet: the speeds of the ones downloaded before
+    note_speed, so the release picker has times from the start. An episode's
+    file is made when its download begins and last written when it ends (the
+    move into the show's folder keeps both, subtitles are files of their own)."""
+    with config_lock:
+        if app_settings.get("torrent_speeds"):
+            return
+        folder = app_settings.get("download_dir") or ""
+    from utils.config import save_config
+    from utils.database import recent_torrents
+    speeds = []
+    try:
+        for profile, episodes, finished in recent_torrents():
+            spans = re.findall(r"(\d+)(?:-(\d+))?", episodes or "")             # "1-3, 5"
+            for ep in [n for a, b in spans for n in range(int(a), int(b or a) + 1)]:
+                for ext in (".mkv", ".mp4"):
+                    path = os.path.join(folder, safe_folder_name(profile), se.episode_filename(profile, ep, ext))
+                    try:
+                        st = os.stat(path)
+                    except OSError:
+                        continue
+                    seconds = st.st_mtime - getattr(st, "st_birthtime", st.st_mtime)
+                    # Only the file that download left: not one replaced or copied since.
+                    if (abs(finished.timestamp() - st.st_mtime) < 12 * 3600
+                            and st.st_size >= SPEED_MIN_BYTES and seconds >= SPEED_MIN_SECONDS):
+                        speeds.append(round(st.st_size / seconds))
+    except Exception:
+        _log.exception("Couldn't work out the past torrents' speed")
+    if speeds:
+        with config_lock:
+            if not app_settings.get("torrent_speeds"):
+                app_settings["torrent_speeds"] = speeds[:SPEEDS_KEPT][::-1]      # oldest first, as note_speed
+                save_config()
+
+
 def _stopped(task_id, ep):
     return (se.cancel_event.is_set() or se.CURRENT_TASK_ID != task_id
             or (se.ep_cancel_events.get(ep) and se.ep_cancel_events[ep].is_set()))
@@ -119,6 +172,7 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
         se.ep_aria2_processes[ep] = proc
         interrupted = slow = False
         started = time.monotonic()
+        first = last = None                 # (total, bytes done, when): this run's share of the file
         try:
             for line in proc.stdout:
                 if _stopped(task_id, ep) or se.pause_event.is_set() or se.ep_pause_events[ep].is_set():
@@ -127,6 +181,10 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
                 m = se._ARIA_PROGRESS_RE.search(line)
                 if m:
                     pct = int(m.group(3))
+                    last = (m.group(2), se._aria_to_bytes(m.group(1)), time.monotonic())
+                    # A magnet's description comes first, with a size of its own.
+                    if first is None or first[0] != last[0]:
+                        first = last
                     if (give_up and not slow_checked
                             and too_slow(se._aria_to_bytes(m.group(1)), se._aria_to_bytes(m.group(2)),
                                          pct, time.monotonic() - started)):
@@ -158,20 +216,23 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
             return False
         if interrupted:
             continue                        # paused (loop waits) or cancelled (loop ends)
+        if code == 0 and first:
+            note_speed(last[1] - first[1], last[2] - first[2])
         return code == 0
     return False
 
 
-def _better_waiting(names, season, ep, quality, get, prefer, release, tried):
+def _better_waiting(names, season, ep, quality, get, prefer, release, tried, wrong=()):
     """download_torrent's give_up for this release: True when another release
     of the episode has at least twice its seeders (and a try is left for it).
-    None on the last try: that one is never abandoned for being slow."""
+    None on the last try: that one is never abandoned for being slow.
+    wrong: releases found to be another episode, never worth waiting for."""
     if len(tried) >= RELEASE_TRIES:
         return None
 
     def better():
         try:
-            other = torrent.find_release(names, season, ep, quality, get, prefer=prefer, skip=tried)
+            other = torrent.find_release(names, season, ep, quality, get, prefer=prefer, skip=[*tried, *wrong])
         except torrent.TorrentError:
             return False
         return bool(other) and other.get("seeders", 0) >= 2 * max(1, release.get("seeders", 0))
@@ -187,6 +248,24 @@ def saved_preference(settings):
     if isinstance(pick, dict) and pick.get("res"):
         return pick, pick["res"]
     return None, "1080p"
+
+
+def _check_file(plan, video, names, season, ep, release, get, site_key, folder):
+    """episode_check.Found for a finished download, before it joins the Library.
+    A failing check never costs the episode."""
+    looked = plan.wants(ep, release)
+    try:
+        found = episode_check.check(video, names, season, ep, get, picture=looked,
+                                    reserve=episode_check.RESERVE if plan.big else 0)
+    except Exception:
+        _log.exception("Ep %s: checking that it's the right episode failed", ep)
+        return episode_check.Found(episode_check.UNKNOWN)
+    for skipped in plan.note(ep, release, looked, found.verdict):
+        # Its pack holds a wrong file: the episodes let through unchecked are looked at too.
+        path = os.path.join(folder, se.episode_filename(site_key, skipped, os.path.splitext(video)[1]))
+        if os.path.isfile(path):
+            episode_check.wait_for(site_key, skipped, path, dict(release, sure=False))
+    return found
 
 
 def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selected_sound, volume,
@@ -223,6 +302,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     if prefer and prefer.get("res"):
         quality = prefer["res"]
     names, season = torrent.show_names(site_key)
+    plan, aside, unchecked = episode_check.Plan(episodes_list), [], []
     subs_from = {}
     status = lambda text, color="#ffffff": signals.update_status.emit(f"Status: {text}", color)  # noqa: E731
     try:
@@ -241,12 +321,13 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             signals.update_active_download.emit(ep, "🔎 Looking on Nyaa and Torrentio...")
             status(f"Looking for Ep {ep} on Nyaa and Torrentio...")
             tried, release, video, temp_dir = [], None, None, None
+            wrong, found = episode_check.known_wrong(site_key, ep), None
             # A dead torrent (no peers, never gets its metadata) gives way to the
             # next-best release, up to RELEASE_TRIES of them.
             while len(tried) < RELEASE_TRIES and not _stopped(task_id, ep):
                 try:
                     release = torrent.find_release(names, season, ep, quality, get, prefer=prefer,
-                                                   skip=tried)
+                                                   skip=[*tried, *wrong])
                 except torrent.TorrentError as e:
                     release = None
                     status(f"❌ {e}", "#e74c3c")
@@ -276,13 +357,33 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                         source = release["magnet"]          # Torrentio: no .torrent file
                     ok = download_torrent(ep, source, temp_dir, task_id, file_index=file_index,
                                           give_up=_better_waiting(names, season, ep, quality, get, prefer,
-                                                                  release, tried))
+                                                                  release, tried, wrong))
                 except (torrent.TorrentError, OSError, KeyError) as e:
                     status(f"❌ Ep {ep}: {e}", "#e74c3c")
                     ok = False
                 video = video_in(temp_dir, release.get("filename")) if ok else None
                 if video:
-                    break
+                    signals.update_active_download.emit(ep, "🔎 Checking that it's the right episode...")
+                    found = _check_file(plan, video, names, season, ep, release, get, site_key, folder)
+                    if found.verdict != episode_check.WRONG:
+                        break
+                    episode_check.mark_wrong(site_key, ep, release.get("hash"))
+                    try:
+                        kept = episode_check.set_aside(download_dir, site_key, video)
+                    except OSError as e:
+                        # It can't be moved: it stays where it is (nothing found wrong is deleted).
+                        _log.warning("Ep %s: a wrong file couldn't be set aside (%s): %s", ep, e, video)
+                        kept, temp_dir = video, None
+                    video = None
+                    aside.append(ep)
+                    status(f"Ep {ep}: not the right episode, {found.why}. Trying another release.", "#f39c12")
+                    signals.episode_doubted.emit({"profile": site_key, "ep": ep, "why": found.why,
+                                                  "path": kept, "aside": True})
+                    if temp_dir:
+                        shutil.rmtree(temp_dir, ignore_errors=True)
+                    if not _stopped(task_id, ep):
+                        signals.update_active_download.emit(ep, "❌ That was another episode. Trying another release...")
+                    continue
                 shutil.rmtree(temp_dir, ignore_errors=True)
                 if not _stopped(task_id, ep):
                     signals.update_active_download.emit(ep, "❌ That torrent didn't finish. Trying another...")
@@ -291,6 +392,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     failed.append(ep)
                     signals.update_active_download.emit(
                         ep, "❌ No torrent found for this episode." if not tried
+                        else "❌ The releases found were another episode." if ep in aside
                         else "❌ The torrent didn't finish.")
                 signals.remove_active_download.emit(ep)
                 continue
@@ -332,6 +434,11 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     ep, "💬 No Arabic subtitles yet. Getting the website's episode for now...")
                 signals.remove_active_download.emit(ep)
                 continue
+            if found is not None and found.later is not None:
+                episode_check.wait_for(site_key, ep, target, release, wait=found.later)
+                unchecked.append(ep)
+            else:
+                episode_check.forget(site_key, ep)
             done.append(ep)
             # Done: it must not come back as "continue downloading?" at the next
             # launch (the site engine drops its finished episodes the same way).
@@ -344,7 +451,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             if not done:
                 status("❌ No episode could be downloaded.", "#e74c3c")
             else:
-                status(f"🎉 Done. {subtitle_summary(subs_from)}", "#2ecc71")
+                status(f"🎉 Done. {subtitle_summary(subs_from)} {check_summary(aside, unchecked)}".rstrip(), "#2ecc71")
                 _finish_alerts(site_key, failed, webhook_url, selected_sound, volume)
     except Exception:
         status("❌ The download stopped on an unexpected error. What happened is in app.log (Settings > Help).", "#e74c3c")
@@ -406,6 +513,17 @@ def _restore_missing(download_dir, site_key, eps):
             note_downloaded(site_key, back)
         except Exception:
             _log.exception("Couldn't mark the episodes downloaded in the Library")
+
+
+def check_summary(aside, unchecked):
+    """'Not checked yet: Ep 4.' and the wrong files set aside, or ""."""
+    from utils.storage import episode_spec
+    parts = []
+    if aside:
+        parts.append(f"A wrong file was set aside for Ep {episode_spec(sorted(set(aside)))}.")
+    if unchecked:
+        parts.append(f"Not checked yet: Ep {episode_spec(unchecked)}, the app will look again later.")
+    return " ".join(parts)
 
 
 def subtitle_summary(subs_from):

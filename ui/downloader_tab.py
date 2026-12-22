@@ -61,8 +61,8 @@ def watch_search_names(title, template):
     """([names], season) a Watchlist download of `title` searches the torrent
     sites by: those of the profile start_watch_download runs it under (the
     release picker lists what that run will find)."""
-    from core import torrent
-    from core.anilist_search import anilist_id_of
+    from core import right_show, torrent
+    from core.anilist_search import anilist_id_of, anilist_of
     from ui.search_tab import torrent_profile_for
     from utils.config import get_watchlist
     aid = anilist_id_of(template)
@@ -74,6 +74,10 @@ def watch_search_names(title, template):
         # Held for the run only (_start_torrent_watch): AniList's names from the Watchlist.
         entry = next((w for w in get_watchlist() if w.get("url") == template), {})
         names += [n for n in (entry.get("torrent_names") or [title]) if n and n not in names]
+    if not right_show.id_of(names):
+        entry = next((w for w in get_watchlist() if template and template in (w.get("url"),
+                                                                              w.get("latest_template"))), None)
+        names = right_show.with_id(names, aid or anilist_of(entry))
     return names, season
 
 
@@ -261,7 +265,7 @@ class DownloaderWidget(QWidget):
         site_row.addWidget(self.combo_site, 1)
 
         self.btn_goto_profiles = t.make_button("Create Profile", "normal", icons.Regular.ADD)
-        self.btn_goto_profiles.setToolTip("Open Profile Manager to add a website profile")
+        self.btn_goto_profiles.setToolTip("Open Website downloads to add a show by its address")
         self.btn_goto_profiles.clicked.connect(self.goto_profiles_signal.emit)
         self.btn_goto_profiles.hide()
         site_row.addWidget(self.btn_goto_profiles)
@@ -1519,6 +1523,7 @@ class DownloaderWidget(QWidget):
         # Folder / lookup key = the anime name (so videos land in a sensible folder).
         site_key = safe_folder_name(title) or "Anime"
 
+        from core import right_show
         from core.anilist_search import anilist_id_of
         if anilist_id_of(template):
             self._start_torrent_watch(title, template, episodes_list, episodes_str, target_dir,
@@ -1553,11 +1558,12 @@ class DownloaderWidget(QWidget):
             if not any(isinstance(v, list) and v for v in step_paths.values()):
                 self._warn("No Download Steps",
                            f"No automation steps configured for {domain}. Set up one "
-                           f"profile for this site in Profile Manager first.")
+                           f"show from this site on the Website downloads page (Settings) first.")
                 return False
             # In memory only: never saved, removed when this run ends.
             hold_transient(site_key, {"url": template, "next_btn_xpath": next_btn,
-                                      "step_paths": step_paths, "last_episodes": episodes_str})
+                                      "step_paths": step_paths, "last_episodes": episodes_str,
+                                      "anilist_id": right_show.id_of(watch_search_names(title, template)[0])})
         elif pinned_flow is None:
             # Only an unsupported site falls back to the existing profile's steps, so
             # that profile is the one that has to be configured.
@@ -1661,7 +1667,7 @@ class DownloaderWidget(QWidget):
         if not base_url:
             InfoBar.warning(
                 title="URL Required",
-                content="The selected profile has no Base URL. Please configure it in the Profile Manager first.",
+                content="This show has no address on a website. Add one on the Website downloads page (Settings) first.",
                 orient=Qt.Orientation.Horizontal,
                 isClosable=True,
                 position=InfoBarPosition.TOP,
@@ -1707,7 +1713,7 @@ class DownloaderWidget(QWidget):
         if total_steps == 0:
             InfoBar.warning(
                 title="No Automation Steps",
-                content="The selected profile has no automation steps in any path. Please add steps in the Profile Manager first.",
+                content="The website of this show has no download servers with steps. Add them on the Website downloads page (Settings) first.",
                 orient=Qt.Orientation.Horizontal,
                 isClosable=True,
                 position=InfoBarPosition.TOP,
@@ -1793,7 +1799,7 @@ class DownloaderWidget(QWidget):
             # profile's website in the same run, as Watchlist downloads do.
             params["site_fallback"] = {"headless": params["headless"], "concurrency": params["concurrency"],
                                        "step_paths_override": None, "ask_hd": False}
-        release = self._pick_release(site, episodes_list[0])
+        release = self._pick_release(site, episodes_list)
         if release is None:
             return                                      # cancelled
         if release == "website":
@@ -1806,8 +1812,9 @@ class DownloaderWidget(QWidget):
         save_config()
         self._launch(params)
 
-    def _pick_release(self, site, ep):
-        """The release chosen in the picker for the first episode, or None."""
+    def _pick_release(self, site, episodes):
+        """The release chosen in the picker for `episodes` (the first one's are
+        listed), or None."""
         from core.torrent import show_names
         from ui.release_picker import ReleasePickerDialog
         names, season = show_names(site)
@@ -1815,8 +1822,8 @@ class DownloaderWidget(QWidget):
             last = (app_settings.get("torrent_pick") or {}).get("res") or "1080p"
         with config_lock:
             has_site = bool(sites_data.get(site, {}).get("url", "").strip())
-        dialog = ReleasePickerDialog(site, names, season, ep, self.window(), preferred_res=last,
-                                     website_backup=has_site)
+        dialog = ReleasePickerDialog(site, names, season, episodes[0], self.window(), preferred_res=last,
+                                     website_backup=has_site, episodes=episodes)
         if not dialog.exec():
             return None
         return "website" if dialog.use_website else dialog.chosen
@@ -1836,7 +1843,7 @@ class DownloaderWidget(QWidget):
                 pass      # already dismissed or destroyed by Qt
             self._conn_infobar = InfoBar.warning(
                 title="Connection Failed",
-                content=f"Could not connect to the profile Base URL. Please check your internet connection or the URL itself.\nError: {err}",
+                content=f"Could not connect to the website. Please check your internet connection or the URL itself.\nError: {err}",
                 orient=Qt.Orientation.Horizontal,
                 isClosable=True,
                 position=InfoBarPosition.TOP,

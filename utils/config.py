@@ -51,6 +51,9 @@ app_settings = {
     "concurrency": 3,
     # Ids of one-time profile migrations already applied (see _PROFILE_MIGRATIONS).
     "migrations_done": [],
+    # Websites (core/site_health.site_key) whose servers were changed on the Website
+    # downloads page: a new show there gets that list instead of the app's own.
+    "changed_sites": [],
     # Windows notifications for finished downloads and new episodes (ui/notifier.py).
     "windows_notifications": True,
     # Anime news: notify when a season is announced, dated or starts (ui/news_tab.py).
@@ -76,9 +79,15 @@ app_settings = {
     # The release picked last ({"res", "group", "codec"}): what Watchlist downloads
     # and the next episodes look for while torrent_quality is "choose".
     "torrent_pick": None,
+    # Bytes per second of the last finished torrents (core/torrent_engine.note_speed):
+    # the release picker's "About 25 min".
+    "torrent_speeds": [],
     # Watchlist and Discord downloads: "torrent" (Nyaa first, the site for any
     # episode it doesn't have) or "site".
     "watchlist_source": "torrent",
+    # Two or three pictures of each new episode are looked up on trace.moe, to be
+    # sure it's the right one (core/episode_check.py).
+    "picture_check": True,
     "subdl_api_key": "",
     "deepl_api_key": "",
     # Google AI Studio key (free): Gemini translates an episode's English
@@ -205,9 +214,10 @@ def update_profile_flow(site_config, domain):
     with stray spaces -- i.e. its user never edited it. Compared ignoring spaces
     around xpaths, scripts and names (a trailing space typed into an xpath field)
     and 2 vs 2.0; path order counts, since a reordering is the user's choice of
-    fallback order. Returns True if changed."""
+    fallback order. In a changed list, the servers the user never edited are still
+    updated, each in its place (RETIRED_SERVERS). Returns True if changed."""
     import copy
-    from core.site_flows import DEFAULT_SITE_FLOWS, RETIRED_FLOWS, flow_fingerprint
+    from core.site_flows import DEFAULT_SITE_FLOWS, RETIRED_FLOWS, RETIRED_SERVERS, flow_fingerprint
     flow = DEFAULT_SITE_FLOWS.get(domain)
     paths = site_config.get("step_paths") if isinstance(site_config, dict) else None
     if not flow or not isinstance(paths, dict) or not paths:
@@ -218,7 +228,15 @@ def update_profile_flow(site_config, domain):
         return False
     current = flow_fingerprint(flow["step_paths"])
     if mine not in RETIRED_FLOWS.get(domain, ()) and mine != current:
-        return False                              # edited by its user: theirs to keep
+        # Changed by its user: their order and their edited servers stay; a server
+        # they never touched still moves to the app's current steps.
+        changed = False
+        for name, steps in list(paths.items()):
+            now = flow["step_paths"].get(str(name).strip())
+            if now is not None and flow_fingerprint({name: steps}) in RETIRED_SERVERS.get(domain, ()):
+                paths[name] = copy.deepcopy(now)
+                changed = True
+        return changed
     changed = list(paths.items()) != list(flow["step_paths"].items())
     if changed:
         site_config["step_paths"] = copy.deepcopy(flow["step_paths"])

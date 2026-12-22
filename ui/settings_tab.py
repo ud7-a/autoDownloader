@@ -195,15 +195,15 @@ class SettingsWidget(QWidget):
         self.sections.add("notifications", "Notifications", "How the app tells you an episode is ready.",
                           self._notifications(d, watchlist))
 
-        self.btn_profiles = _button(PushButton("Manage website profiles"))
-        self.btn_profiles.setToolTip("A profile tells the app how to get episodes from a website. Search "
-                                     "makes one for you; edit them by hand only when a site changes.")
+        self.btn_profiles = _button(PushButton("Manage website downloads"))
+        self.btn_profiles.setToolTip("Each show's address on its website, and the servers its episodes are "
+                                     "downloaded from. Only needed when a site changes.")
         self.btn_profiles.clicked.connect(self.profiles_requested.emit)
         _button(d.btn_profile)
         d.btn_profile.show()
         self.sections.add("websites", "Websites", "Sign-ins the app uses when a torrent isn't available.",
                           t.SettingsGroup(
-                              t.SettingRow("Website profiles", "How the app finds the episodes "
+                              t.SettingRow("Website downloads", "How the app finds the episodes "
                                            "on each website. Search makes them for you.", self.btn_profiles),
                               t.SettingRow("The app's browser", "For site logins and browser "
                                            "extensions: website downloads use its profile.", d.btn_profile)))
@@ -279,7 +279,25 @@ class SettingsWidget(QWidget):
         d.combo_hd.setMinimumWidth(320)
         name = "When 1080p isn't available yet"
         hd = t.SettingRow(name, "", d.combo_hd, info=hint_icon(d.download_settings, name))
-        return t.SettingsGroup(folder, at_once, headless, source, hd)
+        return t.SettingsGroup(folder, at_once, headless, source, hd, self._picture_check())
+
+    def _picture_check(self):
+        from core import episode_check
+        from utils.config import app_settings, config_lock, save_config
+        name = "Check each new episode's picture"
+        switch = self.switch_picture = t.SwitchRow("")
+        switch.setAccessibleName(name)
+        switch.setChecked(episode_check.enabled())
+
+        def save(on):
+            with config_lock:
+                app_settings[episode_check.SETTING] = bool(on)
+            save_config()
+        switch.toggled.connect(save)
+        return t.SettingRow(name, "", switch, info=HintIcon(
+            "Two or three small pictures from each new episode are sent to trace.moe, which says what anime and "
+            "episode they're from. Nothing else is sent. A wrong file is set aside and another release is tried. "
+            "It allows 100 searches a day: episodes past that are checked later. For anime matched to AniList."))
 
     def _subtitles(self, d):
         rows = []

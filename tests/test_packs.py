@@ -417,6 +417,66 @@ class EngineTests(unittest.TestCase):
             self.assertTrue(te.download_torrent(5, "x.torrent", "tmp", task, give_up=keep))
         keep.assert_called_once_with()                                        # asked once, not every line
 
+    def test_speeds_of_the_torrents_downloaded_before(self):
+        """From the episodes' files, once: begun when the file was made, done when
+        last written. Not one replaced since, or missing."""
+        import datetime
+        import shutil
+        import tempfile
+        import time
+        from core import torrent_engine as te
+        folder = tempfile.mkdtemp(prefix="aed_speeds_")
+        self.addCleanup(shutil.rmtree, folder, True)
+        os.makedirs(os.path.join(folder, "Show"))
+        for ep, seconds in ((1, 20), (2, 40), (4, 3 * 86400)):               # 4: written again days later
+            path = os.path.join(folder, "Show", f"Show Ep{ep}.mkv")
+            with open(path, "wb") as f:
+                f.write(b"x" * 4000)
+            os.utime(path, (time.time() + seconds,) * 2)
+        now = datetime.datetime.now()
+        with mock.patch.dict(te.app_settings, {"torrent_speeds": [], "download_dir": folder}), \
+                mock.patch.object(te, "SPEED_MIN_BYTES", 1000), \
+                mock.patch("utils.config.save_config") as save, \
+                mock.patch("utils.database.recent_torrents", return_value=[("Show", "2-4", now), ("Show", "1", now)]) as past:
+            te.learn_speeds()
+            old, new = te.app_settings["torrent_speeds"]                     # oldest first
+            self.assertAlmostEqual(200, old, delta=20)
+            self.assertAlmostEqual(100, new, delta=10)
+            te.learn_speeds()
+            past.assert_called_once_with()                                   # known now
+            save.assert_called_once_with()
+
+    def test_a_finished_torrent_leaves_its_speed(self):
+        """Measured on the episode's bytes: not the magnet's description, nor what
+        an earlier run (before a pause) had already brought."""
+        from core import selenium_engine as se
+        from core import torrent_engine as te
+        se.CURRENT_TASK_ID += 1
+        se.cancel_event.clear()
+        se.pause_event.clear()
+        se.ep_pause_events[5] = threading.Event()
+        se.ep_cancel_events[5] = threading.Event()
+        self.addCleanup(se.ep_pause_events.pop, 5, None)
+        self.addCleanup(se.ep_cancel_events.pop, 5, None)
+        lines = ["[#1a2b3c 16KiB/32KiB(50%) CN:3 SD:1 DL:50KiB]\n",
+                 "[#1a2b3c 100MiB/500MiB(20%) CN:3 SD:1 DL:2.0MiB]\n",
+                 "[#1a2b3c 500MiB/500MiB(100%) CN:3 SD:1 DL:2.0MiB]\n"]
+        clock = itertools.chain([0, 5, 100, 300], itertools.repeat(300))     # start, then one per line
+        with mock.patch.dict(te.app_settings, {"torrent_speeds": list(range(1, 9))}), \
+                mock.patch("utils.config.save_config") as save, \
+                mock.patch.object(te.time, "monotonic", side_effect=clock):
+            for code in (1, 0):                                              # a failed one says nothing
+                proc = mock.Mock(stdout=iter(lines))
+                proc.wait.return_value = code
+                if code == 0:
+                    te.time.monotonic.side_effect = itertools.chain([0, 5, 100, 300], itertools.repeat(300))
+                with mock.patch.object(te.subprocess, "Popen", return_value=proc):
+                    self.assertEqual(code == 0, te.download_torrent(5, "x", "tmp", se.CURRENT_TASK_ID))
+            self.assertEqual([2, 3, 4, 5, 6, 7, 8, 2 * 1024 ** 2], te.app_settings["torrent_speeds"])
+            save.assert_called_once_with()
+            te.note_speed(1024 ** 2, 60)                                      # too small to tell
+            save.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

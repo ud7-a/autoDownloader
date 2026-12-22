@@ -202,9 +202,9 @@ class Lookup(unittest.TestCase):
         _asked, found, missing = self.lookup(["Show", "Show EN"], {
             ("witanime.site", "Show EN"): [{"title": "Other", "link": "w"}]})
         self.assertEqual([], found)
-        self.assertEqual([("witanime.site", "Show EN", False)], missing)
+        self.assertEqual([("witanime.site", "Show EN", [])], missing)
         _asked, found, missing = self.lookup(["Nowhere"], {})
-        self.assertEqual([("", "", False)], missing)
+        self.assertEqual([("", "", [])], missing)
 
     def test_a_site_that_is_down_is_asked_once_and_said(self):
         """witanime unreachable: its other titles aren't tried (each would wait
@@ -213,7 +213,50 @@ class Lookup(unittest.TestCase):
             ("witanime.site", "Show"): RuntimeError("Witanime search failed: timed out")})
         self.assertEqual([("witanime.site", "Show"), ("eta.animerco.org", "Show"),
                           ("eta.animerco.org", "Show: The Movie")], asked)
-        self.assertEqual([("", "", True)], missing)
+        self.assertEqual([("", "", ["witanime.site"])], missing)      # that one, not both
+
+
+class ResetConnection(unittest.TestCase):
+    """animerco resets every connection of some browsers: a new one is used."""
+    def browsers(self, *resets, error="unknown error: net::ERR_CONNECTION_RESET"):
+        from ui import search_tab as st
+        made = []
+        for reset in resets:
+            b = mock.Mock()
+            b.get.side_effect = RuntimeError(error) if reset else None
+            made.append(b)
+        first, rest = made[0], iter(made[1:])
+        for p in (mock.patch.object(st, "_shared_driver", first),
+                  mock.patch.object(st, "_make_headless_driver", side_effect=lambda: next(rest))):
+            p.start()
+            self.addCleanup(p.stop)
+        return st, made
+
+    def test_a_stuck_browser_is_replaced_and_the_new_one_kept(self):
+        st, (stuck, good) = self.browsers(True, False)
+        self.assertIs(good, st.open_page(stuck, "https://eta.animerco.org/?s=x"))
+        stuck.quit.assert_called_once_with()
+        self.assertEqual(1, stuck.get.call_count)          # the same one is never asked twice
+        self.assertIs(good, st._shared_driver)
+
+    def test_it_gives_up_and_leaves_no_stuck_browser_behind(self):
+        st, made = self.browsers(True, True, True)
+        with self.assertRaises(RuntimeError):
+            st.open_page(made[0], "https://eta.animerco.org/?s=x")
+        for b in made:
+            b.quit.assert_called_once_with()
+        self.assertIsNone(st._shared_driver)
+
+    def test_other_errors_and_a_callers_own_browser_are_left_alone(self):
+        st, (b, _spare) = self.browsers(True, False, error="net::ERR_NAME_NOT_RESOLVED")
+        with self.assertRaises(RuntimeError):
+            st.open_page(b, "https://eta.animerco.org/")
+        b.quit.assert_not_called()
+        own = mock.Mock()
+        own.get.side_effect = RuntimeError("net::ERR_CONNECTION_RESET")
+        with self.assertRaises(RuntimeError):
+            st.open_page(own, "https://eta.animerco.org/")
+        own.quit.assert_not_called()
 
 
 class Tab(unittest.TestCase):
@@ -458,12 +501,12 @@ class TabEdges(unittest.TestCase):
         from core.anilist_search import result
         w = self.tab()
         with mock.patch("ui.search_tab.TorrentCheckThread"):
-            w._not_on_sites(result(KAGUYA), "download", "", "", down=True)
-        self.assertIn("Couldn't reach witanime or animerco, so trying torrents", w.ph_sub.text())
+            w._not_on_sites(result(KAGUYA), "download", "", "", down=["eta.animerco.org"])
+        self.assertEqual("animerco didn't answer, so trying torrents.", w.ph_sub.text())
         with mock.patch("ui.search_tab.InfoBar") as bar, mock.patch("ui.search_tab.TorrentCheckThread") as th:
-            w._not_on_sites(result(KAGUYA), "later", "", "", down=True)
+            w._not_on_sites(result(KAGUYA), "later", "", "", down=["eta.animerco.org"])
         # It may be on the site that's down: not kept by torrent.
-        self.assertEqual("Couldn't reach the download sites", bar.warning.call_args.args[0])
+        self.assertEqual("Couldn't check every site", bar.warning.call_args.args[0])
         th.assert_not_called()
 
     def test_errors_and_empty_pages_say_what_to_do(self):
@@ -662,8 +705,12 @@ class TorrentOnly(unittest.TestCase):
         w._torrent_answer(r, False, "")
         self.assertEqual("Nowhere to download it from", w.ph_title.text())
         self.assertIn("no torrent has its first episode", w.ph_sub.text())
-        w._torrent_answer(r, False, "", down=True)
-        self.assertIn("Check your connection", w.ph_sub.text())
+        w._torrent_answer(r, False, "", down=["eta.animerco.org"])     # only the site that failed
+        self.assertEqual("animerco didn't answer", w.ph_title.text())
+        self.assertIn("isn't on witanime, and no torrent", w.ph_sub.text())
+        w._torrent_answer(r, False, "", down=["witanime.site", "eta.animerco.org"])
+        self.assertEqual("witanime and animerco didn't answer", w.ph_title.text())
+        self.assertNotIn("isn't on", w.ph_sub.text())
         w._torrent_answer(r, False, "Nyaa didn't answer")
         self.assertEqual("Couldn't check the torrent sites", w.ph_title.text())
         self.assertEqual({}, self.profiles)
@@ -797,7 +844,7 @@ class TorrentFollowAndLibrary(unittest.TestCase):
     def test_a_finished_season_says_so_instead_of_having_no_day(self):
         """Tensei Shitara Ken Deshita II after its last episode (2026-12-17): AniList
         has no next airing, so no day -- and says FINISHED, which the Watchlist keeps
-        so the board can say "Season finished" rather than "Day not known yet". A
+        so the board leaves it out rather than say "Day not known yet". A
         season on a break (no date yet) keeps the day it aired on."""
         from core import anilist_search as al
         from ui.watchlist_tab import check_torrent_only

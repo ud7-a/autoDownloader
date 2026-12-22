@@ -108,6 +108,16 @@ class Browse(unittest.TestCase):
         self.assertIn("SCORE_DESC", asked[0]["query"])
         self.assertIn("status_not: NOT_YET_RELEASED", asked[0]["query"])
 
+    def test_the_rating_out_of_ten(self):
+        from core import anilist_search as al
+        for score, words in ((91, "9.1"), (90, "9.0"), (100, "10.0"), (None, ""), (0, ""), ("91", ""), (True, "")):
+            self.assertEqual(words, al.rating_words({"averageScore": score}), score)
+        asked = []
+        results, _ = al.browse(al.TOP, 1, request=lambda *a, **k: asked.append(json.loads(k["data"]))
+                               or answer([media(5, averageScore=88), media(6)]))
+        self.assertIn("averageScore", asked[0]["query"])
+        self.assertEqual(["8.8", ""], [r["rating"] for r in results])
+
     def test_a_page_is_kept_for_a_while(self):
         from core import anilist_search as al
         calls = []
@@ -234,6 +244,18 @@ class Page(unittest.TestCase):
         self.assertEqual("Airing now", w.lbl_status.text())
         self.assertEqual(3, len(w._cards))
         self.assertFalse(w.browse_tabs.isHidden())
+
+    def test_the_rating_is_on_the_top_anime_only(self):
+        from core import anilist_search as al
+        rated = [media(1, averageScore=91), media(2)]
+        w = self.page({(al.TOP, 1): rated})
+        w.show_browse()
+        self.assertTrue(all(c.lbl_rating is None for c in w._cards.values()))
+        w.browse_tabs.setCurrentItem(al.TOP)
+        first, second = w._cards.values()
+        self.assertEqual("9.1", first.lbl_rating.rating)
+        self.assertIsNone(second.lbl_rating)                   # not rated yet: no empty line
+        self.assertGreater(first.height(), second.height())
 
     def test_a_saved_page_says_so(self):
         from core import anilist_search as al

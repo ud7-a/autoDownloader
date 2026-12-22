@@ -331,6 +331,29 @@ class TorrentioTests(unittest.TestCase):
         self.assertIsNone(self.tio.parse_stream(stream(FEIBANYAMA, "\U0001F464 0 \U0001F4BE 1 GB", "", "11" * 20), 2, 1))
         self.assertIsNone(self.tio.parse_stream({"title": FEIBANYAMA, "infoHash": "x"}, 2, 1))
 
+    def test_another_show_with_a_similar_name_is_left_out(self):
+        """Real names Torrentio lists for Monster (2004-2005), Attack on Titan, Bleach."""
+        def other(title, filename, names=("MONSTER", "Monster"), ended=2005):
+            return self.tio.other_show({"title": title, "filename": filename}, list(names), ended)
+        self.assertTrue(other("[MuGi] Re:Monster Season 1 (BD 1080p HEVC 10-bit FLAC) | Re Monster",
+                              "Re.Monster.S01E01.1080p.BluRay.FLAC2.0.x265-MuGi.mkv"))
+        self.assertTrue(other("Monster.2026.S01E01-E08.MULTi.2160p.WEB-DL.H.265-OzW",
+                              "Monster.2026.S01E01.Bloodbath.MULTi.2160p.NF.WEB-DL.mkv"))
+        self.assertTrue(other("Monster (2017) S01 E01: 720p X264: NOR (ENG SUBS)", "Monster S01 E01- x264 .mp4"))
+        for title, filename in (
+                ("Monster.2004.S01.1080p.BluRay.FLAC.2.0.x264-Kitsune", "Monster.2004.S01E01.Herr.Dr.Tenma.1080p.mkv"),
+                ("Naoki Urasawa's Monster (2004-2005) BD-Remux 1080P ENG", "Monster - S01E01 - Herr Dr. Tenma.mkv"),
+                ("Монстр / Monster [TV+Special] [2004 BDRemux 1080p]", "Episode - 01.mkv")):
+            self.assertFalse(other(title, filename), title)
+        titan = dict(names=("Shingeki no Kyojin", "Attack on Titan"), ended=2013)
+        self.assertFalse(other("L'attacco dei giganti - S01 (2013 1080p x265 Ita)", "L'attacco dei giganti - 1x01.mkv",
+                               **titan))
+        self.assertFalse(other("Lattacco dei giganti - Shingeki no kyojin (2013) [BluRay.1080p.x264]",
+                               "L'attacco dei giganti - 1x01.mkv", **titan))
+        self.assertFalse(other("Блич / Bleach [TV] [1-113 366] [2004 DVDRip]", "(SB-RAW)Bleach 01.mkv",
+                               ("BLEACH",), 2012))
+        self.assertFalse(other("Monster.2026.S01E01.1080p", "", ended=None))     # still airing: no year to go by
+
     def test_the_list_adds_what_nyaa_lacks_once(self):
         get, _ = self.fake(
             feed=rss((ERAI_BC, 339, 1)).replace(b"</nyaa:seeders>", b"</nyaa:seeders><nyaa:infoHash>"
@@ -1553,6 +1576,17 @@ class PickerTests(unittest.TestCase):
         d = rp.ReleasePickerDialog("Show", ["Show"], 2, 10, window, **kw)
         return rp, d
 
+    def test_it_says_the_choice_is_for_every_episode(self):
+        for eps, title, button in (((10,), "Choose a release for Ep 10", "Download"),
+                                   ((10, 11), "Choose one release for both episodes", "Download both episodes"),
+                                   ((10, 11, 12), "Choose one release for all 3 episodes", "Download all 3 episodes")):
+            _rp, d = self.dialog(episodes=eps)
+            self.assertEqual((title, button), (d.title.text(), d.yesButton.text()))
+        self.assertIn("Show, Episodes 10 to 12.", d.hint.text())
+        self.assertNotIn("website", d.hint.text())                         # no site to fall back on
+        self.assertEqual("From a season pack. Only the episodes you chose are downloaded.",
+                         _rp.seadex_line({"pack": "[Cleo] Monster"}, several=True))
+
     def test_rows_filters_and_the_preselected_arabic_release(self):
         rp, d = self.dialog()
         self.assertFalse(d.yesButton.isEnabled())                          # nothing yet
@@ -1565,7 +1599,11 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(["Recommended", "All releases"], headings)
         self.assertEqual(FRIEREN_10, d.chosen["title"])                    # Arabic in the file first
         self.assertTrue(d.yesButton.isEnabled())
-        self.assertEqual("1080p, AVC, 821.5 MB. Fast download: 900 people sharing it.", rp.meta_line(d.chosen))
+        self.assertEqual("1080p, AVC, 900 people sharing", rp.meta_line(d.chosen))
+        self.assertEqual(("Fast download", "821.5 MB"), rp.numbers(d.chosen))   # no torrent measured yet
+        self.assertEqual(("About 9 min", "821.5 MB"), rp.numbers(d.chosen, 1.5 * 1024 ** 2))
+        self.assertEqual("Found through Torrentio (NyaaSi). Listed with other-language subtitles.",
+                         rp.found_line({"source": "torrentio", "tracker": "NyaaSi", "cat": "1_3"}))
         self.assertEqual("Crunchyroll stream by Erai-raws", rp.readable_title(d.chosen))
         self.assertEqual(rp.readable_title(d.chosen), d.rows[0].findChildren(QLabel)[0].text())
         self.assertEqual(FRIEREN_10, d.rows[0].findChildren(QLabel)[0].toolTip())   # its own name on hover
@@ -1583,6 +1621,36 @@ class PickerTests(unittest.TestCase):
         self.assertEqual([], d.rows)
         self.assertIsNone(d.chosen)
         self.assertFalse(d.yesButton.isEnabled())
+
+    def test_the_time_a_release_takes(self):
+        from core.release_names import time_words, usual_speed
+        gb, mb = 1024 ** 3, 1024 ** 2
+        self.assertEqual(["Under a minute", "About 3 min", "About 25 min", "About 55 min", "About 1 h",
+                          "About 1 h 20 min", "About 3 h"],
+                         [time_words(n * 60 * mb, 122, mb) for n in (0.5, 3, 26, 57, 58, 81, 178)])
+        self.assertEqual("Slow download", time_words(gb, 4, mb))              # their speed, not this PC's
+        self.assertEqual("Fast download", time_words(gb, 122, 0))
+        self.assertEqual("Fast download", time_words(0, 122, mb))             # size not given
+        self.assertEqual(3, usual_speed([1, 9, 3]))
+        self.assertEqual([0, 0, 0], [usual_speed(x) for x in (None, [], ["x", -1])])
+
+    def test_a_thinly_seeded_arabic_release_gives_way_to_the_most_seeded(self):
+        """11 people sharing the one with Arabic, 122 another: that one, which
+        takes the Arabic from it. Well seeded, the one with Arabic stays first."""
+        def r(group, seeders, arabic=False, **kw):
+            return dict(group=group, seeders=seeders, arabic=arabic, res="1080p", codec="AVC", size="1 GB",
+                        title=f"[{group}] Show - 01", hash=group * 8, **kw)
+        few, lots, pack = r("Few", 11, True), r("Lots", 122), r("Pack", 87)
+        self.assertEqual([lots], torrent.recommended([lots, pack, few]))
+        many = r("Many", 60, True)
+        self.assertEqual([many], torrent.recommended([lots, many]))
+        bili = dict(lots, title="Show S01E01 [BILIBILI WebRip]")
+        self.assertEqual([pack], torrent.recommended([bili, pack]))
+        self.assertEqual([], torrent.recommended([]))
+        _rp, d = self.dialog()
+        d._found([lots, pack, few])
+        self.assertEqual("Lots", d.chosen["group"])
+        self.assertEqual(["Lots", "Pack", "Few"], [row.release["group"] for row in d.rows])
 
     def test_picking_a_row_and_the_empty_and_failed_states(self):
         _rp, d = self.dialog()

@@ -2374,6 +2374,13 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                                    final=max(finals) if finals else None)
                 except Exception:
                     _log.exception("Couldn't record where the episodes came from")
+                # The website can have the wrong video up too: looked at in the
+                # background (core/episode_check.py), after the torrents' turn.
+                try:
+                    from core import episode_check
+                    episode_check.wait_for_site(site_key, done, os.path.join(download_dir, safe_folder_name(site_key)))
+                except Exception:
+                    _log.exception("Couldn't queue the episodes for the picture check")
                 # New episodes: find their openings/endings in the background.
                 try:
                     from utils.skip_times import queue_folder

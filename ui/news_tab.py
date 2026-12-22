@@ -20,9 +20,9 @@ import time
 import unicodedata
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen, QPixmap, QRegion
+from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from qfluentwidgets import (Action, BodyLabel, CardWidget, IndeterminateProgressRing, InfoBar, InfoBarPosition, LineEdit,
                             MessageBoxBase, PrimaryPushButton, PushButton, RoundMenu,
@@ -33,6 +33,7 @@ from utils import watch_later as wl
 from utils.config import app_settings, config_lock, save_config
 from ui import icons
 from ui import theme as t
+from ui.smooth_scroll import clock
 from ui.watch_later_tab import _muted, _poster
 
 # Filter strip: key, label, the states it shows ("new": any state, news from the
@@ -51,8 +52,10 @@ CARD_W, CARD_H = 360, 128      # an airing season's card (its width before CardG
 CARD_MIN_W = 340               # the narrowest a card gets: the row holds as many as fit
 CARD_GAP = 16
 CARD_COVER = (74, 104)
-TILE_W, TILE_H = 128, 192      # a coming season's poster on the shelf
+TILE_W = 148                   # about how wide a coming season's poster is: tiles_across()
+TILE_RATIO = 650 / 460         # its height by its width: AniList's posters
 TILE_GAP = 16
+SLIDE_MS = 480                 # the shelf's slide to its next page
 LIST_COVER = (28, 40)          # a short list row's poster
 LIST_ROW_H = 52
 SECTION_GAP = 32
@@ -1000,24 +1003,70 @@ class AiringCard(NewsItem):
         QFrame.paintEvent(self, event)
 
 
+def tiles_across(width):
+    """(how many posters go side by side, how wide each is) for a page `width`:
+    as near TILE_W as fills the width with whole ones."""
+    n = max(1, round((width + TILE_GAP) / (TILE_W + TILE_GAP)))
+    return n, max(1, int((width + TILE_GAP) / n - TILE_GAP))
+
+
+def tile_x(i, n, width):
+    """The left edge of the `i`th poster when `n` fill `width`."""
+    return int(i * (width + TILE_GAP) / n + .5)
+
+
+class WholePoster(QWidget):
+    """A coming season's picture, all of it (styles.whole_pixmap). Made when it
+    is first seen; while the window is being resized the last one is stretched."""
+
+    def __init__(self, cover, radius=12, parent=None):
+        super().__init__(parent)
+        self.cover, self.radius, self._pix, self._made = cover, radius, None, None
+        self._settle = QTimer(self, singleShot=True, interval=120)
+        self._settle.timeout.connect(self._make)
+
+    def _make(self):
+        from ui.styles import placeholder_poster, whole_pixmap
+        size = (self.width(), self.height())
+        self._pix = whole_pixmap(self.cover, *size, self.radius) or placeholder_poster(*size, self.radius)
+        self._made = (*size, self.devicePixelRatioF())
+        self.update()
+
+    def ready(self):
+        return self._made == (self.width(), self.height(), self.devicePixelRatioF())
+
+    def paintEvent(self, _event):
+        if not self.ready():
+            if self._pix is None:
+                self._make()
+            else:
+                self._settle.start()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._made[:2] == (self.width(), self.height()):
+            p.drawPixmap(0, 0, self._pix)
+        else:
+            p.drawPixmap(self.rect(), self._pix)
+        p.end()
+
+
 class ComingTile(NewsItem):
     """A coming season on the shelf: its poster (⋯ on it under the pointer), its
-    name, and when it starts with "New" beside the date."""
+    whole name, and when it starts with "New" beside the date. Shelf and
+    TileGrid give it its width (fit)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.setFixedWidth(TILE_W)
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(3)
-        poster = _poster(self.entry.get("cover", ""), TILE_W, TILE_H, 12)
-        col.addWidget(poster)
+        self.poster = WholePoster(self.entry.get("cover", ""))
+        col.addWidget(self.poster)
         self.more = self._more_button(30, level=2)
-        self.more.setParent(poster)
-        self.more.move(TILE_W - 36, 6)
+        self.more.setParent(self.poster)
         self.more.hide()
         col.addSpacing(6)
-        self.title = t.label(two_lines(self.entry.get("title", "Anime"), t.font(14, 600), TILE_W), 14, 600)
+        self.title = t.label(self.entry.get("title", "Anime"), 14, 600, wrap=True)
         col.addWidget(self.title)
         start = start_date(self.state)
         if start and _gone_by(start, time.time()):
@@ -1034,7 +1083,22 @@ class ComingTile(NewsItem):
             line.addWidget(tag)
         line.addStretch(1)
         col.addLayout(line)
-        col.addStretch(1)
+        col.addStretch(1)                     # a short name's date stays under it
+        self._w = None
+        self.fit(TILE_W)
+
+    def fit(self, width):
+        """Take `width`; returns the height it needs."""
+        if width != self._w:
+            self._w = width
+            self.setFixedWidth(width)
+            self.poster.setFixedSize(width, round(width * TILE_RATIO))
+            self.more.move(width - 36, 6)
+            self.title.ensurePolished()
+            self.title.setFixedWidth(width)            # first: heightForWidth() counts the old width as its least
+            self.title.setFixedHeight(self.title.heightForWidth(width))
+            self.layout().invalidate()
+        return self.layout().sizeHint().height()
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -1119,67 +1183,229 @@ class CardGrid(QWidget):
             self.setMinimumHeight(need)
 
 
+class TileGrid(QWidget):
+    """Every coming season's poster, in rows that fill the width."""
+
+    def __init__(self, tiles, parent=None):
+        super().__init__(parent)
+        self.tiles = list(tiles)
+        for tile in self.tiles:
+            tile.setParent(self)
+        self.setMinimumWidth(TILE_W)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange(self.width())
+
+    def arrange(self, width):
+        n, tile_w = tiles_across(width)
+        y = 0
+        for start in range(0, len(self.tiles), n):
+            row = self.tiles[start:start + n]
+            high = max(tile.fit(tile_w) for tile in row)
+            for i, tile in enumerate(row):
+                tile.setGeometry(tile_x(i, n, width), y, tile_w, high)
+            y += high + TILE_GAP + 8
+        self.setFixedHeight(max(0, y - TILE_GAP - 8))
+
+
+class ShelfSlide(QWidget):
+    """The shelf on its way to another page: pictures of the page it leaves and
+    the one it comes to, moved by the app's scroll clock (smooth_scroll.clock)
+    at the screen's refresh rate. Moving the tiles themselves painted every
+    poster and name again for each step, on Qt's ~60 Hz animation clock."""
+
+    def __init__(self, shelf):
+        super().__init__(shelf)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)      # nothing under it is painted for a step
+        self.shelf, self.dist, self._at = shelf, 0, 0
+        self._from = self._to = None
+        self._ground = QColor(t.GROUND)
+        self.hide()
+
+    def begin(self, leaving, coming, dist, moving=False):
+        """From one page's picture to the other's, `dist` px to the right (or
+        left). `moving`: it was already sliding, so it doesn't start from still."""
+        from PyQt6.QtCore import QEasingCurve
+        self._from, self._to, self.dist, self._at = leaving, coming, dist, 0
+        self._ground = QColor(t.GROUND)
+        self._place = self.shelf.mapTo(self.window(), QPoint(0, 0))
+        self.setGeometry(self.shelf.rect())
+        self.show()
+        self.raise_()
+        ease = QEasingCurve(QEasingCurve.Type.OutCubic)
+        if not moving:                                           # off gently, a soft stop
+            ease = QEasingCurve(QEasingCurve.Type.BezierSpline)
+            ease.addCubicBezierSegment(QPointF(.25, .1), QPointF(.25, 1), QPointF(1, 1))
+        clock().start(self, 0, dist, SLIDE_MS, ease)
+
+    def cancel(self):
+        clock().stop(self)
+        self.hide()
+        self._from = self._to = None
+
+    def at(self):
+        return self._at
+
+    @property
+    def val(self):
+        return self._at
+
+    @val.setter
+    def val(self, value):                      # set by the clock
+        self._at = value
+        # There; or the page was scrolled meanwhile: the pictures are only of
+        # what was on screen.
+        if value == self.dist or self.shelf.mapTo(self.window(), QPoint(0, 0)) != self._place:
+            self.shelf.settle()
+        else:
+            self.update()
+
+    def picture(self):
+        """What the window shows where the shelf is, on the screen's own pixels:
+        grab() starts a picture at the widget's corner, which at 125 % falls
+        between two pixels, and the posters moved a hair as the slide began and
+        ended."""
+        window, dpr = self.window(), self.devicePixelRatioF()
+        corner = self.shelf.mapTo(window, QPoint(0, 0))
+        x, y = int(corner.x() * dpr), int(corner.y() * dpr)
+        pix = QPixmap(int(self.shelf.width() * dpr) + 2, int(self.shelf.height() * dpr) + 2)
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(self._ground)
+        p = QPainter(pix)
+        p.translate(-x / dpr, -y / dpr)
+        window.render(p, corner, QRegion(QRect(corner, self.shelf.size())), QWidget.RenderFlag.DrawChildren)
+        p.end()
+        return pix
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(event.rect(), self._ground)
+        if self._from is not None:
+            dpr = self.devicePixelRatioF()
+            corner = self.mapTo(self.window(), QPoint(0, 0))
+            ox, oy = (int(v * dpr) / dpr - v for v in (corner.x(), corner.y()))
+            pages = [(self.dist - self._at, self._to), (-self._at, self._from)]
+            if abs(self._at) * 2 > abs(self.dist):         # where they overlap: the nearer one's
+                pages.reverse()
+            for x, pix in pages:
+                p.drawPixmap(QPointF(ox + round(x * dpr) / dpr, oy), pix)
+        p.end()
+
+
 class Shelf(QWidget):
     """A sideways row of posters, a page at a time: the arrows in its heading
-    (or a sideways wheel) slide it; nothing scrolls on its own."""
+    (or a sideways wheel) slide it; nothing scrolls on its own. The posters are
+    as wide as makes a whole number of them fill it: none is cut at the edge."""
 
     def __init__(self, tiles, parent=None):
         super().__init__(parent)
         self.strip = QWidget(self)
-        lay = QHBoxLayout(self.strip)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(TILE_GAP)
-        for tile in tiles:
-            lay.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
-        self.strip.adjustSize()
-        self.setFixedHeight(self.strip.sizeHint().height())
+        self.tiles = list(tiles)
+        for tile in self.tiles:
+            tile.setParent(self.strip)
         self.setMinimumWidth(TILE_W)
         self.arrows = None                 # (back, forward), set by the page
         self.controls = []                 # shown only when the posters don't all fit
-        from PyQt6.QtCore import QEasingCurve, QPropertyAnimation
-        self._anim = QPropertyAnimation(self.strip, b"pos", self)
-        self._anim.setDuration(260)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._x = 0
+        self._first = 0                    # the poster at the left edge
+        self.slide = ShelfSlide(self)
+        self._wheel, self._wheel_at = 0, 0.0
+        # The posters of the next pages, one at a time once the page is still:
+        # made on the click, they held up the slide's first frame.
+        self._ahead = QTimer(self, interval=20)
+        self._ahead.timeout.connect(self._prepare)
 
-    def _lowest(self):
-        return min(0, self.width() - self.strip.width())
+    def _prepare(self):
+        late = next((tile.poster for tile in self.tiles if not tile.poster.ready()), None)
+        if late is None or not self.isVisible():
+            self._ahead.stop()
+        elif not self.slide.isVisible():
+            late._make()
+
+    def _across(self):
+        return tiles_across(self.width())[0]
+
+    def _last_first(self):
+        return max(0, len(self.tiles) - self._across())
+
+    def _left(self):
+        return QPoint(-tile_x(self._first, self._across(), self.width()), 0)
 
     def overflows(self):
-        return self.strip.width() > self.width()
+        return self._last_first() > 0
 
     def page(self, step):
         """Slide by the tiles that fit, back (-1) or forward (1)."""
-        whole = max(1, (self.width() + TILE_GAP) // (TILE_W + TILE_GAP))
-        x = max(self._lowest(), min(0, self._x - step * whole * (TILE_W + TILE_GAP)))
-        if x != self._x:
-            self._x = x
-            self._anim.stop()
-            self._anim.setEndValue(QPoint(x, 0))
-            self._anim.start()
+        first = max(0, min(self._last_first(), self._first + step * self._across()))
+        if first != self._first:
+            self._first = first
+            for tile in self.tiles:
+                tile.more.hide()
+            if self.isVisible():
+                self._slide_to(self._left())
+            else:
+                self.strip.move(self._left())
         self._update_arrows()
+
+    def _slide_to(self, end):
+        moving = self.slide.isVisible()
+        if moving:                             # clicked again on the way: on from there
+            x = self._from_x - self.slide.at()
+        else:
+            x = self.strip.x()
+        leaving = self.slide.picture()
+        self.slide.cancel()
+        self.strip.move(end)
+        coming = self.slide.picture()
+        self.strip.move(end.x(), self.height() + 8)      # out of sight, not hidden: nothing to lay out again
+        self._from_x = x
+        self.slide.begin(leaving, coming, x - end.x(), moving)
+
+    def settle(self):
+        """The slide is over (or cut short): the posters themselves again."""
+        self.slide.cancel()
+        self.strip.move(self._left())
 
     def _update_arrows(self):
         for w in self.controls:
-            w.setVisible(self.overflows())
+            t.set_shown(w, self.overflows())
         if self.arrows:
             back, forward = self.arrows
-            back.setEnabled(self._x < 0)
-            forward.setEnabled(self._x > self._lowest())
+            back.setEnabled(self._first > 0)
+            forward.setEnabled(self._first < self._last_first())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.strip.resize(self.strip.sizeHint())
-        self._x = max(self._lowest(), self._x)
-        self._anim.stop()
-        self.strip.move(self._x, 0)
+        self.arrange(self.width())
+
+    def arrange(self, width):
+        n, tile_w = tiles_across(width)
+        high = max((tile.fit(tile_w) for tile in self.tiles), default=0)
+        for i, tile in enumerate(self.tiles):
+            tile.setGeometry(tile_x(i, n, width), 0, tile_w, high)
+        self._first = min(self._first, max(0, len(self.tiles) - n))
+        self.slide.cancel()
+        self._ahead.start()
+        self.strip.setGeometry(-tile_x(self._first, n, width), 0, tile_x(len(self.tiles), n, width), high)
+        self.setFixedHeight(high)
         self._update_arrows()
 
     def wheelEvent(self, event):
         dx = event.angleDelta().x() or (event.angleDelta().y()
                                         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 0)
         if dx:
-            self.page(-1 if dx > 0 else 1)
+            # A page a notch. A touchpad sends dozens of small steps for one
+            # swipe: they add up to a notch, and one page slides at a time.
+            now = time.monotonic()
+            if self.slide.isVisible() or now - self._wheel_at > .3:
+                self._wheel = 0
+            self._wheel_at = now
+            if not self.slide.isVisible():
+                self._wheel += dx
+                if abs(self._wheel) >= 120:
+                    self.page(-1 if self._wheel > 0 else 1)
+                    self._wheel = 0
             event.accept()
         else:
             event.ignore()                 # an ordinary wheel scrolls the page
@@ -1293,6 +1519,8 @@ class NewsWidget(QWidget):
         self.list_col.addWidget(self.empty_box)
         page.addWidget(sections)
         self._coming_grid = False          # "View all" opened the coming shelf into a grid
+        self._hold = 0                     # how long the page is kept (_toggle_coming_grid)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._let_go)
 
         # Design A's settings row (.w-group / .w-row).
         page.addSpacing(SECTION_GAP)
@@ -1371,21 +1599,43 @@ class NewsWidget(QWidget):
         else:
             self.search_box.setFocus()
 
-    def _flow(self, items, spacing):
-        """Items side by side, wrapping onto the next line when the window is narrow."""
-        from qfluentwidgets import FlowLayout
-        host = QWidget()
-        flow = FlowLayout(host, needAni=False)
-        flow.setContentsMargins(0, 0, 0, 0)
-        flow.setHorizontalSpacing(spacing)
-        flow.setVerticalSpacing(spacing + 8)
-        for item in items:
-            flow.addWidget(item)
-        return host
-
     def _toggle_coming_grid(self):
         self._coming_grid = not self._coming_grid
+        # Folded while scrolled down, the page gets too short for where it is
+        # scrolled to and all of it jumped: it stays that long until scrolled up.
+        self._hold = self.scroll.verticalScrollBar().value() + self.scroll.viewport().height()
         self.refresh()
+
+    def _let_go(self, *_args):
+        """End what _toggle_coming_grid held, once the page is long enough without it."""
+        if not self.scroll.viewport().updatesEnabled():
+            return                             # refresh() moves it while it rebuilds
+        bar, host = self.scroll.verticalScrollBar(), self.scroll.widget()
+        if self._hold and bar.value() + self.scroll.viewport().height() <= host.layout().sizeHint().height():
+            self._hold = 0
+            host.setMinimumHeight(0)
+
+    def _settle(self):
+        """Lay the rebuilt page out now, before it is painted: left to the event
+        loop, it was painted once with the new sections in the old page's
+        height, and shook."""
+        host, sections = self.scroll.widget(), self.list_col.parentWidget()
+        for box in self._headings:
+            for body in box.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+                if isinstance(body, (Shelf, TileGrid)) and self.isVisible():
+                    body.arrange(sections.width())
+        for _ in range(2):                     # a height that follows from a width takes a second
+            for box in self._headings:
+                box.layout().activate()
+            self.list_col.activate()
+            host.layout().activate()
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        if self._hold > host.layout().sizeHint().height():
+            host.setMinimumHeight(self._hold)
+        else:
+            self._hold = 0
+            host.setMinimumHeight(0)
+        QApplication.sendPostedEvents(host, QEvent.Type.LayoutRequest)
 
     def _item(self, e, others, rec, pinned):
         """The anime's item in the form its section shows: a card, a poster or a row."""
@@ -1411,6 +1661,17 @@ class NewsWidget(QWidget):
             self._refresh_due = True
             return
         self._refresh_due = False
+        view = self.scroll.viewport()
+        view.setUpdatesEnabled(False)
+        at = self.scroll.verticalScrollBar().value()
+        try:
+            self._rebuild()
+            self._settle()
+            self.scroll.verticalScrollBar().setValue(at)
+        finally:
+            view.setUpdatesEnabled(True)
+
+    def _rebuild(self):
         entries = tracked_shows()
         data = news.load()
         shows = data.get("shows", {})
@@ -1485,7 +1746,7 @@ class NewsWidget(QWidget):
                     fold = t.fluent_button(PushButton("Show as a row"), "normal", level=2, height=34)
                     fold.clicked.connect(self._toggle_coming_grid)
                     head.addWidget(fold)
-                col.addWidget(self._flow(items, TILE_GAP))
+                col.addWidget(TileGrid(items))
             else:
                 sheet = QFrame()
                 t.rounded_panel(sheet, "SHEET", 16)
@@ -1496,6 +1757,7 @@ class NewsWidget(QWidget):
                     lay.addWidget(item)
                 col.addWidget(sheet)
             self.list_col.addWidget(box)
+            box.show()                         # now, not at the event loop's next turn
             self._headings.append(box)
         if not entries:
             self.empty_box.set("No shows to check",

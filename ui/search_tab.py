@@ -25,6 +25,7 @@ from ui.anilist_posters import (_prune_cover_cache, _covers_cache_dir, core_star
 # The built-in flows live in core/site_flows.py (shared with the config migration);
 # imported here so `from ui.search_tab import DEFAULT_SITE_FLOWS` keeps working.
 from core.site_flows import DEFAULT_SITE_FLOWS, site_of
+from core.right_show import with_id
 from utils.app_log import get as _get_log
 
 _log = _get_log(__name__)          # app.log (utils/app_log.py)
@@ -505,7 +506,9 @@ def resolve_site_flow(domain):
     maintained against the live site, whereas an older profile for the same domain can
     carry stale steps or delays that were hand-edited for one anime -- and the previous
     behaviour (inherit the same-domain profile with the most steps) copied exactly that
-    into every newly loaded anime and every watchlist download.
+    into every newly loaded anime and every watchlist download. The one exception:
+    a site whose servers the user changed for all its shows (Website downloads page)
+    gives that list to new shows too.
 
     Domains with no built-in flow still inherit from the richest same-domain profile,
     since that is the only source of steps they have.
@@ -514,6 +517,10 @@ def resolve_site_flow(domain):
     # keying on the host meant a profile built from the redirected page had no
     # built-in flow at all and silently fell through to inheritance.
     flow = site_lookup(DEFAULT_SITE_FLOWS, domain)
+    if flow and site_key(domain) in (app_settings.get("changed_sites") or []):
+        from core import site_servers
+        with config_lock:
+            return site_servers.shared(sites_data, domain), flow.get("next_btn_xpath", "")
     if flow:
         return copy.deepcopy(flow["step_paths"]), flow.get("next_btn_xpath", "")
 
@@ -623,6 +630,46 @@ def acquire_driver():
     except Exception:
         _shared_lock.release()
         raise
+
+def _drop_shared_driver():
+    """Close the shared browser; the next acquire_driver starts another. Lock held."""
+    global _shared_driver
+    driver, _shared_driver = _shared_driver, None
+    try:
+        if driver is not None:
+            driver.quit()
+    except Exception:
+        pass
+
+
+FRESH_BROWSERS = 2          # new ones tried for a page whose connection is reset
+
+
+def open_page(driver, url):
+    """Load `url` in the shared browser (its lock held by the caller) and return
+    the browser it opened in. Now and then a fresh Chrome has every connection to
+    animerco reset for as long as it lives, while the next one loads the page (3
+    of 62, 2026-12-22): loading again in the same one never helped, and it was
+    kept for the whole session. So a reset gets a new browser. A caller's own
+    browser is left alone."""
+    global _shared_driver
+    fresh = 0
+    while True:
+        try:
+            driver.get(url)
+            return driver
+        except Exception as e:
+            if driver is not _shared_driver or not re.search(r"ERR_CONNECTION_(RESET|CLOSED)", str(e)):
+                raise
+            _drop_shared_driver()           # after the last try too: the next search starts clean
+            if fresh == FRESH_BROWSERS:
+                raise
+            fresh += 1
+            _log.info("%s reset the connection: trying a new browser", extract_domain(url))
+            driver = _make_headless_driver()
+            driver.set_script_timeout(20)
+            _shared_driver = driver
+
 
 def release_driver():
     try:
@@ -1213,7 +1260,7 @@ class AnimeSearchThread(QThread):
             self.error.emit(str(e))
             return
         try:
-            driver.get(search_url)
+            driver = open_page(driver, search_url)
 
             # Smart wait: poll for result cards to appear instead of a fixed sleep.
             raw = self._poll_heuristic(driver, timeout=6.0, done=lambda r: len(r) >= 1)
@@ -1275,8 +1322,8 @@ class SiteLookupThread(QThread):
     (witanime first: one plain request, no browser), searched by the show's
     titles, the first certain match wins (core/anilist_search.site_match)."""
     found = pyqtSignal(str, str, str)       # (site's title, anime page, domain)
-    # (domain, query) that returned something, or ("", ""); and whether a site was down
-    missing = pyqtSignal(str, str, bool)
+    # (domain, query) that returned something, or ("", ""); and the sites that didn't answer
+    missing = pyqtSignal(str, str, list)
 
     def __init__(self, names, searcher=None, background=False):
         super().__init__()
@@ -1303,7 +1350,7 @@ class SiteLookupThread(QThread):
 
     def run(self):
         from core.anilist_search import site_match, site_queries
-        fallback, down = ("", ""), False
+        fallback, down = ("", ""), []
         for domain in SUPPORTED_SITES:
             for query in site_queries(self.names):
                 if self.isInterruptionRequested():
@@ -1312,7 +1359,7 @@ class SiteLookupThread(QThread):
                     results = self._site_results(query, domain)
                 except Exception as e:
                     _log.warning("%s didn't answer the search for %s: %s", domain, query, e)
-                    down = True
+                    down.append(domain)
                     break                   # the site is down: its other queries would wait too
                 if results and not fallback[0]:
                     fallback = (domain, query)
@@ -1376,7 +1423,7 @@ class TorrentCheckThread(QThread):
 
     def __init__(self, names, check=None):
         super().__init__()
-        self.names = list(names)
+        self.names = names                  # core.right_show.Names: with the show's AniList id
         self.check = check                  # tests: (names, season) -> bool, or raises
 
     def run(self):
@@ -1472,7 +1519,7 @@ class AnimeDetailsThread(QThread):
         if own:
             driver = acquire_driver()
         try:
-            driver.get(anime_url)
+            driver = open_page(driver, anime_url)
             # Every detection loads a page anyway, so this is where a site move shows
             # up first -- for free, with no request of its own.
             try:
@@ -1826,6 +1873,41 @@ class HeartMark(QWidget):
         p.end()
 
 
+class RatingLine(QWidget):
+    """A star and the show's rating ("9.1"), a line of the card under its name."""
+    STAR = 14
+
+    def __init__(self, rating, height, parent=None):
+        super().__init__(parent)
+        self.rating = rating
+        self.setFixedHeight(height)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAccessibleName(f"Rated {rating} out of 10 on AniList")
+
+    def paintEvent(self, _event):
+        import math
+        from PyQt6.QtCore import QPointF, QRectF
+        from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
+        from ui import theme as t
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = t.font(14, 700)
+        p.setFont(font)
+        words = QRectF(self.STAR + 5, 0, self.width() - self.STAR - 5, QFontMetrics(font).height())
+        # Five points, their corners rounded by the outline.
+        cx, cy, out = self.STAR / 2, words.center().y() + .3, self.STAR / 2 - .9
+        star = QPolygonF([QPointF(cx + (out if i % 2 == 0 else out * .5) * math.sin(i * math.pi / 5),
+                                  cy - (out if i % 2 == 0 else out * .5) * math.cos(i * math.pi / 5))
+                          for i in range(10)])
+        p.setPen(QPen(QColor(t.AMBER), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(QColor(t.AMBER))
+        p.drawPolygon(star)
+        p.setPen(QColor(t.TEXT))
+        p.drawText(words, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, self.rating)
+        p.end()
+
+
 class AnimeResultCard(QWidget):
     """One search result (design A's Search grid, "quiet grid"): the poster large
     and bare, the name and what the show is under it. The actions show on the
@@ -1850,7 +1932,7 @@ class AnimeResultCard(QWidget):
 
     def __init__(self, title, href, cover_path, parent=None, on_load=None,
                  button_text="Load Anime", followable=False, meta="", movie=None, followed=False,
-                 news=False, downloadable=True):
+                 news=False, downloadable=True, rating=""):
         super().__init__(parent)
         self.news = bool(news)
         # A show not out yet has nothing to download: no Download button on it
@@ -1980,6 +2062,11 @@ class AnimeResultCard(QWidget):
         lbl.setFixedHeight(self.LINE_H * max(1, len(lines)))
         self.lbl_title = lbl
         layout.addWidget(lbl)
+        self.lbl_rating = None
+        if rating:
+            self.lbl_rating = RatingLine(rating, self.META_H)
+            layout.addSpacing(3)
+            layout.addWidget(self.lbl_rating)
         # What the show is ("Series, 2023, 28 episodes"), for results from AniList;
         # a show airing now says so in green, as the Library does.
         self.lbl_meta = None
@@ -1991,7 +2078,8 @@ class AnimeResultCard(QWidget):
             self.lbl_meta.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
             layout.addSpacing(3)
             layout.addWidget(self.lbl_meta)
-        self.setFixedHeight(self.COVER_H + 10 + lbl.height() + ((3 + self.META_H) if meta else 0))
+        self.setFixedHeight(self.COVER_H + 10 + lbl.height()
+                            + (3 + self.META_H) * (bool(meta) + bool(rating)))
 
     # ---- the actions under the pointer ----
     def _set_hover(self, on):
@@ -2581,6 +2669,7 @@ class AnimeSearchWidget(QWidget):
         # grid position map O(N^2) every time a widget is added. By adding them synchronously
         # during one turn of the event loop, FlowLayout calculates ONCE, rather than calculating
         # 24 separate times spread over 5 seconds across timers!
+        from core.anilist_search import TOP
         from utils.config import get_watchlist
         followed = followed_links(results, get_watchlist())
         in_news = set(self.news_tracked() if self.news_tracked else ())
@@ -2593,7 +2682,9 @@ class AnimeSearchWidget(QWidget):
             card = AnimeResultCard(clean_title(r["title"]), r["link"], r["cover"], followable=True,
                                    meta=r.get("meta", ""), movie=r.get("movie"),
                                    followed=(r.get("id") in in_news) if news else r["link"] in followed,
-                                   news=news, downloadable=not r.get("upcoming"))
+                                   news=news, downloadable=not r.get("upcoming"),
+                                   # Top anime is in this order: the rating says why.
+                                   rating=r.get("rating", "") if self._browse == TOP else "")
             if r.get("english") and r["english"].lower() != r["title"].lower():
                 card.setToolTip(f"{r['title']}\n{r['english']}")
             self._cards[r["link"]] = card
@@ -2696,7 +2787,7 @@ class AnimeSearchWidget(QWidget):
                          position=InfoBarPosition.TOP, duration=2500, parent=self.window())
             ok = lambda: True  # noqa: E731
         looking.add(asking)
-        th = TorrentCheckThread(names)
+        th = TorrentCheckThread(with_id(names, result.get("id")))
         th.background = action != "download"
         th.finished.connect(lambda: looking.discard(asking))
         th.answered.connect(lambda seeded, problem: ok() and self._torrent_first(result, action, cover,
@@ -2830,13 +2921,17 @@ class AnimeSearchWidget(QWidget):
             self.watch_later_signal.emit(title, href, domain, cover, (result or {}).get("link", ""))
 
     @staticmethod
-    def _sites():
-        return " or ".join(site_display_name(d) for d in SUPPORTED_SITES)
+    def _sites(domains=SUPPORTED_SITES):
+        return " or ".join(site_display_name(d) for d in domains)
 
-    def _not_on_sites(self, result, action, domain, query, down=False, cover=None, torrent=None):
+    def _unreached(self, down):
+        """'animerco didn't answer': the sites in `down`, and only those."""
+        return f"{' and '.join(site_display_name(d) for d in down)} didn't answer"
+
+    def _not_on_sites(self, result, action, domain, query, down=(), cover=None, torrent=None):
         """No certain match on any site. A site that returned something lists its
         own results to pick from, with the torrent way beside them; none at all
-        (or no site answering, `down`) goes to the torrents. A follow or Library
+        goes to the torrents (`down`: the sites that didn't answer). A follow or Library
         add with no site at all is kept by its AniList page, checked and
         downloaded from torrents (_follow_by_torrent). `torrent`: (seeded,
         problem) when the torrents were asked already -- their answer stands."""
@@ -2858,9 +2953,9 @@ class AnimeSearchWidget(QWidget):
             elif down:
                 # It may well be on a site that's down: kept by torrent, it would
                 # never be read from that site's page.
-                InfoBar.warning("Couldn't reach the download sites",
-                                f"Couldn't reach {self._sites()} to find “{title}”. Check your "
-                                "connection and try again.",
+                InfoBar.warning("Couldn't check every site",
+                                f"{self._unreached(down)}, and “{title}” may be there. "
+                                "Try again in a few minutes.",
                                 position=InfoBarPosition.TOP, duration=6000, parent=self.window())
             else:
                 self._follow_by_torrent(result, action, cover)
@@ -2882,7 +2977,7 @@ class AnimeSearchWidget(QWidget):
         if key in self._looking:
             return
         self._looking.add(key)
-        th = TorrentCheckThread(result.get("names") or [result["title"]])
+        th = TorrentCheckThread(with_id(result.get("names") or [result["title"]], result.get("id")))
         th.background = True                 # not stopped by a new search
         th.finished.connect(lambda: self._looking.discard(key))
         th.answered.connect(lambda seeded, problem: self._follow_answer(result, action, cover,
@@ -2913,24 +3008,24 @@ class AnimeSearchWidget(QWidget):
         if self._torrent_for is not None:
             self._by_torrent(self._torrent_for)
 
-    def _by_torrent(self, result, down=False):
+    def _by_torrent(self, result, down=()):
         """Look for `result` on the torrent sites; seeded, it gets a profile that
         downloads from them (open_or_create_torrent_profile)."""
         title = result["title"]
         self.lbl_status.setText("")
-        why = (f"Couldn't reach {self._sites()}, so trying torrents." if down else
+        why = (f"{self._unreached(down)}, so trying torrents." if down else
                f"It isn't on {self._sites()}, so torrents are the way to get it.")
         self._show_state("", f"Looking for “{title}” on torrent sites…", why, busy=True)
         self.paginator_container.hide()
         self._interrupt_grid()
         gen = self._next_generation()
-        th = TorrentCheckThread(result.get("names") or [title])
+        th = TorrentCheckThread(with_id(result.get("names") or [title], result.get("id")))
         th.answered.connect(lambda seeded, problem, g=gen: self._is_current(g)
                             and self._torrent_answer(result, seeded, problem, down))
         self._track(th)
         th.start()
 
-    def _torrent_answer(self, result, seeded, problem, down=False):
+    def _torrent_answer(self, result, seeded, problem, down=()):
         title = result["title"]
         if problem:
             self._show_state("⚠️", "Couldn't check the torrent sites",
@@ -2938,12 +3033,16 @@ class AnimeSearchWidget(QWidget):
             return
         if not seeded:
             if down:
-                text = (f"Couldn't reach {self._sites()}, and no torrent has “{title}”. "
-                        "Check your connection and try again.")
-            else:
-                text = (f"“{title}” isn't on {self._sites()}, and no torrent has its first episode, "
-                        "so there's nowhere to download it from yet.")
-            self._show_state("⚠️", "Nowhere to download it from", text)
+                # Which sites were read and which weren't: it may be on the latter.
+                read = [d for d in SUPPORTED_SITES if d not in down]
+                where = f"“{title}” isn't on {self._sites(read)}, and no" if read else "No"
+                self._show_state("⚠️", self._unreached(down),
+                                 f"{where} torrent has its first episode. It may still be on "
+                                 f"{self._sites(down)}: search again in a few minutes.")
+                return
+            self._show_state("⚠️", "Nowhere to download it from",
+                             f"“{title}” isn't on {self._sites()}, and no torrent has its first episode, "
+                             "so there's nowhere to download it from yet.")
             return
         name, created, new_range = open_or_create_torrent_profile(
             title, result.get("names") or [title], result.get("id"), result.get("last_ep"))

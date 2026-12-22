@@ -35,7 +35,7 @@ ARABIC = ("ara", "ar")
 
 FRESH_SECONDS = 3600   # how long an answer is reused
 
-_SHOWS = {}            # (names, season) -> (when, the season's releases)
+_SHOWS = {}            # core.right_show.key -> (when, the season's releases)
 _FILES = {}            # release id or "btih:<hash>" -> (when, (id, its files))
 
 
@@ -62,17 +62,21 @@ def arabic_first(title):
     return 2
 
 
-def holds(title, ep):
-    """Can this release hold episode `ep`? One episode: that one. A pack: its
-    range, when it gives one, includes it."""
-    from core import packs
+def holds(title, ep, show=None):
+    """Can this release hold episode `ep`? One episode: that one, however the
+    group counts (`show`, core.right_show.Show). A pack: its range, when it
+    gives one, includes it."""
+    from core import packs, right_show
+    if show:
+        return (right_show.verdict(show, {"title": title}, ep, by_id=True) != right_show.WRONG
+                and any(packs.in_range(title, n) for n in {ep, show.offset + ep, show.absolute(ep) or ep}))
     info = torrent.parse_title(title)
     if info and not re.search(r"\bbatch\b", title, re.IGNORECASE):
         return info["ep"] == ep
     return packs.in_range(title, ep)
 
 
-def episode_video(files, season, ep, single):
+def episode_video(files, season, ep, single, show=None):
     """The file of episode `ep` among a release's files (AnimeTosho's dicts), or None."""
     from core import packs
     videos = [f for f in files or [] if str(f.get("filename") or "").lower().endswith(VIDEO)]
@@ -80,6 +84,15 @@ def episode_video(files, season, ep, single):
         return max(videos, key=lambda f: f.get("size") or 0, default=None)
     listed = [(i, str(f.get("filename") or "").replace("\\", "/").split("/"), f.get("size") or 0)
               for i, f in enumerate(videos)]
+    if show:
+        for s, n in sorted(show.numbered(ep), key=lambda n: n[0] != show.season):
+            hit = packs.episode_file(listed, s, n)
+            if hit:
+                return videos[hit[0]]
+        if show.offset:             # Ep 2 of a second half: a file "02" is the first half's
+            return None
+        if show.before:             # a pack of its own may count from season 1
+            season = 1
     hit = packs.episode_file(listed, season, ep)
     return videos[hit[0]] if hit else None
 
@@ -129,12 +142,12 @@ def show_releases(names, season, get):
     return out
 
 
-def _tracks(files, title, season, ep, get, out):
+def _tracks(files, title, season, ep, get, out, show=None):
     """Add the Arabic tracks of episode `ep`'s file among a release's `files` to
     `out`; True once it holds MAX_TRACKS."""
     from utils.arabic_subs import decode_text
     single = bool(torrent.parse_title(title)) and not re.search(r"\bbatch\b", title, re.IGNORECASE)
-    video = episode_video(files, season, ep, single)
+    video = episode_video(files, season, ep, single, show)
     for url, ext in arabic_tracks(video or {}):
         raw = get(url)
         try:
@@ -200,8 +213,10 @@ def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
     Arabic (core/torrent.arabic_donors: the ones the release list showed beside
     the one downloaded). Asked for by hash first, so the very release seen with
     Arabic is the one its subtitles come from; then the show's releases."""
+    from core import right_show
     out, read = [], set()
     try:
+        show = right_show.show_of(names, season, get)
         keep = get is torrent._get                      # (a test's fake answers are never kept)
         shows, files = (_SHOWS, _FILES) if keep else ({}, {})
         for info_hash, title in list(donors)[:MAX_RELEASES]:
@@ -210,19 +225,19 @@ def arabic_subtitles(names, season, ep, get=torrent._get, donors=()):
                 rid, listed = _cached(files, "btih:" + h, lambda: _release_files(f"btih={h}", get),
                                       keep_if=lambda v: _extracted(v[1]))
                 read.add(rid)
-                if _tracks(listed, title, season, ep, get, out):
+                if _tracks(listed, title, season, ep, get, out, show):
                     return out
             except Exception:                           # not on AnimeTosho (404), or unreadable
                 continue
-        releases = _cached(shows, (tuple(names), season), lambda: show_releases(names, season, get))
-        picks = sorted((r for r in releases if holds(str(r.get("title") or ""), ep)),
+        releases = _cached(shows, right_show.key(names, season), lambda: show_releases(names, season, get))
+        picks = sorted((r for r in releases if holds(str(r.get("title") or ""), ep, show)),
                        key=lambda r: (arabic_first(r.get("title")), -(r.get("seeders") or 0)))
         picks = [r for r in picks if arabic_first(r.get("title")) < 2 and r.get("id") not in read][:MAX_RELEASES]
         for r in picks:
             rid = r.get("id")
             _id, listed = _cached(files, rid, lambda: _release_files(f"id={rid}", get),
                                   keep_if=lambda v: _extracted(v[1]))
-            if _tracks(listed, str(r.get("title") or ""), season, ep, get, out):
+            if _tracks(listed, str(r.get("title") or ""), season, ep, get, out, show):
                 return out
         return out
     except Exception:                                   # a borrowed subtitle is a bonus, never a failure

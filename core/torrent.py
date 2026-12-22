@@ -148,7 +148,9 @@ def search(query, get=_get):
             seeders = int(item.findtext("nyaa:seeders", "0", NS))
         except ValueError:
             seeders = 0
+        posted = re.search(r"\b(20\d\d)\b", item.findtext("pubDate") or "")
         out.append(dict(info, title=title, torrent=item.findtext("link") or "",
+                        year=int(posted.group(1)) if posted else None,
                         page=item.findtext("guid") or "", hash=item.findtext("nyaa:infoHash", "", NS),
                         seeders=seeders, size=item.findtext("nyaa:size", "", NS)))
     return out
@@ -191,23 +193,41 @@ def weak(r, most):
     return s < THIN_SEEDERS or (s < FEW_SEEDERS and most >= 4 * s)
 
 
+def recommended(releases):
+    """The picker's recommendations among the releases shown (list_releases'
+    order): Arabic in the file, or a well-seeded SeaDex pick. A thinly seeded
+    one with Arabic isn't: a well-seeded release takes its track after the
+    download (arabic_donors). With neither, the most seeded."""
+    # Not one that may be another show, unless there is nothing else.
+    releases = [r for r in releases if r.get("sure") is not False]
+    most = max((r.get("seeders", 0) for r in releases), default=0)
+    good = [r for r in releases if seadex_tier(r) < 2 or (r.get("arabic") is True and not weak(r, most))]
+    if good or not releases:
+        return good
+    return [next((r for r in releases if not weak(r, most) and not low_bitrate_stream(r)), releases[0])]
+
+
 def low_bitrate_stream(r):
     """Is this a Bilibili or iQIYI stream's video (LOW_BITRATE_STREAM)?"""
     return bool(LOW_BITRATE_STREAM.search(f"{r.get('title') or ''} {r.get('pack') or ''}"))
 
 
-def candidates(releases, names, season, ep, quality="1080p", prefer=None):
+def candidates(releases, names, season, ep, quality="1080p", prefer=None, unsure=False):
     """The releases of this very episode, best first: the wanted resolution, then
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
     trusted group, then the most seeders. Nothing nobody seeds, and a thinly
     seeded release (weak()) only after the well-seeded ones of its resolution.
     A Bilibili or iQIYI stream (low_bitrate_stream) goes after the other
-    well-seeded releases of its resolution, the picked group's included."""
+    well-seeded releases of its resolution, the picked group's included.
+    One that may be another show ("sure": False, core/right_show.py) never, but
+    with `unsure`, or from the group picked by hand among such ones."""
     prefer = prefer or {}
     # Torrentio's, SeaDex's and the season packs' releases are already this
     # show's (asked by its Kitsu / AniList id, or matched by core/packs.py).
     hits = [r for r in releases if r["ep"] == ep and r["season"] == season and r["seeders"] > 0
-            and (r.get("source") in ("torrentio", "seadex", "pack") or same_show(r["name"], names))]
+            and ("sure" in r or r.get("source") in ("torrentio", "seadex", "pack") or same_show(r["name"], names))
+            and (unsure or r.get("sure") is not False
+                 or (prefer.get("unsure") and prefer.get("group") and r["group"] == prefer["group"]))]
     most = max((r["seeders"] for r in hits), default=0)
     # Only with a well-seeded release that isn't one at its resolution to take instead.
     fuller = {r["res"] for r in hits if not weak(r, most) and not low_bitrate_stream(r)}
@@ -241,46 +261,80 @@ def page_has_arabic(page_url, get=_get):
     return bool(re.search(r"\bArabic\b|\bara\b", text, re.IGNORECASE))
 
 
+def _queries(core, season, ep, show):
+    """Nyaa searches for one name. Two naming styles, two searches: Nyaa matches
+    whole words, so "01" never finds "S02E01" (and the other way round). With
+    the show known, its own season number, and the count going on from the
+    season's first half ("Part 2" Ep 2 is S01E14, or "- 14")."""
+    if not show:
+        return [f"{core} {ep:02d}", f"{core} S{season:02d}E{ep:02d}"]
+    number = show.offset + ep
+    return list(dict.fromkeys((f"{core} {ep:02d}", f"{core} S{show.season:02d}E{number:02d}",
+                               f"{core} {number:02d}")))
+
+
 def _episode_releases(names, season, ep, get, gap):
     """Every seeded release of this episode, any resolution (the first name that
     finds some)."""
-    seen, asked = set(), 0
+    from core import right_show
+    show = right_show.show_of(names, season, get)
+    seen, asked, unsure = set(), 0, {}
     for name in names:
         core = core_name(name)
         if not core:
             continue
-        # Two naming styles, two searches: Nyaa matches whole words, so "01"
-        # never finds "S02E01" (and the other way round).
         found = {}
-        for query in (f"{core} {ep:02d}", f"{core} S{season:02d}E{ep:02d}"):
+        for query in _queries(core, season, ep, show):
             if query in seen:
                 continue
             seen.add(query)
             if asked and gap:
                 time.sleep(gap)
             asked += 1
-            for r in search(query, get):
+            hits = search(query, get)
+            if show:
+                for r in right_show.judged(show, [r for r in hits if r["seeders"] > 0], ep):
+                    found.setdefault(r["hash"] or r["torrent"], dict(r, season=season, ep=ep))
+                continue
+            for r in hits:
                 if (r["ep"] == ep and r["season"] == season and r["seeders"] > 0
                         and same_show(r["name"], names)):
                     found.setdefault(r["hash"] or r["torrent"], r)
-        if found:
-            return list(found.values())
-    return []
+        if any(r.get("sure") is not False for r in found.values()):
+            return list(found.values()) if show else right_show.weighed(names, season, list(found.values()), ep, get)
+        unsure.update(found)
+    return list(unsure.values())
 
 
 def _torrentio_releases(names, season, ep, get):
-    from core import torrentio
-    return torrentio.releases(names, season, ep, get)
+    from core import right_show, torrentio
+    return right_show.weighed(names, season, torrentio.releases(names, season, ep, get), ep, get, by_id=True)
 
 
 def _seadex_releases(names, season, ep, get):
-    from core import seadex
-    return seadex.releases(names, season, ep, get)
+    from core import right_show, seadex
+    found = seadex.releases(names, season, ep, get)           # its file is already the show's (seadex.file_of)
+    return right_show.weighed(names, season, found, ep, get) if right_show.unproven(names, season, get) else found
 
 
 def _pack_releases(names, season, ep, get, gap):
-    from core import packs
-    return packs.releases(names, season, ep, get, gap)
+    from core import packs, right_show
+    return right_show.weighed(names, season, packs.releases(names, season, ep, get, gap), ep, get)
+
+
+def _settled(names, season, releases, get):
+    """The releases with the unsure ones settled where AnimeTosho knows them."""
+    from core import right_show
+    if all(r.get("sure") is not False for r in releases):
+        return releases
+    show = right_show.show_of(names, season, get)
+    return right_show.settle(show, releases, get) if show else releases
+
+
+def _titled(names, season, ep, releases, get):
+    """The releases, but those whose file is named after another episode."""
+    from core import episode_check
+    return episode_check.by_title(names, season, ep, releases, get)
 
 
 def _all_releases(names, season, ep, get, gap):
@@ -309,7 +363,7 @@ def _all_releases(names, season, ep, get, gap):
             continue
         seen.add(h)
         out.append(r)
-    return out
+    return _settled(names, season, _titled(names, season, ep, out, get), get)
 
 
 def has_releases(names, season, ep=1, get=_get, gap=1.0):
@@ -318,13 +372,18 @@ def has_releases(names, season, ep=1, get=_get, gap=1.0):
     at the first that has it -- all of them took 9-16 s for Gankutsuou or Kaiba.
     Raises TorrentError when neither Nyaa nor Torrentio answers and nothing else
     had it."""
+    from core import right_show
     errors = {}
     for key, search_ in (("seadex", lambda: _seadex_releases(names, season, ep, get)),
                          ("nyaa", lambda: _episode_releases(names, season, ep, get, gap)),
                          ("pack", lambda: _pack_releases(names, season, ep, get, gap)),
                          ("torrentio", lambda: _torrentio_releases(names, season, ep, get))):
         try:
-            if candidates(search_(), names, season, ep):
+            found = search_()
+            # While AniList can't tell the show, all are unsure: "there is one" still holds.
+            if candidates(found, names, season, ep,
+                          unsure=bool(found) and right_show.unproven(names, season, get)) or (
+                    found and candidates(_settled(names, season, found, get), names, season, ep)):
                 return True
         except TorrentError as e:
             errors[key] = e
@@ -343,7 +402,9 @@ def list_releases(names, season, ep, get=_get, gap=1.0):
     None (not looked at): named in its title (or Torrentio's language flags), or
     listed on its Nyaa page for the best few MultiSub ones."""
     # Well-seeded SeaDex picks on top (seadex_tier), then by seeders.
-    out = sorted(_all_releases(names, season, ep, get, gap), key=lambda r: (seadex_tier(r), -r["seeders"]))
+    # Those that may be another show last of all.
+    out = sorted(_all_releases(names, season, ep, get, gap),
+                 key=lambda r: (r.get("sure") is False, seadex_tier(r), -r["seeders"]))
     checks = ARABIC_CHECKS * 2
     for r in out:
         if r["arabic_title"]:
@@ -362,6 +423,8 @@ def preference(release):
            "codec": release.get("codec") or ""}
     if release.get("source"):
         out["source"] = release["source"]
+    if release.get("sure") is False:
+        out["unsure"] = True                 # picked by hand all the same: its group is followed
     return out
 
 
@@ -415,6 +478,8 @@ def arabic_donors(release):
     def other_season(r):
         # Torrentio lists some under the wrong season ("Frieren ... S01E01" as
         # season 2's Ep 1): another episode's subtitles, never fitting.
+        if "sure" in r:                      # judged by its show, season and episode already
+            return r["sure"] is False
         info = parse_title(r.get("title") or "")
         return bool(info) and release.get("season") is not None and info["season"] != release["season"]
     seen = {(release.get("hash") or "").lower()}
@@ -435,7 +500,10 @@ def episode_out(names, season, ep, get=_get, gap=1.0):
     for releases in (lambda: _episode_releases(names, season, ep, get, gap),
                      lambda: _torrentio_releases(names, season, ep, get)):
         try:
-            hits = candidates(releases(), names, season, ep)
+            found = releases()
+            hits = candidates(found, names, season, ep)
+            if found and not hits:
+                hits = candidates(_settled(names, season, found, get), names, season, ep)
         except TorrentError:
             failed += 1
             continue
@@ -464,14 +532,20 @@ def newest_on_torrent(names, season, after, get=_get, gap=1.0, most=3):
 def show_names(profile):
     """([names to search Nyaa for], season) for a Downloader profile: the
     profile's own name (the site's, usually the romaji the groups use too), then
-    its Library anime's title; the season from the Library part when there is one."""
+    its Library anime's title; the season from the Library part when there is one.
+    The names carry the show's AniList id when the part, the profile or the
+    Library entry has it (core.right_show.Names): that decides which releases are its."""
+    from core import right_show
+    from core.anilist_search import anilist_of
     from utils import watch_later as wl
     from utils.aniskip import season_of as part_season
     from utils.config import sites_data
     names, season = [profile], season_of(profile)
     # A profile made from Search for a show no site has (torrent only) keeps
     # AniList's titles: the romaji as written ("?" and all) and the English one.
-    data = sites_data.get(profile)
+    data, aid = sites_data.get(profile), None
+    if isinstance(data, dict):
+        aid = data.get("anilist_id")
     for name in (data.get("torrent_names") or []) if isinstance(data, dict) else []:
         if name and name not in names:
             names.append(name)
@@ -479,7 +553,8 @@ def show_names(profile):
         part = next((p for p in e.get("parts") or [] if p.get("profile") == profile), None)
         if part is not None:
             season = part_season(e, part)
+            aid = part.get("anilist_id") or aid or (anilist_of(e) if len(e["parts"]) == 1 else None)
             if e.get("title") and e["title"] not in names:
                 names.append(e["title"])
             break
-    return names, season
+    return right_show.with_id(names, aid), season

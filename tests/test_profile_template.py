@@ -200,6 +200,27 @@ class UpdateProfileTests(unittest.TestCase):
         self.assertFalse(self.update(reordered))
         self.assertEqual(kept, reordered)
 
+    def test_in_a_changed_list_the_servers_never_edited_are_still_updated(self):
+        """The Website downloads page says so: a new order or one edited server
+        doesn't cut the others off from fixes."""
+        from core import site_flows
+        now = self.flow["step_paths"]
+        old = copy.deepcopy(now)
+        old["FHD - gofile"][2]["xpath"] = "//button[@id='old']"           # as shipped before a fix
+        retired = frozenset({site_flows.flow_fingerprint({"FHD - gofile": old["FHD - gofile"]})})
+        mine = {n: old[n] for n in reversed(list(old)) if n != "FHD - wahmi"}    # reordered, one removed
+        mine["FHD - Mediafire"][1]["delay"] = 9.0                         # and one edited
+        p = profile(mine)
+        with mock.patch.dict(site_flows.RETIRED_SERVERS, {"witanime.site": retired}):
+            self.assertTrue(self.update(p))
+            self.assertEqual(list(mine), list(p["step_paths"]))           # their order, nothing re-added
+            self.assertEqual(now["FHD - gofile"], p["step_paths"]["FHD - gofile"])
+            self.assertEqual(9.0, p["step_paths"]["FHD - Mediafire"][1]["delay"])
+            self.assertFalse(self.update(p))                              # done
+            edited = copy.deepcopy(mine)
+            edited["FHD - gofile"][0]["delay"] = 7.0
+            self.assertFalse(self.update(profile(edited)))                # theirs now
+
     def test_profiles_that_are_not_a_flow(self):
         from utils.config import update_profile_flow
         for p in ({}, {"url": "x"}, {"step_paths": None}, {"step_paths": {}}, {"step_paths": []},
@@ -300,7 +321,8 @@ class MigrationTests(unittest.TestCase):
         path = os.path.join(self.tmp, "Bleach.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(old, f, ensure_ascii=False)
-        page = types.SimpleNamespace(refresh_combo=mock.Mock(), profile_saved_signal=mock.Mock())
+        page = types.SimpleNamespace(refresh_combo=mock.Mock(), profile_saved_signal=mock.Mock(),
+                                     window=mock.Mock(), _settled=lambda: True, _taken=lambda name: False)
         dialog = mock.Mock()
         dialog.return_value.exec.return_value = True
         dialog.return_value.result_text = "Bleach"

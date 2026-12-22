@@ -34,9 +34,11 @@ class FakePicker:
     answer = "pick"                      # "pick", "website", "cancel"
     made = []
 
-    def __init__(self, show, names, season, ep, parent=None, preferred_res="1080p", website_backup=False):
+    def __init__(self, show, names, season, ep, parent=None, preferred_res="1080p", website_backup=False,
+                 episodes=()):
         FakePicker.made.append({"show": show, "names": names, "season": season, "ep": ep,
-                                "res": preferred_res, "website_backup": website_backup})
+                                "res": preferred_res, "website_backup": website_backup,
+                                "episodes": list(episodes)})
         self.chosen = PICK if self.answer == "pick" else None
         self.use_website = self.answer == "website"
 
@@ -85,6 +87,7 @@ class ChooseReleaseTests(unittest.TestCase):
         self.assertEqual(1, len(FakePicker.made))
         made = FakePicker.made[0]
         self.assertEqual((5, "720p", True), (made["ep"], made["res"], made["website_backup"]))
+        self.assertEqual([5, 6], made["episodes"])
         emit.assert_called_once()
         self.assertEqual(("Show", TEMPLATE, "witanime.site", 6, "5-6"), emit.call_args[0][:5])
         prefer = emit.call_args[0][5]

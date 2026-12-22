@@ -12,6 +12,57 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### ⭐ Ratings in Top anime
+<!-- app: Each show in Search's Top anime tab now has its AniList rating. -->
+- Search > Top anime shows each show's AniList rating under its name, out of ten.
+
+### 📰 Whole posters and names in Anime news
+<!-- app: In "New season coming", every poster and every name is shown in full. -->
+- "New season coming" shows each picture whole. AniList has only a wide picture
+  for some seasons, and just its middle was shown.
+- Names are no longer cut short, and the last poster is no longer cut by the
+  window's edge: the posters are sized so that a whole number of them fits.
+- The row slides at the screen's refresh rate, a touchpad swipe moves it one
+  page, and "View all" no longer shakes the page.
+
+### 🌐 Website downloads, redesigned
+<!-- app: Website profiles is now Website downloads: your shows on the left, and one list of servers for all the shows on a website. -->
+- Settings > Websites opens a new page in place of Website profiles: your shows,
+  grouped by website, and next to them the chosen show's address and the servers
+  its episodes can be downloaded from.
+- The servers belong to the website. A change is saved for every show that shares
+  them, and the Save button says how many. New shows on that website get your
+  list too.
+- Steps read as sentences ("Press "Mediafire", then wait 5 s") instead of XPaths.
+- A server you edited says so, and one click brings the app's version back. A new
+  order or one edited server no longer stops the app from updating the others.
+- Leaving with unsaved changes asks first, and a show can't be saved under
+  another show's name, which used to replace that one.
+
+### 🎯 Always the anime you chose
+<!-- app: Downloads only take releases of exactly the anime, season and episode you chose. -->
+- Torrents are matched by the show's AniList entry instead of only its name, in
+  the Downloader, the Watchlist, Search and the borrowed subtitles. Fruits
+  Basket (2001) no longer gets the 2019 remake, and Fullmetal Alchemist no
+  longer gets Brotherhood.
+- The second half of a season gets its own episodes: SPY x FAMILY Part 2 Ep 2 is
+  the release named S01E14, not season 2's Ep 2.
+- With several episodes chosen, the release list says that one release is for all
+  of them, in its title and on the Download button.
+- Downloads are checked too. Two or three small pictures from each new episode
+  are looked up on trace.moe, which says what anime and episode they're from. A
+  wrong file is set aside, never deleted, and the app tries another release. It
+  allows 100 searches a day; episodes past that are checked later. Settings >
+  Downloads turns it off.
+- An episode title in a release's file name must be the right episode's, and a
+  video much shorter than the episode isn't taken for it.
+- Another season's episode with the same number, films, specials and fan re-cuts
+  are left out.
+- A release whose name doesn't say which anime it is comes last in the list, with
+  a note, and is never downloaded by itself.
+- AniList's answer about each show is kept, so this also works while AniList is
+  down. A show it never told about is only downloaded by hand until it answers.
+
 ### 📥 A download queue, and the app stays usable
 <!-- app: Queue downloads behind the running one, and use every page of the app while it downloads. -->
 - The sidebar no longer locks while a download runs. Search, the Library, the
@@ -81,6 +132,26 @@ See [the release guide](docs/RELEASING.md).
   sign. Anime news has a simpler megaphone.
 - Buttons with text, menus, empty pages and What's new use the same new
   icons, in a lighter weight, so every icon in the app matches.
+
+### 🔎 Search reaches animerco when its connection is reset
+<!-- app: Search tries again with a new browser when animerco resets the connection, and names the site that failed. -->
+- Now and then animerco reset every connection of the hidden browser Search uses,
+  until the app was restarted. Search now replaces that browser and goes on.
+- When a site doesn't answer, the message names that site only. Before, it said
+  both couldn't be reached, even with witanime read.
+
+### 🎯 The release picker recommends the right show, and a faster one
+<!-- app: No more look-alike shows among the releases, and the recommended one downloads faster. -->
+- Releases of another show with a similar name are left out: Monster's list had
+  Re:Monster, a 2026 series and a 2017 one, and recommended Re:Monster.
+- A release with Arabic subtitles that few people share is no longer recommended
+  over a widely shared one, which takes the Arabic from it after the download.
+- Each release shows how long it will take and its size on the right, lined up
+  to compare. The time comes from the speed of your last torrents, those from
+  before this version included; with none yet, the row says "Fast download" or
+  "Slow download". Where a release was found is in the tooltip.
+- With Windows scaling at 125%, a pink line no longer stays under the greyed-out
+  Download button, nor a strip of the old rows when no release matches.
 
 ### ⌨️ Keyboard shortcuts, and a log when something goes wrong
 <!-- app: Ctrl+F opens Search, Ctrl+1 to Ctrl+7 open the pages and F5 checks the page again. The app also tells you when something goes wrong. -->
@@ -369,11 +440,12 @@ See [the release guide](docs/RELEASING.md).
 - **Watch episode 9** names the episode it plays. When some failed, **Try 4
   and 7 again** downloads just those.
 
-### 📅 Finished seasons say so on the week board
-<!-- app: A season that has ended is listed under "Season finished" on the Downloader's week board, not "Day not known yet". -->
+### 📅 Finished seasons leave the week board
+<!-- app: A season that has ended is no longer on the Downloader's week board. Its episodes are still in the list of covers below it. -->
 - A show whose season has ended (AniList says finished, and no episode is
-  coming) is listed under **Season finished** below the week board, instead
-  of **Day not known yet**. Its Watchlist row says **Season finished** too.
+  coming) is no longer on the week board, where it was listed under **Day not
+  known yet**. Episodes of it you missed still show under today, and its
+  Watchlist row says the season has finished.
 - A show on a break, with no date for its next episode yet, keeps the day it
   aired on instead of losing it.
 

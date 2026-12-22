@@ -194,7 +194,7 @@ class PickerTests(unittest.TestCase):
         self.assertEqual("", seadex_line({"group": "SubsPlease"}))
 
     def test_release_names_in_plain_words(self):
-        from ui.release_picker import readable_title, speed_words
+        from core.release_names import readable_title, speed_words
         for title, group, pack, want in (
                 ("[Flugel] Kaguya-sama - S01E05v2 (BD 1080p HEVC) [28A996D7].mkv", "Flugel", "",
                  "Blu-ray by Flugel, fixed version"),

@@ -476,7 +476,7 @@ class ReleaseBundleTests(unittest.TestCase):
         bundled = set(self._bundled(br))
         for rel in ("assets/app_icon.ico", "assets/app_icon.svg", "assets/app_icon_small.svg",
                     "assets/finishingDownloadSound.wav",
-                    "assets/more_dark.svg", "assets/more_light.svg",
+                    "assets/fonts/SchibstedGrotesk-Variable.ttf",
                     "assets/site_icons/witanime.site.png",
                     "assets/mpvnet/mpv.conf", "assets/mpvnet/input.conf",
                     "assets/mpvnet/mpvnet.conf", "assets/mpvnet/THIRD_PARTY.txt",
@@ -487,6 +487,10 @@ class ReleaseBundleTests(unittest.TestCase):
             self.assertIn(rel, bundled)
         for name in os.listdir(os.path.join(self.ROOT, "assets", "mpvnet", "Shaders")):
             self.assertIn(f"assets/mpvnet/Shaders/{name}", bundled)
+        # The app's icons and typeface were read from folders the build left out:
+        # from source all was well, a built app had neither.
+        for name in os.listdir(os.path.join(self.ROOT, "assets", "icons", "phosphor")):
+            self.assertIn(f"assets/icons/phosphor/{name}", bundled)
         for required in br.REQUIRED_IN_BUNDLE:
             rel = os.path.relpath(required, "_internal").replace("\\", "/")
             self.assertIn(rel, bundled)

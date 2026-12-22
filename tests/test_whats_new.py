@@ -221,7 +221,7 @@ class WindowTests(Qt):
         titles = [p.title.text() for p in dlg.pages]
         self.assertEqual(["Witanime: Google Drive first", "Other changes", "Skip openings and endings",
                           "Fixes without an emoji"], titles)          # "New:" became a badge
-        self.assertEqual("Open Profile Manager", dlg.pages[0].button.text())
+        self.assertEqual("Open Website downloads", dlg.pages[0].button.text())
         self.assertIsNone(dlg.pages[1].button)
         self.assertTrue(dlg.pages[3].points[0].openExternalLinks())
         self.assertEqual("Downloads try <b>Google</b> first.", dlg.pages[0].summary.text())

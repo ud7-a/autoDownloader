@@ -12,8 +12,9 @@ The days ahead just name the episode coming.
 
 The weekday is the one the Watchlist already keeps for each anime (AniList's
 next airing; the sites' schedule pages, core/schedule.py, only for a show
-AniList couldn't be matched to). Anime whose season has ended, and anime whose
-day isn't known yet, are listed under the board instead of being left out.
+AniList couldn't be matched to). Anime whose day isn't known yet are listed
+under the board. Those whose season has ended aren't on it (the user's choice,
+2026-12-22): only their missed episodes are, under today.
 """
 
 import datetime
@@ -155,15 +156,15 @@ def today_action(item):
 def build_week(watchlist, today, profile_of, downloaded_of, failed_of):
     """What the board shows.
 
-    Returns {"days": [(day key, date, "today" | "", [item])], "finished": [item],
-    "unknown": [item], "missed": [item]} where an item is {"title", "cover",
+    Returns {"days": [(day key, date, "today" | "", [item])], "unknown": [item],
+    "missed": [item]} where an item is {"title", "cover",
     "profile", "line", "tone", "url"}: today first, then the six days after it.
-    "finished": seasons AniList says have ended; "unknown": no day known yet.
+    "unknown": no day known yet (a season AniList says has ended is left out).
     Today's items also have "action" (today_action); a missed item has "episodes".
     profile_of(entry) names the Downloader profile for an anime (or None);
     downloaded_of / failed_of(profile) give episode numbers.
     """
-    days, unknown, finished, missed = [], [], [], []
+    days, unknown, missed = [], [], []
     by_day = {key: [] for key in WEEK}
     today_key = WEEK[today.weekday()]
     for entry in watchlist or []:
@@ -173,9 +174,7 @@ def build_week(watchlist, today, profile_of, downloaded_of, failed_of):
                 "profile": profile, "url": entry.get("url") or "", "entry": entry}
         if day in by_day:
             by_day[day].append(item)
-        elif entry.get("finished"):
-            finished.append(item)
-        else:
+        elif not entry.get("finished"):
             unknown.append(item)
     for i in range(7):
         date = today + datetime.timedelta(days=i)
@@ -190,7 +189,7 @@ def build_week(watchlist, today, profile_of, downloaded_of, failed_of):
                 if not item["profile"]:          # nothing it can download with yet
                     item["line"], item["tone"] = "No profile yet", "unknown"
         days.append((key, date, state, by_day[key]))
-    for item in finished + unknown:
+    for item in unknown:
         have = downloaded_of(item["profile"]) if item["profile"] else set()
         bad = failed_of(item["profile"]) if item["profile"] else set()
         item["line"], item["tone"] = show_line(item["entry"], "past", have, bad)
@@ -212,7 +211,7 @@ def build_week(watchlist, today, profile_of, downloaded_of, failed_of):
         missed.append({"title": entry.get("title") or profile, "cover": entry.get("cover") or "",
                        "profile": profile, "url": entry.get("url") or "", "entry": entry,
                        "episodes": eps, "line": line, "tone": tone})
-    return {"days": days, "finished": finished, "unknown": unknown, "missed": missed}
+    return {"days": days, "unknown": unknown, "missed": missed}
 
 
 def profile_for(entry, profiles):
@@ -793,10 +792,8 @@ class WeekBoard(QWidget):
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(10)
         col.addWidget(self.grid_host)
-        # Under the board: shows on no day of it, each group with its heading.
-        self.finished_host, self.finished_row = self._side_row("Season finished")
+        # Under the board: shows on no day of it.
         self.unknown_host, self.unknown_row = self._side_row("Day not known yet")
-        col.addWidget(self.finished_host)
         col.addWidget(self.unknown_host)
 
     @staticmethod
@@ -806,7 +803,7 @@ class WeekBoard(QWidget):
         lay.setContentsMargins(4, 0, 0, 0)
         lay.setSpacing(6)
         label = t.label(heading, 13, 600, t.MUTED)
-        label.setFixedWidth(128)                 # both groups' shows start at one edge
+        label.setFixedWidth(128)
         lay.addWidget(label)
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -851,18 +848,17 @@ class WeekBoard(QWidget):
                 self._lit_col = i
             self.grid.setColumnStretch(i, self._today_stretch() if lit else 10)
         self.set_live(*self._live)
-        for host, row, items in ((self.finished_host, self.finished_row, week.get("finished") or []),
-                                 (self.unknown_host, self.unknown_row, week.get("unknown") or [])):
-            while row.count():
-                w = row.takeAt(0).widget()
-                if w is not None:
-                    w.deleteLater()
-            for item in items:
-                b = self._button(item)
-                b.setFixedWidth(220)
-                row.addWidget(b)
-                b.show()                         # as the days above
-            host.setVisible(bool(items))
+        while self.unknown_row.count():
+            w = self.unknown_row.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        unknown = week.get("unknown") or []
+        for item in unknown:
+            b = self._button(item)
+            b.setFixedWidth(220)
+            self.unknown_row.addWidget(b)
+            b.show()                             # as the days above
+        self.unknown_host.setVisible(bool(unknown))
         self.set_selected(self._selected)
 
     def _today_stretch(self):

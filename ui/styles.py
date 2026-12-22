@@ -54,6 +54,53 @@ def placeholder_poster(w, h, radius=6):
     return pix
 
 
+def whole_pixmap(path, w, h, radius=6):
+    """The whole picture in w x h with rounded corners, nothing cut off: AniList
+    gives a wide picture for some coming seasons, and cropped to a poster only
+    its middle was left. What it doesn't cover is the picture itself, blurred
+    and dimmed. None when it can't be loaded."""
+    from PyQt6.QtGui import QImage, QImageReader
+    from ui.watchlist_tab import _saved_covers
+    scale = render_scale()
+    image = _saved_covers.get(path) if path else None
+    key = None
+    if image is None and path and os.path.isfile(path):
+        key = ("whole", path, os.path.getmtime(path), w, h, radius, scale)
+        if key in _ROUNDED_CACHE:
+            return _ROUNDED_CACHE[key]
+    if image is None:
+        if not path or not os.path.isfile(path):
+            return None
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        image = reader.read()
+    if image.isNull():
+        return None
+    pw, ph = round(w * scale), round(h * scale)
+    smooth = Qt.TransformationMode.SmoothTransformation
+    fitted = image.scaled(pw, ph, Qt.AspectRatioMode.KeepAspectRatio, smooth)
+    if fitted.width() >= pw * .97 and fitted.height() >= ph * .97:
+        # A poster, all but: stretched by the odd pixels, not edged with a line of blur.
+        fitted = image.scaled(pw, ph, Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
+    canvas = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(QColor("#1e1e1e"))
+    p = QPainter(canvas)
+    if fitted.width() < pw or fitted.height() < ph:
+        # Shrunk to a few pixels and drawn large: a blur, for next to nothing.
+        tiny = image.scaled(8, 12, Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
+        p.drawImage(0, 0, tiny.scaled(pw // 4 or 1, ph // 4 or 1, Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
+                    .scaled(pw, ph, Qt.AspectRatioMode.IgnoreAspectRatio, smooth))
+        p.fillRect(canvas.rect(), QColor(20, 20, 20, 130))
+    p.drawImage((pw - fitted.width()) // 2, (ph - fitted.height()) // 2, fitted)
+    p.end()
+    out = rounded_from_image(canvas, w, h, radius)
+    if key is not None:
+        if len(_ROUNDED_CACHE) >= _ROUNDED_CACHE_MAX:
+            _ROUNDED_CACHE.pop(next(iter(_ROUNDED_CACHE)))
+        _ROUNDED_CACHE[key] = out
+    return out
+
+
 def rounded_pixmap(path, w, h, radius=6):
     """Load an image, center-crop to w×h, and clip to rounded corners.
     Returns a QPixmap, or None if the image can't be loaded.
