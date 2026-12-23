@@ -12,6 +12,9 @@ Two artifacts come out of this, in order:
                                         it as data; installer.py reads it back out of
                                         sys._MEIPASS/AutoDownloader
 
+Microsoft Defender then scans both (scan). A build it flags fails: every user's PC
+would flag it too.
+
 The Setup name is a contract, not a preference: core/updater.py picks the release
 asset whose name contains "Setup" and ends with .exe, then runs it with --silent.
 Renaming the output here breaks in-app updates for every installed copy.
@@ -23,6 +26,7 @@ data files are the exception: exeCompile.py takes them from data_flags() here.
 """
 
 import argparse
+import glob
 import os
 import re
 import shutil
@@ -220,6 +224,62 @@ def build_installer():
     return setup
 
 
+def defender_tool():
+    """Defender's command-line scanner, the updated copy first, or None."""
+    found = sorted(glob.glob(os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
+                                          "Microsoft", "Windows Defender", "Platform", "*", "MpCmdRun.exe")))
+    found.append(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
+                              "Windows Defender", "MpCmdRun.exe"))
+    return next((p for p in reversed(found[:-1]) if os.path.isfile(p)),
+                found[-1] if os.path.isfile(found[-1]) else None)
+
+
+def scan_result(code, output):
+    """"clean", "threat" or "not scanned", from what MpCmdRun answered. It exits
+    with 2 both for a threat and for a scan that couldn't run, and with 0 for a
+    file it skipped. An answer nobody knows counts as a threat."""
+    text = output.lower()
+    if "failed with hr" in text or "was skipped" in text:
+        return "not scanned"
+    if code == 0:
+        return "clean" if "found no threats" in text else "not scanned"
+    return "threat"
+
+
+def scan(paths):
+    """Fail the build when Defender flags it. -DisableRemediation only reports, and
+    ignores exclusions. Defender can be off or missing where this runs (a GitHub
+    runner, another antivirus): that is said out loud, and doesn't fail the build."""
+    in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
+    tool, problem = defender_tool(), "Defender isn't on this machine"
+    if tool and in_ci:                 # a runner's image can be weeks old
+        try:
+            subprocess.run([tool, "-SignatureUpdate"], capture_output=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for path in paths:
+        name = os.path.basename(path)
+        result = "not scanned"
+        if tool:
+            log(f"scanning {name} with Defender")
+            try:
+                done = subprocess.run([tool, "-Scan", "-ScanType", "3", "-File", path, "-DisableRemediation"],
+                                      capture_output=True, text=True, errors="replace", timeout=900)
+                output = (done.stdout or "") + (done.stderr or "")
+                result, problem = scan_result(done.returncode, output), output.strip()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                problem = str(e)
+        if result == "threat":
+            sys.exit(f"[build] Defender flags {name}:\n{problem}\n"
+                     "[build] A false alarm can be reported at https://www.microsoft.com/wdsi/filesubmission")
+        if result == "clean":
+            log(f"{name}: no threats")
+        else:
+            reason = " ".join(problem.split())[-300:]
+            print(f"{'::warning::' if in_ci else '[build] WARNING: '}{name} was NOT scanned "
+                  f"by Defender: {reason}", flush=True)
+
+
 def _dir_mb(path):
     total = 0
     for root, _dirs, files in os.walk(path):
@@ -250,8 +310,10 @@ def main():
     if not args.installer_only:
         clean()
         build_app()
+    built = [os.path.join(REPO, "dist", APP_NAME)]
     if not args.app_only:
-        build_installer()
+        built.append(build_installer())
+    scan(built)
     log(f"done (version {version})")
 
 

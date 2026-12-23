@@ -62,6 +62,17 @@ The local build script produces `dist/AutoDownloader/` and
 `dist/AutoDownloader_Setup.exe`. The Release workflow additionally packages
 `AutoDownloader_Portable.zip`.
 
+### Defender scan
+
+The build ends with a Microsoft Defender scan of the app folder and the
+installer. A build that Defender flags fails, so it is never published. If it is a
+false alarm, [send the file to Microsoft](https://www.microsoft.com/wdsi/filesubmission)
+and build again once they have corrected it.
+
+When Defender can't run on the build machine, the build goes on with a "was NOT
+scanned by Defender" warning. Look for it in the workflow's summary, and scan the
+files on a PC before you announce the release.
+
 ## Version and updater contract
 
 - Keep `APP_VERSION` in `utils/config.py` aligned with the `vX.Y.Z` tag.

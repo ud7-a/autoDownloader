@@ -492,6 +492,34 @@ class ReleaseBundleTests(unittest.TestCase):
                 out.append(src)
         return out
 
+    def test_a_build_defender_flags_is_not_released(self):
+        import contextlib
+        import io
+        from unittest import mock
+        br = self._build_release()
+        clean = "Scan starting...\nScan finished.\nScanning C:\\x found no threats.\n"
+        failed = "CmdTool: Failed with hr = 0x80070002. Check C:\\MpCmdRun.log for more information"
+        for code, output, want in ((0, clean, "clean"), (2, failed, "not scanned"), (2, "Scanning x found 1 threats.",
+                                   "threat"), (0, "Scanning x was skipped.", "not scanned"), (2, "", "threat")):
+            self.assertEqual(want, br.scan_result(code, output), output)
+
+        def scan(code, output, tool="MpCmdRun.exe", **env):
+            said = io.StringIO()
+            answer = mock.Mock(returncode=code, stdout=output, stderr="")
+            with mock.patch.object(br, "defender_tool", return_value=tool), \
+                    mock.patch.object(br.subprocess, "run", return_value=answer) as run, \
+                    mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", **env}), contextlib.redirect_stdout(said):
+                br.scan(["app", "setup.exe"])
+            return run, said.getvalue()
+        run, said = scan(0, clean)
+        self.assertEqual(2, run.call_count)
+        self.assertTrue(all("-DisableRemediation" in c[0][0] for c in run.call_args_list))   # looks, deletes nothing
+        with self.assertRaises(SystemExit) as cm:
+            scan(2, "Scanning x found 1 threats.")
+        self.assertIn("flags app", str(cm.exception))
+        for run, said in (scan(2, failed, GITHUB_ACTIONS="true"), scan(0, "", tool=None, GITHUB_ACTIONS="true")):
+            self.assertIn("\n::warning::setup.exe was NOT scanned", said)
+
     def test_only_runtime_files_are_bundled(self):
         import subprocess
         br = self._build_release()

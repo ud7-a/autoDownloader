@@ -32,6 +32,17 @@ Follow weekly releases, manage your library, and receive Discord alerts even whi
 
 The installer places the app in `C:\Auto Episodes Downloader\App`. Settings, profiles, history, and browser data are stored under `C:\Auto Episodes Downloader`. Downloaded episodes are saved to the folder you choose. The installed app offers available updates on launch; you can also select **Check for updates** in the sidebar.
 
+#### "Windows protected your PC"
+
+Windows can show this message (SmartScreen) when you open the installer. The installer isn't code-signed, so Windows doesn't know its publisher; the message doesn't mean that a virus was found.
+
+1. Check that you downloaded the file from this project's [releases page](https://github.com/ud7-a/autoDownloader/releases/latest).
+2. Select **More info**, then **Run anyway**.
+
+If your browser holds the download back first, choose to keep the file. **Smart App Control**, which is on for some Windows 11 PCs, blocks unsigned apps and has no **Run anyway** button.
+
+If your antivirus names a **virus or threat** instead, don't run the file: [open an issue](https://github.com/ud7-a/autoDownloader/issues) with the name it shows.
+
 ### Run without the installer
 
 Download **`AutoDownloader_Portable.zip`**, extract it, and run **`AutoDownloader.exe`**. This skips installation, but the app still uses the default data directory above. It does not keep all user data beside the executable.
