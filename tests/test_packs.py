@@ -377,18 +377,6 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(te.too_slow(gib // 2 - 1, gib, 49, 200))         # 2.5 MB/s: minutes to go
         self.assertTrue(te.too_slow(0, gib, 0, 200))                       # nothing at all
 
-    def test_a_better_seeded_release_is_waiting(self):
-        from core import torrent_engine as te
-        release = {"seeders": 6}
-        self.assertIsNone(te._better_waiting(["Show"], 1, 5, "1080p", None, None, release, ["a", "b", "c"]))
-        better = te._better_waiting(["Show"], 1, 5, "1080p", None, None, release, ["a"])
-        with mock.patch.object(te.torrent, "find_release", return_value={"seeders": 143}):
-            self.assertTrue(better())
-        with mock.patch.object(te.torrent, "find_release", return_value={"seeders": 8}):
-            self.assertFalse(better())
-        with mock.patch.object(te.torrent, "find_release", side_effect=torrent.TorrentError("x")):
-            self.assertFalse(better())
-
     def test_a_crawling_download_stops_for_a_better_release(self):
         from core import selenium_engine as se
         from core import torrent_engine as te
@@ -403,19 +391,20 @@ class EngineTests(unittest.TestCase):
         line = "[#1a2b3c 10MiB/1.0GiB(1%) CN:3 SD:1 DL:50KiB ETA:5h]\n"
         proc = mock.Mock(stdout=iter([line] * 3))
         proc.wait.return_value = 0
-        give_up = mock.Mock(return_value=True)
+        give_up = mock.Mock(words="🐢 Slow.", **{"leave.return_value": True})
         with mock.patch.object(te.subprocess, "Popen", return_value=proc), \
                 mock.patch.object(te.time, "monotonic", side_effect=itertools.chain([0], itertools.repeat(200))):
             self.assertFalse(te.download_torrent(5, "x.torrent", "tmp", task, give_up=give_up))
-        give_up.assert_called_once_with()
+        give_up.leave.assert_called_once_with(50 * 1024, 10 * 1024 ** 2, 1024 ** 3)
+        give_up.ended.assert_called_once_with()
         proc.kill.assert_called_once_with()
-        keep = mock.Mock(return_value=False)                                  # nothing better: carry on
+        keep = mock.Mock(**{"leave.return_value": False})                     # nothing better: carry on
         proc = mock.Mock(stdout=iter([line] * 3))
         proc.wait.return_value = 0
         with mock.patch.object(te.subprocess, "Popen", return_value=proc), \
                 mock.patch.object(te.time, "monotonic", side_effect=itertools.chain([0], itertools.repeat(200))):
             self.assertTrue(te.download_torrent(5, "x.torrent", "tmp", task, give_up=keep))
-        keep.assert_called_once_with()                                        # asked once, not every line
+        self.assertEqual(3, keep.leave.call_count)                            # told of every line
 
     def test_a_torrent_that_goes_quiet_partway_is_started_again(self):
         """It was dropped with all it had, for another release, after a minute
@@ -489,18 +478,19 @@ class EngineTests(unittest.TestCase):
         lines = ["[#1a2b3c 16KiB/32KiB(50%) CN:3 SD:1 DL:50KiB]\n",
                  "[#1a2b3c 100MiB/500MiB(20%) CN:3 SD:1 DL:2.0MiB]\n",
                  "[#1a2b3c 500MiB/500MiB(100%) CN:3 SD:1 DL:2.0MiB]\n"]
-        clock = itertools.chain([0, 5, 100, 300], itertools.repeat(300))     # start, then one per line
-        with mock.patch.dict(te.app_settings, {"torrent_speeds": list(range(1, 9))}), \
+        clock = itertools.chain([5, 100, 300], itertools.repeat(300))         # one per line
+        with mock.patch.dict(te.app_settings, {"torrent_speeds": list(range(1, 9)), "torrent_networks": {}}), \
                 mock.patch("utils.config.save_config") as save, \
                 mock.patch.object(te.time, "monotonic", side_effect=clock):
             for code in (1, 0):                                              # a failed one says nothing
                 proc = mock.Mock(stdout=iter(lines))
                 proc.wait.return_value = code
                 if code == 0:
-                    te.time.monotonic.side_effect = itertools.chain([0, 5, 100, 300], itertools.repeat(300))
+                    te.time.monotonic.side_effect = itertools.chain([5, 100, 300], itertools.repeat(300))
                 with mock.patch.object(te.subprocess, "Popen", return_value=proc):
                     self.assertEqual(code == 0, te.download_torrent(5, "x", "tmp", se.CURRENT_TASK_ID))
-            self.assertEqual([2, 3, 4, 5, 6, 7, 8, 2 * 1024 ** 2], te.app_settings["torrent_speeds"])
+            self.assertEqual([2, 3, 4, 5, 6, 7, 8, 2 * 1024 ** 2],
+                             te.app_settings["torrent_networks"]["tests"]["speeds"])
             save.assert_called_once_with()
             te.note_speed(1024 ** 2, 60)                                      # too small to tell
             save.assert_called_once_with()

@@ -123,7 +123,7 @@ class Runs(unittest.TestCase):
     def test_a_torrent_run_that_breaks_fails_what_it_never_got_to(self):
         def breaks(*a, **k):
             raise RuntimeError("boom")
-        with self.assertLogs("aed.core.torrent_engine", "ERROR"):
+        with self.assertLogs("aed.core.torrent_run", "ERROR"):
             status, note = self.torrents([1, 2], breaks)
         self.assertEqual("Failed", status)
         self.assertIn("unexpected error", note)

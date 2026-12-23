@@ -7,6 +7,9 @@ carries Arabic subtitles, with the download's time and size in a column of their
 own on the right. The pick is that episode's release; its group, resolution and
 codec are looked for in the next episodes, and in Watchlist downloads
 (core/torrent.preference, saved as torrent_pick).
+
+Active Tasks opens it with `current` to change an episode's release while it
+downloads: only that episode's, and the pick isn't remembered.
 """
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -15,11 +18,10 @@ from qfluentwidgets import (BodyLabel, ComboBox, IconWidget,
                             IndeterminateProgressRing, MessageBoxBase, PushButton,
                             SmoothScrollArea, SubtitleLabel)
 
-from core.release_names import readable_title, time_words, usual_speed, without_audio
+from core.release_names import readable_title, time_words, without_audio
 from ui import icons
 from ui import theme as t
 from ui.name_select import selectable
-from utils.config import app_settings, config_lock
 
 MUTED = t.MUTED
 RESOLUTIONS = ("4320p", "2160p", "1440p", "1080p", "720p", "480p")
@@ -60,11 +62,26 @@ def found_line(r):
 
 
 def numbers(r, speed=0):
-    """(time, size) of the row's right-hand column: ('About 25 min', '2.2 GB').
-    speed: this PC's usual torrent speed (0: none measured yet)."""
-    from core.torrent import size_bytes
-    size = size_bytes(r.get("size"))
-    return time_words(size, r["seeders"], speed), human_size(size)
+    """(verdict, time and size) of the row's right-hand column: ('Best quality, fast',
+    'About 25 min, 2.2 GB'). speed: the usual one here (0: none measured yet). No time
+    for a slow release: its speed is up to the few who share it."""
+    from core import torrent, torrent_speed
+    size = torrent.size_bytes(r.get("size"))
+    takes = "" if torrent_speed.expect(r) == torrent_speed.SLOW else time_words(size, speed)
+    return torrent.label(r), ", ".join(p for p in (takes, human_size(size)) if p)
+
+
+VERDICT_TIP = ("Quality: \"best\" is a full-size Blu-ray or the anime community's pick (SeaDex), \"good\" a normal "
+               "stream, \"lower\" a small file or under 1080p. Speed: how such releases downloaded on this internet "
+               "connection, and how many people share it.")
+
+
+def same_release(a, b):
+    """Are these two the same torrent?"""
+    if not a or not b:
+        return False
+    one, other = ((r.get("hash") or r.get("title") or "").lower() for r in (a, b))
+    return bool(one) and one == other
 
 
 def seadex_line(r, several=False):
@@ -118,8 +135,9 @@ class ReleaseSearch(QThread):
         self.lister = lister
 
     def run(self):
-        from core import torrent, torrent_engine
+        from core import torrent, torrent_engine, torrent_speed
         torrent_engine.learn_speeds()           # the rows' times, before the rows
+        torrent_speed.network(look=True)        # on this connection: not in the window's thread
         try:
             self.found.emit((self.lister or torrent.list_releases)(*self.args))
         except torrent.TorrentError as e:
@@ -131,9 +149,10 @@ class ReleaseRow(QFrame):
     picked = pyqtSignal(object)
     confirmed = pyqtSignal(object)
 
-    def __init__(self, release, parent=None, lender=False, speed=0, several=False):
+    def __init__(self, release, parent=None, lender=False, speed=0, several=False, now=False):
+        """now: the episode is downloading from it."""
         super().__init__(parent)
-        self.release = release
+        self.release, self.now = release, now
         self.setObjectName("releaseRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -147,16 +166,16 @@ class ReleaseRow(QFrame):
         title.setWordWrap(True)
         title.setStyleSheet(f"font-family: {t.css_family()}; font-size: 14px; font-weight: 600;"
                             f" color: {t.TEXT}; background: transparent;")
-        takes, size = numbers(release, speed)
+        verdict, facts_right = numbers(release, speed)
         top = QHBoxLayout()
         top.setSpacing(16)
         lay.addLayout(top)
         top.addWidget(title, 1)
-        time = QLabel(takes)
-        if takes.startswith(("About", "Under")):
-            time.setToolTip(f"At the usual speed of your last torrents, {human_size(speed)}/s")
-        time.setStyleSheet(title.styleSheet())
-        top.addWidget(time, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        rated = QLabel(verdict)
+        rated.setToolTip(VERDICT_TIP)
+        rated.setStyleSheet(title.styleSheet().replace(t.TEXT, t.AMBER) if verdict.endswith("slow")
+                            else title.styleSheet())
+        top.addWidget(rated, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         facts = QHBoxLayout()
         facts.setSpacing(16)
         lay.addLayout(facts)
@@ -166,7 +185,9 @@ class ReleaseRow(QFrame):
         meta.setStyleSheet(f"font-family: {t.css_family()}; font-size: 13px; color: {MUTED};"
                            f" background: transparent;")
         facts.addWidget(meta, 1)
-        weight = QLabel(size)
+        weight = QLabel(facts_right)
+        if facts_right.startswith(("About", "Under")):
+            weight.setToolTip(f"At the usual speed of your last torrents, {human_size(speed)}/s")
         weight.setStyleSheet(meta.styleSheet())
         facts.addWidget(weight, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         if seadex_line(release):
@@ -190,6 +211,10 @@ class ReleaseRow(QFrame):
         sub.setStyleSheet(f"font-size: 12px; color: {t.ACCENT if arabic else MUTED}; background: transparent;")
         row.addWidget(sub, 1)               # the row's width: a stretch beside it halved the wrap
         lay.addLayout(row)
+        if now:
+            here = QLabel("The episode is downloading from this one.")
+            here.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {t.TEXT}; background: transparent;")
+            lay.addWidget(here)
         self.set_selected(False)
 
     def set_selected(self, on):
@@ -223,13 +248,15 @@ class ReleasePickerDialog(MessageBoxBase):
     """exec() -> True with .chosen set to the release dict."""
 
     def __init__(self, show, names, season, ep, parent=None, lister=None, preferred_res="1080p",
-                 website_backup=False, episodes=()):
+                 website_backup=False, episodes=(), changing=False, current=None):
         """episodes: all those the download is for; the list shows `ep`'s releases,
-        and the one picked is followed for the others."""
+        and the one picked is followed for the others. changing: `ep` is downloading,
+        from `current` (None while it is still looked for)."""
         super().__init__(parent)
         episodes = sorted({ep, *episodes})
         self.several = len(episodes) > 1
         self.chosen = None
+        self.changing, self.current = changing, current
         self.use_website = False          # nothing seeded: "Download from the website" picked
         self.website_backup = website_backup
         self.ep = ep
@@ -247,6 +274,10 @@ class ReleasePickerDialog(MessageBoxBase):
             text = (f"{show}, {episodes_words(episodes)}. An episode the group you choose doesn't have comes from "
                     f"another release{' or the website' if website_backup else ''}. "
                     "Times and sizes are for one episode.")
+        elif changing:
+            title = f"Change the release of {'the film' if self.film else f'Ep {ep}'}"
+            text = (f"{show}. " + ("It" if self.film else "Only this episode changes. It")
+                    + " starts again from the release you choose, and what it has now is deleted.")
         else:
             title = f"Choose a release for {'the film' if self.film else f'Ep {ep}'}"
             text = (f"{show}." if self.film else f"{show}. The next episodes come from the same group, in the same quality"
@@ -303,7 +334,8 @@ class ReleasePickerDialog(MessageBoxBase):
         state.addWidget(self.btn_website)
         self.viewLayout.insertWidget(3, self.state)
 
-        self.yesButton.setText(f"Download {everything}" if self.several else "Download")
+        self.yesButton.setText(f"Download {everything}" if self.several else
+                               "Change release" if changing else "Download")
         self.cancelButton.setText("Cancel")
         self.yesButton.setEnabled(False)
         self.widget.setMinimumWidth(680)
@@ -390,8 +422,8 @@ class ReleasePickerDialog(MessageBoxBase):
         # Filtered out or not, a release with Arabic lends it to the one picked.
         lender = any(r.get("arabic") is True and r.get("hash") and r.get("sure") is not False
                      for r in self.releases)
-        with config_lock:
-            speed = usual_speed(app_settings.get("torrent_speeds"))
+        from core import torrent_speed
+        speed = torrent_speed.usual()
         for heading, group in (("Recommended", recommended), ("All releases", others)):
             if not group:
                 continue
@@ -402,7 +434,8 @@ class ReleasePickerDialog(MessageBoxBase):
                 label.setIndent(0)              # a label with a margin gets one: 5 px off the other
                 self.list_layout.addWidget(label)
             for r in group:
-                row = ReleaseRow(r, self.list, lender, speed, self.several)
+                row = ReleaseRow(r, self.list, lender, speed, self.several,
+                                 now=self.changing and same_release(r, self.current))
                 row.picked.connect(self._pick)
                 row.confirmed.connect(self._confirm)
                 self.list_layout.addWidget(row)
@@ -417,13 +450,13 @@ class ReleasePickerDialog(MessageBoxBase):
         top = self.rows[:len(recommended)]
         first = next((row for row in top if row.release.get("arabic") is True),
                      next((row for row in top if seadex_tier(row.release) < 2), top[0] if top else None))
-        self._pick(first)
+        self._pick(None if first is not None and first.now else first)
 
     def _pick(self, row):
         for r in self.rows:
             r.set_selected(r is row)
-        self.chosen = row.release if row else None
-        self.yesButton.setEnabled(row is not None)
+        self.chosen = row.release if row and not row.now else None
+        self.yesButton.setEnabled(self.chosen is not None)
         # The whole dialog painted again. At 125% scaling an edge can fall on half a
         # pixel, and Qt leaves that line out when only the widget changes: a pink
         # line stayed under the greyed-out Download, a strip of the old rows below
@@ -432,7 +465,8 @@ class ReleasePickerDialog(MessageBoxBase):
 
     def _confirm(self, row):
         self._pick(row)
-        self.accept()
+        if self.chosen is not None:
+            self.accept()
 
     def validate(self):
         return self.chosen is not None or self.use_website

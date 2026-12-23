@@ -15,6 +15,8 @@ import unittest
 import zipfile
 from unittest import mock
 
+from PyQt6.QtCore import Qt
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 __import__("tests")
 
@@ -1240,7 +1242,8 @@ class EngineTests(unittest.TestCase):
         signals.run_report.connect(reports.append)
         def on_status(text, _color):
             statuses.append(text)
-        signals.update_status.connect(on_status)
+        # Direct: an episode's status comes from its download's own thread.
+        signals.update_status.connect(on_status, Qt.ConnectionType.DirectConnection)
         self.addCleanup(signals.task_finished.disconnect, finished.append)
         self.addCleanup(signals.run_report.disconnect, reports.append)
         self.addCleanup(signals.update_status.disconnect, on_status)
@@ -1598,6 +1601,20 @@ class PickerTests(unittest.TestCase):
         self.assertEqual("From a season pack. Only the episodes you chose are downloaded.",
                          _rp.seadex_line({"pack": "[Cleo] Monster"}, several=True))
 
+    def test_changing_the_release_of_one_that_downloads(self):
+        now = dict(self.RELEASES[0])
+        rp, d = self.dialog(changing=True, current=now)
+        self.assertEqual(("Change the release of Ep 10", "Change release"), (d.title.text(), d.yesButton.text()))
+        d._found(self.RELEASES)
+        [here] = [r for r in d.rows if r.now]
+        self.assertTrue(rp.same_release(here.release, now))
+        if d.chosen is not None:
+            self.assertFalse(rp.same_release(d.chosen, now))
+        d._confirm(here)                                    # the one it has: nothing to change to
+        self.assertEqual((None, False, 0), (d.chosen, d.yesButton.isEnabled(), d.result()))
+        d._pick(next(r for r in d.rows if not r.now))
+        self.assertTrue(d.yesButton.isEnabled())
+
     def test_rows_filters_and_the_preselected_arabic_release(self):
         rp, d = self.dialog()
         self.assertFalse(d.yesButton.isEnabled())                          # nothing yet
@@ -1611,8 +1628,10 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(FRIEREN_10, d.chosen["title"])                    # Arabic in the file first
         self.assertTrue(d.yesButton.isEnabled())
         self.assertEqual("1080p, AVC, 900 people sharing", rp.meta_line(d.chosen))
-        self.assertEqual(("Fast download", "821.5 MB"), rp.numbers(d.chosen))   # no torrent measured yet
-        self.assertEqual(("About 9 min", "821.5 MB"), rp.numbers(d.chosen, 1.5 * 1024 ** 2))
+        self.assertEqual(("Good quality, fast", "821.5 MB"), rp.numbers(d.chosen))   # no torrent measured yet
+        self.assertEqual(("Good quality, fast", "About 9 min, 821.5 MB"), rp.numbers(d.chosen, 1.5 * 1024 ** 2))
+        few = dict(d.chosen, seeders=4)                      # their speed, not this PC's: no time
+        self.assertEqual(("Good quality, slow", "821.5 MB"), rp.numbers(few, 1.5 * 1024 ** 2))
         self.assertEqual("Found through Torrentio (NyaaSi). Listed with other-language subtitles.",
                          rp.found_line({"source": "torrentio", "tracker": "NyaaSi", "cat": "1_3"}))
         self.assertEqual("Crunchyroll stream by Erai-raws", rp.readable_title(d.chosen))
@@ -1638,10 +1657,8 @@ class PickerTests(unittest.TestCase):
         gb, mb = 1024 ** 3, 1024 ** 2
         self.assertEqual(["Under a minute", "About 3 min", "About 25 min", "About 55 min", "About 1 h",
                           "About 1 h 20 min", "About 3 h"],
-                         [time_words(n * 60 * mb, 122, mb) for n in (0.5, 3, 26, 57, 58, 81, 178)])
-        self.assertEqual("Slow download", time_words(gb, 4, mb))              # their speed, not this PC's
-        self.assertEqual("Fast download", time_words(gb, 122, 0))
-        self.assertEqual("Fast download", time_words(0, 122, mb))             # size not given
+                         [time_words(n * 60 * mb, mb) for n in (0.5, 3, 26, 57, 58, 81, 178)])
+        self.assertEqual(["", ""], [time_words(gb, 0), time_words(0, mb)])    # nothing measured; size not given
         self.assertEqual(3, usual_speed([1, 9, 3]))
         self.assertEqual([0, 0, 0], [usual_speed(x) for x in (None, [], ["x", -1])])
 

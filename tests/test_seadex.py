@@ -195,7 +195,7 @@ class PickerTests(unittest.TestCase):
         self.assertEqual("", seadex_line({"group": "SubsPlease"}))
 
     def test_release_names_in_plain_words(self):
-        from core.release_names import readable_title, speed_words
+        from core.release_names import readable_title
         for title, group, pack, want in (
                 ("[Flugel] Kaguya-sama - S01E05v2 (BD 1080p HEVC) [28A996D7].mkv", "Flugel", "",
                  "Blu-ray by Flugel, fixed version"),
@@ -211,8 +211,6 @@ class PickerTests(unittest.TestCase):
                 ("[Judas] Show - 05 [1080p][Uncensored].mkv", "Judas", "", "Release by Judas, uncensored"),
                 ("Show - 05.mkv", "", "", "Unnamed release")):
             self.assertEqual(want, readable_title({"title": title, "group": group, "pack": pack}), title)
-        self.assertEqual(["Fast download", "Good speed", "Slow download", "Very slow download"],
-                         [speed_words(n) for n in (143, 12, 6, 1)])
 
 
 class EngineTests(unittest.TestCase):

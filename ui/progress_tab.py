@@ -307,6 +307,8 @@ class ProgressTab(QWidget):
         layout.addLayout(mid, 1)
 
         self.active_cards = {}
+        self._slow_bars = {}     # {first episode: the message about its slow release}
+        self._torrents = False   # the run's episodes come from torrents (signals.run_source)
         self.queue = None        # the downloads waiting (ui/download_queue.py): set_queue
         self._covers = None
 
@@ -358,6 +360,9 @@ class ProgressTab(QWidget):
         signals.update_active_bar.connect(self.update_active_bar_ui)
         signals.remove_active_download.connect(self.remove_active_card)
         signals.run_source.connect(self.run_panel.set_source)
+        signals.run_source.connect(self._set_source)
+        signals.release_open.connect(self._release_open)
+        signals.release_slow.connect(self._release_slow)
         signals.task_started.connect(self.reset_ui)
         # The engines send run_report just before task_finished: what the run was.
         signals.run_report.connect(self._remember_report)
@@ -566,36 +571,26 @@ class ProgressTab(QWidget):
         stats = t.Elided("Starting…", 14, 400, t.MUTED)
         stats.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         stats.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        stats.setFixedWidth(270)
+        stats.setFixedWidth(306)
 
         import threading
         if ep_num not in ep_pause_events: ep_pause_events[ep_num] = threading.Event()
         if ep_num not in ep_cancel_events: ep_cancel_events[ep_num] = threading.Event()
 
+        btn_change = tool(icons.CHANGE, "Change the release")
         btn_card_pause = tool(icons.PAUSE, "Pause this episode")
         btn_card_cancel = tool(icons.CLOSE, "Cancel this episode")
 
         def toggle_ep_pause():
-            if ep_pause_events[ep_num].is_set():
-                ep_pause_events[ep_num].clear()
-                btn_card_pause.setIcon(icons.PAUSE)
-                btn_card_pause.setToolTip("Pause this episode")
-            else:
-                ep_pause_events[ep_num].set()
-                btn_card_pause.setIcon(icons.PLAY)
-                btn_card_pause.setToolTip("Resume this episode")
-                # Force kill the aria2c process for this episode so it stops downloading
-                # and lets the thread enter the paused state loop
-                if ep_num in ep_aria2_processes:
-                    try: ep_aria2_processes[ep_num].kill()
-                    except: pass
-                
+            self.pause_episode(ep_num, not ep_pause_events[ep_num].is_set())
+
         def cancel_ep():
             ep_cancel_events[ep_num].set()
             if ep_num in ep_aria2_processes:
                 try: ep_aria2_processes[ep_num].kill()
                 except: pass
             
+        btn_change.clicked.connect(lambda: self.change_release(ep_num))
         btn_card_pause.clicked.connect(toggle_ep_pause)
         btn_card_cancel.clicked.connect(cancel_ep)
         
@@ -609,6 +604,8 @@ class ProgressTab(QWidget):
         layout.addSpacing(12)
         layout.addWidget(stats)
         layout.addSpacing(8)
+        layout.addWidget(btn_change)
+        btn_change.setVisible(self._torrents)    # the website has no releases to choose from
         layout.addWidget(btn_card_pause)
         layout.addWidget(btn_card_cancel)
 
@@ -616,7 +613,108 @@ class ProgressTab(QWidget):
         # re-added one by one, and appending put them at the bottom in random order.
         position = sum(1 for other in self.active_cards if other < ep_num)
         self.active_tasks_layout.insertWidget(position, card)
-        self.active_cards[ep_num] ={"widget": card, "stats": stats, "pbar": pbar, "pause_btn": btn_card_pause}
+        self.active_cards[ep_num] = {"widget": card, "stats": stats, "pbar": pbar, "pause_btn": btn_card_pause,
+                                     "change_btn": btn_change}
+
+    def pause_episode(self, ep_num, on):
+        """Pause or resume one episode of the run."""
+        if ep_num not in ep_pause_events:
+            return                               # another run began meanwhile
+        if ep_num in self.active_cards:
+            btn = self.active_cards[ep_num]["pause_btn"]
+            btn.setIcon(icons.PLAY if on else icons.PAUSE)
+            btn.setToolTip("Resume this episode" if on else "Pause this episode")
+        if not on:
+            ep_pause_events[ep_num].clear()
+            return
+        ep_pause_events[ep_num].set()
+        # Force kill the aria2c process for this episode so it stops downloading
+        # and lets the thread enter the paused state loop
+        if ep_num in ep_aria2_processes:
+            try:
+                ep_aria2_processes[ep_num].kill()
+            except Exception:
+                pass
+
+    def _set_source(self, info):
+        self._torrents = info.get("source") == "torrent"
+
+    def _release_open(self, ep_num, on):
+        if ep_num in self.active_cards:
+            self.active_cards[ep_num]["change_btn"].setVisible(self._torrents and on)
+
+    def change_release(self, ep_num):
+        """The release list for an episode that is downloading: another one for it
+        alone. The episode is paused while the list is open."""
+        from core import torrent_engine
+        from ui.release_picker import ReleasePickerDialog
+        now = torrent_engine.changeable(ep_num)
+        if now is None:
+            self._too_late(ep_num)
+            return
+        card, paused = self.active_cards.get(ep_num), ep_pause_events[ep_num].is_set()
+        if not paused:
+            self.pause_episode(ep_num, True)
+        changed = False
+        try:
+            dialog = ReleasePickerDialog(now["names"][0], now["names"], now["season"], ep_num, self.window(),
+                                         preferred_res=(now["release"] or {}).get("res") or "1080p",
+                                         changing=True, current=now["release"])
+            if dialog.exec() and dialog.chosen:
+                changed = torrent_engine.change_release(ep_num, dialog.chosen, dialog.releases)
+                if not changed and self.active_cards.get(ep_num) is card:
+                    self._too_late(ep_num)
+        finally:
+            # Not a later run's episode of the same number.
+            if (changed or not paused) and self.active_cards.get(ep_num) is card:
+                self.pause_episode(ep_num, False)
+
+    def _release_slow(self, info):
+        """A release the user chose is slow: go on with it, or switch? Closing the
+        message keeps it."""
+        from ui.release_picker import human_size
+        eps = info["eps"]
+        if info.get("over"):
+            self._close_slow_bars(eps)
+            return
+        if not any(ep in self.active_cards for ep in eps):
+            return
+        self._close_slow_bars(eps)
+        from core import torrent_engine
+        who = ("The film is" if getattr(self, "_film_run", False) else f"Episode {eps[0]} is" if len(eps) == 1
+               else f"Episodes {eps[0]} to {eps[-1]} are" if eps == list(range(eps[0], eps[-1] + 1))
+               else f"Episodes {', '.join(map(str, eps[:-1]))} and {eps[-1]} are")
+        usual = f" Your usual speed is {human_size(info['usual'])}/s." if info.get("usual") else ""
+        bar = InfoBar.warning(f"{who} downloading slowly",
+                              f"{human_size(info['speed']) or '0 KB'}/s from the release you chose.{usual} "
+                              f"This one should be faster: {info['to']}.",
+                              position=InfoBarPosition.TOP, duration=-1, parent=self.window())
+        button = PushButton("Switch")
+        bar.eps, bar.yes = list(eps), None        # None: nothing answered yet
+
+        def switch():
+            bar.yes = True
+            torrent_engine.answer_slow(bar.eps, True)
+            bar.close()
+
+        def closed():
+            self._slow_bars = {ep: b for ep, b in self._slow_bars.items() if b is not bar}
+            if bar.yes is None:
+                torrent_engine.answer_slow(bar.eps, False)
+        button.clicked.connect(switch)
+        bar.closedSignal.connect(closed)
+        bar.addWidget(button)
+        self._slow_bars[eps[0]] = bar
+
+    def _close_slow_bars(self, eps=None):
+        """The messages about any of `eps` (all without) are out of date."""
+        for bar in [b for b in self._slow_bars.values() if eps is None or set(b.eps) & set(eps)]:
+            bar.yes = False
+            bar.close()
+
+    def _too_late(self, ep_num):
+        InfoBar.info("It's already downloaded", f"Episode {ep_num} has arrived, so its release can't be changed any more.",
+                     position=InfoBarPosition.TOP, duration=5000, parent=self.window())
 
     def update_active_card(self, ep_num, status_text):
         if ep_num in self.active_cards:
@@ -629,6 +727,8 @@ class ProgressTab(QWidget):
     def remove_active_card(self, ep_num):
         if ep_num in self.active_cards:
             card_info = self.active_cards.pop(ep_num)
+            self._close_slow_bars([ep for b in self._slow_bars.values() for ep in b.eps
+                                   if ep_num in b.eps and not set(b.eps) & set(self.active_cards)])
             # Out of the layout now, not when deleteLater runs, so the next insert's
             # position counts only live cards.
             self.active_tasks_layout.removeWidget(card_info["widget"])

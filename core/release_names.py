@@ -57,29 +57,17 @@ def readable_title(r):
     return head + "".join(f", {e}" for e in extras)
 
 
-def speed_words(seeders):
-    """How fast a torrent will come, from how many people share it."""
-    if seeders >= 50:
-        return "Fast download"
-    if seeders >= 10:
-        return "Good speed"
-    if seeders >= 3:
-        return "Slow download"
-    return "Very slow download"
-
-
 def usual_speed(speeds):
     """The middle one of the last torrents' speeds (bytes per second), or 0."""
     good = sorted(s for s in speeds or () if isinstance(s, (int, float)) and s > 0)
     return good[len(good) // 2] if good else 0
 
 
-def time_words(size, seeders, speed):
+def time_words(size, speed):
     """'About 25 min': an episode of `size` bytes at `speed`, the usual one here
-    (usual_speed). In words (speed_words) before any torrent has been measured,
-    and for one few people share, whose speed is theirs and not this PC's."""
-    if not size or not speed or seeders < 10:
-        return speed_words(seeders)
+    (usual_speed); '' when either isn't known."""
+    if not size or not speed:
+        return ""
     minutes = size / speed / 60
     if minutes < 1:
         return "Under a minute"

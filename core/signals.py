@@ -10,6 +10,12 @@ class WorkerSignals(QObject):
     update_active_download = pyqtSignal(int, str)
     update_active_bar = pyqtSignal(int, int)
     remove_active_download = pyqtSignal(int)
+    # Can the episode's release be changed (core.torrent_engine.change_release)? Not
+    # once its file is here; again when that file was the wrong episode.
+    release_open = pyqtSignal(int, bool)
+    # A release the user chose is slow, and another should be faster: {"eps", "speed",
+    # "usual", "to" (its name in words)}, or {"eps", "over": True} when that has passed.
+    release_slow = pyqtSignal(object)
     task_started = pyqtSignal()
     task_cancelled = pyqtSignal()
     # A newer release (core/updater.py): {"version", "url", "size", "sha256",

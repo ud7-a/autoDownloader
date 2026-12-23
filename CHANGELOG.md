@@ -17,7 +17,39 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
-## 6.0.1 — 2026-12-23
+### 🧲 Several torrent episodes at once
+<!-- app: Up to 3 episodes download from torrents at the same time. -->
+<!-- also: Downloads: Up to 3 episodes download from torrents at the same time. -->
+<!-- also: Downloads: An episode's release can be changed while it downloads. -->
+- Up to 3 episodes download from torrents at the same time. They came one after
+  the other before. **Settings > Downloads > Downloads at once** changes the
+  number, 1 to 6, when it isn't set to use your connection speed.
+- Episodes from the same season pack download together as one torrent, and each
+  one is ready to watch as soon as it is complete.
+- One episode can be paused or cancelled while the others go on.
+- Not happy with the release an episode is downloading from? The two arrows on
+  its line in Active Tasks open the release list to choose another. Only that
+  episode changes: it pauses while you choose, then starts again from the new
+  release.
+- Fixed: pausing a torrent before it had received anything could make the app
+  drop it and look for another release.
+
+### 🐢 No more waiting for slow releases
+<!-- app: A release that downloads at under a quarter of your usual speed gives way to a faster one. -->
+<!-- also: Downloads: A slow release gives way to a faster one after half a minute. -->
+<!-- also: Downloads: The release list rates each release's quality and speed. -->
+- The app learns how fast torrents usually come on your internet connection. A
+  release that comes at under a quarter of that for 30 seconds gives way to
+  another one at the same resolution. If that one is slower still, the first goes
+  on from where it was.
+- Each internet connection has its own usual speed, so a phone's hotspot isn't
+  compared with the one at home.
+- A release you chose yourself is never changed without asking: a message says
+  it is slow, with a **Switch** button.
+- The release list says what each release is like: "Best quality, fast", "Best
+  quality, slow", "Good quality, fast" and so on.
+- Releases that would probably be slow are no longer chosen when there is a
+  faster one.
 
 ### 📚 In the Library from the start
 <!-- app: A show is in the Library as soon as its download starts, and each episode can be watched when it arrives. -->
@@ -35,6 +67,11 @@ See [the release guide](docs/RELEASING.md).
 - A torrent that stops getting data partway is started again to find other
   people sharing it, and keeps what it has. It was dropped after a minute, and
   another release began from zero.
+
+### 🔄 Updates on a busy PC
+<!-- also: Updates: A good update is no longer turned down when the PC is busy. -->
+- Fixed: when the PC was very busy, the setup could take a new version for one
+  that doesn't start, and keep or put back the old one.
 
 ## 6.0.0 — 2026-12-23
 

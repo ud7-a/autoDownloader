@@ -1006,6 +1006,12 @@ class DeferredTabsTests(unittest.TestCase):
         no_watchlist = mock.patch("ui.app_window.get_watchlist", return_value=[])
         no_watchlist.start()
         self.addCleanup(no_watchlist.stop)
+        # What's new was seen. On a busy PC its timer came due while the tabs were
+        # still being built, and the run stood still behind a window nobody closes.
+        from utils.config import APP_VERSION, app_settings
+        seen = mock.patch.dict(app_settings, {"whats_new_seen": APP_VERSION})
+        seen.start()
+        self.addCleanup(seen.stop)
         w = AppWindow()
         from tests import dispose_window
         self.addCleanup(dispose_window, w)
@@ -1130,6 +1136,15 @@ class DeferredTabsTests(unittest.TestCase):
                 break
         w.hide()
         self.assertTrue(w._tabs_built)
+
+    def test_a_slow_build_doesnt_open_whats_new_over_the_run(self):
+        from unittest import mock
+        w = self._window()
+        w.show()
+        with mock.patch("ui.whats_new.show") as shown:
+            w._maybe_show_whats_new()
+        w.hide()
+        shown.assert_not_called()
 
 
 class FluentToolTipTests(unittest.TestCase):

@@ -207,6 +207,7 @@ BACK = Glyph("arrow-left")
 FORWARD = Glyph("arrow-right")
 PLAY = Glyph("play")
 PAUSE = Glyph("pause")
+CHANGE = Glyph("change")             # the app's own, in Phosphor's Bold: two arrows trading places
 CLOSE = Glyph("x")
 CHECK = Glyph("check")
 

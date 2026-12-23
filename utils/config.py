@@ -87,6 +87,9 @@ app_settings = {
     # Bytes per second of the last finished torrents (core/torrent_engine.note_speed):
     # the release picker's "About 25 min".
     "torrent_speeds": [],
+    # The same per internet connection, and how each release did there
+    # (core/torrent_speed.py): {connection: {"speeds": [...], "seen": [...]}}.
+    "torrent_networks": {},
     # Watchlist and Discord downloads: "torrent" (Nyaa first, the site for any
     # episode it doesn't have) or "site".
     "watchlist_source": "torrent",

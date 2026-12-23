@@ -7,6 +7,8 @@ import urllib.error
 from types import SimpleNamespace
 from unittest import mock
 
+from PyQt6.QtCore import Qt
+
 __import__("tests")
 
 from core import episode_check as ec
@@ -247,7 +249,7 @@ class EngineTests(StateCase):
         from core.signals import signals
         doubted, reports = [], []
         for signal, into in ((signals.episode_doubted, doubted), (signals.run_report, reports)):
-            signal.connect(into.append)
+            signal.connect(into.append, Qt.ConnectionType.DirectConnection)     # told from the run's threads
             self.addCleanup(signal.disconnect, into.append)
 
         def find(names, season, ep, *a, skip=(), **k):

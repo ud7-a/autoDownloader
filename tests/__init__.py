@@ -33,6 +33,8 @@ os.environ["AED_NO_AUTO_BROWSE"] = "1"
 # Tests' videos are made up: mpv.net isn't asked for the sound of one unless a
 # test says so (utils/sub_timing.listen).
 os.environ["AED_NO_LISTENING"] = "1"
+# One internet connection for every test, whatever this PC is on (core/torrent_speed.py).
+os.environ["AED_NETWORK"] = "tests"
 
 
 # No test reaches the internet. A connection or name lookup for anything but this
@@ -40,6 +42,7 @@ os.environ["AED_NO_LISTENING"] = "1"
 # (a check that fails just keeps the old state), so the run's last test module
 # (test_zz_no_network.py) fails the run if anything tried. A leaked window timer
 # once had test runs quietly asking the real AniList.
+import faulthandler as _faulthandler
 import socket as _socket
 import sys as _sys
 import traceback as _traceback
@@ -52,11 +55,25 @@ _current = [""]
 _real_run = _unittest.TestCase.run
 
 
+# A test that stands still (a window waiting for a click, a lock) says where: every
+# thread's stack is printed and the run ends, instead of hanging until someone looks.
+TEST_LIMIT = 180         # seconds; the whole suite takes about that long
+
+
 def _run(self, *args, **kwargs):
     # Which test is running, for the report: the calls come from background
     # threads, whose stacks don't say who started them.
     _current[0] = self.id()
-    return _real_run(self, *args, **kwargs)
+    config = _sys.modules.get("utils.config")
+    if config is not None:
+        config.app_settings["torrent_networks"] = {}     # what one test's torrents did isn't the next one's
+    if _sys.__stderr__ is None:
+        return _real_run(self, *args, **kwargs)
+    _faulthandler.dump_traceback_later(TEST_LIMIT, exit=True, file=_sys.__stderr__)
+    try:
+        return _real_run(self, *args, **kwargs)
+    finally:
+        _faulthandler.cancel_dump_traceback_later()
 
 
 _unittest.TestCase.run = _run

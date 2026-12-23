@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+from core import release_names, torrent_speed
 from utils.config import APP_VERSION
 
 RSS_URL = "https://nyaa.si/?page=rss&q={q}&c=1_0&f=0"     # Anime, every subcategory
@@ -204,6 +205,38 @@ def weak(r, most):
     return s < THIN_SEEDERS or (s < FEW_SEEDERS and most >= 4 * s)
 
 
+def late(r, most):
+    """How long a release will take, next to the others: 0 fine, 1 slow on this
+    connection as far as is known (core/torrent_speed.expect), 2 thinly seeded (weak())."""
+    if weak(r, most):
+        return 2
+    return int(torrent_speed.expect(r) == torrent_speed.SLOW)
+
+
+BEST, GOOD, LOWER = "Best quality", "Good quality", "Lower quality"
+# An episode's video smaller than this is squeezed hard, whatever it was made from;
+# a Blu-ray's under the second one is no better than a stream.
+SMALL, BLURAY_FROM = 300 * 1024 ** 2, 700 * 1024 ** 2
+
+
+def quality(r):
+    """BEST: the community's pick (SeaDex) or a full-size Blu-ray, 1080p or more.
+    LOWER: under 1080p, squeezed small, or a low-bitrate stream. GOOD: the rest."""
+    lines = int((r.get("res") or "1080p").rstrip("p") or 0)
+    size = size_bytes(r.get("size")) or 0
+    if lines < 1080 or 0 < size < SMALL or low_bitrate_stream(r):
+        return LOWER
+    if r.get("seadex"):
+        return BEST
+    source = release_names.source_words(f"{r.get('title') or ''} {r.get('pack') or ''}", r.get("group") or "")
+    return BEST if "Blu-ray" in source and not 0 < size < BLURAY_FROM else GOOD
+
+
+def label(r):
+    """'Best quality, slow': what the release list says of a release at a glance."""
+    return f"{quality(r)}, {torrent_speed.expect(r)}"
+
+
 def recommended(releases):
     """The picker's recommendations among the releases shown (list_releases'
     order): Arabic in the file, or a well-seeded SeaDex pick. A thinly seeded
@@ -212,10 +245,11 @@ def recommended(releases):
     # Not one that may be another show, unless there is nothing else.
     releases = [r for r in releases if r.get("sure") is not False]
     most = max((r.get("seeders", 0) for r in releases), default=0)
-    good = [r for r in releases if seadex_tier(r) < 2 or (r.get("arabic") is True and not weak(r, most))]
+    good = [r for r in releases if not late(r, most) and (seadex_tier(r) < 2 or r.get("arabic") is True)]
     if good or not releases:
         return good
-    return [next((r for r in releases if not weak(r, most) and not low_bitrate_stream(r)), releases[0])]
+    return [next((r for r in releases if not late(r, most) and not low_bitrate_stream(r)),
+                 next((r for r in releases if not weak(r, most) and not low_bitrate_stream(r)), releases[0]))]
 
 
 def low_bitrate_stream(r):
@@ -223,11 +257,12 @@ def low_bitrate_stream(r):
     return bool(LOW_BITRATE_STREAM.search(f"{r.get('title') or ''} {r.get('pack') or ''}"))
 
 
-def candidates(releases, names, season, ep, quality="1080p", prefer=None, unsure=False):
+def candidates(releases, names, season, ep, quality="1080p", prefer=None, unsure=False, avoid=()):
     """The releases of this very episode, best first: the wanted resolution, then
     the release picked before (`prefer`: {"group", "codec"} from the picker), a
     trusted group, then the most seeders. Nothing nobody seeds, and a thinly
-    seeded release (weak()) only after the well-seeded ones of its resolution.
+    seeded or slow release (late()) only after the others of its resolution.
+    avoid: groups (or hashes) that were slow in this run, after those.
     A Bilibili or iQIYI stream (low_bitrate_stream) goes after the other
     well-seeded releases of its resolution, the picked group's included.
     One that may be another show ("sure": False, core/right_show.py) never, but
@@ -241,13 +276,14 @@ def candidates(releases, names, season, ep, quality="1080p", prefer=None, unsure
                  or (prefer.get("unsure") and prefer.get("group") and r["group"] == prefer["group"]))]
     most = max((r["seeders"] for r in hits), default=0)
     # Only with a well-seeded release that isn't one at its resolution to take instead.
-    fuller = {r["res"] for r in hits if not weak(r, most) and not low_bitrate_stream(r)}
+    fuller = {r["res"] for r in hits if not late(r, most) and not low_bitrate_stream(r)}
 
     def rank(r):
         trusted = TRUSTED.index(r["group"]) if r["group"] in TRUSTED else len(TRUSTED)
-        thin = weak(r, most)
+        thin = late(r, most)
         return (r["res"] != quality,
-                thin and not prefer,                      # a release picked by hand still comes first
+                bool(avoid) and (r["group"] or r.get("hash") or r["title"]) in avoid,
+                0 if prefer else thin,                    # a release picked by hand still comes first
                 bool(r.get("huge")) and not prefer,       # a film's untouched disc: 20 to 40 GB
                 r["res"] in fuller and low_bitrate_stream(r),   # a third of Crunchyroll's bitrate
                 bool(prefer.get("group")) and r["group"] != prefer["group"],
@@ -448,17 +484,19 @@ def preference(release):
     return out
 
 
-def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=None, skip=()):
+def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=None, skip=(),
+                 avoid=()):
     """The release to download for one episode, with "arabic": True when its page
     lists an Arabic track; None when neither Nyaa nor Torrentio has one. Both
     sites' releases are ranked together (candidates()). `prefer` (preference()
     of a release picked by hand): the same group, resolution and codec first,
     and no switching to another release for Arabic. Raises TorrentError when
-    neither site answers. skip: info hashes of releases that already failed."""
+    neither site answers. skip: info hashes of releases that already failed.
+    avoid: groups that were slow in this run, only when there is nothing else."""
     if prefer and prefer.get("res"):
         quality = prefer["res"]
     skip = {h.lower() for h in skip if h}
-    every = candidates(_all_releases(names, season, ep, get, gap), names, season, ep, quality, prefer)
+    every = candidates(_all_releases(names, season, ep, get, gap), names, season, ep, quality, prefer, avoid=avoid)
     best = [r for r in every if (r.get("hash") or "").lower() not in skip]
     if not best:
         return None
@@ -474,7 +512,8 @@ def find_release(names, season, ep, quality="1080p", get=_get, gap=1.0, prefer=N
     # Not a thinly seeded one over a well-seeded one: that one's Arabic comes
     # after the download (borrowed from another release, SubDL, a translation).
     most = max(r["seeders"] for r in best)
-    top = [r for r in best if r["res"] == best[0]["res"] and weak(r, most) == weak(best[0], most)]
+    top = [r for r in best if r["res"] == best[0]["res"] and late(r, most) == late(best[0], most)
+           and r["group"] not in avoid]
     for r in top:
         if r["arabic_title"]:
             return dict(r, arabic=True)

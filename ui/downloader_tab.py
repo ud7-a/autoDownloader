@@ -1406,7 +1406,7 @@ class DownloaderWidget(QWidget):
         self.spin_concurrency.setEnabled(not auto and not self._inputs_locked)
         self.lbl_concurrency_hint.setText(
             "Starts here, then adjusts during the download to keep each episode "
-            "around a minute to a minute and a half."
+            "around a minute to a minute and a half. From torrents, 3 at once."
             if auto else
             "Fixed at this value for every download."
         )
