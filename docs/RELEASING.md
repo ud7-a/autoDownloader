@@ -82,6 +82,10 @@ version from nothing, and updates a portable copy. Each time, the files must be
 exactly the build's, the settings must be kept, and the app must open. If not, the
 workflow fails and nothing is published.
 
+It also installs two builds broken on purpose: one that can't start at all, and one
+that passes the self-test but crashes when it is opened. After both, the version that
+was there must be back, unchanged and open, within 2 minutes.
+
 It installs for real, so it refuses to run elsewhere. On your own PC, this updates
 a copy of an older version's app folder in a temporary folder, and leaves the
 installed app alone:
@@ -94,16 +98,23 @@ py tools/try_setup.py --portable "C:\Auto Episodes Downloader\App"
 
 The steps are in `installer.py`; the app's side is `core/updater.py`.
 
-1. The app downloads the setup in the background, checks its SHA-256, and asks when
-   to install it. It runs the setup with `--silent` (and `--no-open` once the app was
+1. The app downloads the setup in the background and checks its SHA-256. The update
+   button in the sidebar then opens a panel (`ui/update_panel.py`) that asks when to
+   install it. A download that is cut off goes on where it stopped, also after a
+   restart. The app runs the setup with `--silent` (and `--no-open` once the app was
    closed, `--dir` for a portable copy).
 2. The setup copies the new version beside the old one and starts it there with
    `--self-test`, which builds the app's window on a throwaway data folder without
-   showing it (`utils/start_check.py`).
-3. The old files are moved aside, the new ones moved in, and the app is opened. If it
-   doesn't say that it opened within 3 minutes, the old files are put back.
-4. The user is told when it failed. `install_log.txt` in the data folder has every
-   step, and `install_result.json` has how it ended.
+   showing it (`utils/start_check.py`). The app stays open until this is done: the
+   setup says how far it is in the file named by `--status`, and the app calls it off
+   by deleting that file.
+3. The app closes, and a small window shows that it is updating. The old files are
+   moved aside, the new ones moved in, and the app is opened. If it crashes, or
+   doesn't say within 3 minutes that it opened, the old files are put back.
+4. `install_log.txt` in the data folder has every step, and `install_result.json` has
+   how it ended. The app reads that at its next start and says once that an update
+   failed. A version that didn't work on this PC (`bad`) is then offered only when the
+   user checks for updates, until a newer one is out.
 
 A new version must therefore keep `--self-test` and `utils.start_check.opened()`
 working: without them, its setup refuses to install it.

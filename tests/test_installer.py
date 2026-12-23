@@ -60,7 +60,8 @@ class Run:
     """One install into a folder of its own."""
 
     def __init__(self, base, exe, name, new=("ok", "ok"), old=True, args=("--silent",), portable=False,
-                 seconds=25, close=1, starts=1):
+                 seconds=25, close=1, starts=1, app=None):
+        self.app_does = app                    # --status: "closes", "stays" or "calls off"
         self.starts_wanted = starts            # how often an app is started in all
         self.root = os.path.join(base, name)
         self.exe = exe
@@ -76,6 +77,10 @@ class Run:
         self.src = os.path.join(self.root, "bundle")
         self.version(self.src, "2.0", *new)
         args = list(args) + (["--dir", self.dest] if portable else [])
+        self.status = os.path.join(self.root, "status.txt")
+        if app:
+            write(self.status, "starting")
+            args += ["--status", self.status]
         with mock.patch.object(installer, "ROOT", self.root), \
                 mock.patch.dict(os.environ, {"AED_APP_DIR": self.root}):
             self.opts = installer.Options(args, "")
@@ -102,6 +107,15 @@ class Run:
             self.helper = installer.start_helper(filled)
 
     def wait(self):
+        """--status: play the app's part, then wait for the helper to end."""
+        self.said, until = "", time.time() + 60
+        while self.app_does and time.time() < until and not self.said.startswith(("ready", "failed")):
+            self.said = read(self.status) if os.path.exists(self.status) else ""
+            time.sleep(0.05)
+        if self.app_does == "calls off":
+            os.remove(self.status)
+        elif self.app_does == "closes" and self.said == "ready":
+            self.app[0].kill()
         self.helper.wait(100)
         self.result = json.loads(read(os.path.join(self.root, "install_result.json")))
         self.log = read(os.path.join(self.root, "install_log.txt"))
@@ -143,6 +157,14 @@ class HelperTests(unittest.TestCase):
         cls.portable = run("portable", portable=True)
         cls.locked = run("locked")
         cls.cut = run("cut", new=("crash", "ok"))
+        # The app stays open while the setup prepares (--status).
+        cls.live = run("live", app="closes", starts=2, close=20)
+        cls.live_broken = run("live_broken", app="stays", new=("crash", "ok"), close=20)
+        cls.live_crash = run("live_crash", app="closes", new=("ok", "crash"), close=20, starts=3)
+        cls.called_off = run("called_off", app="calls off", close=20)
+        live = [cls.live, cls.live_broken, cls.live_crash, cls.called_off]
+        for r in live:
+            r.run_app()
         cls.good.run_app()                                 # still open when the setup runs
         cls.closed.run_app("--watcher")
         cls.reopened.run_app()
@@ -157,7 +179,9 @@ class HelperTests(unittest.TestCase):
                 cls.portable, cls.locked, cls.cut]
         for r in runs:
             r.start()
-        for r in runs:
+        for r in live:                                     # after the others: 14 at once is a lot
+            r.start()
+        for r in live + runs:
             r.wait()
 
     @classmethod
@@ -233,6 +257,52 @@ class HelperTests(unittest.TestCase):
         self.assertEqual([], os.listdir(run.desktop))
         self.assertFalse(os.path.exists(os.path.join(run.root, "App")))
 
+    def test_the_app_stays_open_while_the_new_version_is_tried(self):
+        run = self.live
+        self.assertEqual((True, "ready"), (run.result["ok"], run.said), run.log)
+        self.assertEqual("2.0", run.installed())
+        self.assertEqual(["1.0", "2.0"], run.started())
+        self.assertFalse(os.path.exists(run.status))
+        self.assertTidy(run)
+
+    def test_the_window_has_the_users_colour(self):
+        folder = os.path.join(self.base, "colour")
+        for settings, want in (('{"settings": {"accent_color": "#12aBef"}}', "#12aBef"), ('{"settings": {}}', ""),
+                               ("not json", ""), ("[]", ""),
+                               ('{"settings": {"accent_color": "red\'; Remove-Item x"}}', "")):
+            write(os.path.join(folder, "sites_config.json"), settings)
+            self.assertEqual(want, installer.accent(folder))
+        self.assertEqual("", installer.accent(os.path.join(folder, "none")))
+
+    def test_a_broken_version_never_closes_the_app(self):
+        run = self.live_broken
+        self.assertIn("failed: the new version closed as soon as it started", run.said)
+        self.assertTrue(run.result["bad"])                             # not offered again
+        self.assertIsNone(run.app[0].poll())                           # open all along
+        self.assertEqual(["1.0"], run.started())
+        os.remove(run.status)
+        self.assertKeptOld(run, "closed as soon as it started")
+
+    def test_a_version_that_opens_only_in_the_test_is_taken_back(self):
+        run = self.live_crash
+        self.assertEqual(["1.0", "2.0", "1.0"], run.started())
+        self.assertTrue(run.result["bad"])
+        self.assertIn("failed: ", read(run.status))
+        os.remove(run.status)
+        self.assertKeptOld(run, "closed as soon as it started (code 5)")
+
+    def test_called_off_by_the_app(self):
+        run = self.called_off
+        self.assertTrue(run.result["cancelled"], run.log)
+        self.assertIsNone(run.app[0].poll())
+        self.assertEqual(["1.0"], run.started())
+        self.assertKeptOld(run, "still in use")
+
+    def test_whose_fault_it_was(self):
+        """A version that can't work here is told from trouble that may pass."""
+        self.assertTrue(self.broken.result["bad"] and self.crash.result["bad"] and self.hang.result["bad"])
+        self.assertFalse(self.locked.result["bad"] or self.reopened.result["bad"])
+
     def test_an_update_cut_off_before(self):
         self.assertKeptOld(self.cut, "closed as soon as it started")
 
@@ -283,7 +353,14 @@ class SetupTests(unittest.TestCase):
             self.assertEqual([os.path.join(self.tmp, "App", installer.APP_EXE)], popen.call_args[0][0])
             self.assertIn("No space left", say.call_args[0][0])
             installer.failed(closed, "x")                                   # the user closed it: quiet
+            opts.status = os.path.join(self.tmp, "status.txt")
+            write(opts.status, "copying")
+            installer.failed(opts, OSError("No space left on device"))      # still open: it says so
+            self.assertEqual("failed: No space left on device", read(opts.status))
             self.assertEqual((1, 1), (popen.call_count, say.call_count))
+            os.remove(opts.status)
+            installer.tell(opts.status, "testing")                          # called off: stays so
+            self.assertFalse(os.path.exists(opts.status))
         self.assertFalse(json.loads(read(os.path.join(self.tmp, "install_result.json")))["ok"])
 
 

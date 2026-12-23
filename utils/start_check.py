@@ -17,7 +17,7 @@ ENV = "AED_OPENED_FILE"
 # What the app loads only when it is needed, so a window alone wouldn't miss it.
 MODULES = ("core.selenium_engine", "core.torrent_engine", "core.torrent", "core.unpack", "core.updater",
            "core.watcher", "py7zr", "rarfile", "PIL.Image", "psutil", "websocket", "utils.arabic_subs",
-           "utils.secret_store", "ui.settings_tab", "ui.manager_tab", "ui.update_dialog")
+           "utils.secret_store", "ui.settings_tab", "ui.manager_tab", "ui.update_panel")
 
 
 def opened():

@@ -17,6 +17,8 @@ class WorkerSignals(QObject):
     update_available = pyqtSignal(dict)
     # A check from the "Check for updates" button that found no update: (level, message).
     update_check_result = pyqtSignal(str, str)
+    # An update wasn't installed the last time: {"version", "reason", "bad"}.
+    update_not_installed = pyqtSignal(dict)
     add_picked_step = pyqtSignal(object, str)
     concurrency_changed = pyqtSignal(str)   # human-readable auto-concurrency state
     remote_commands_received = pyqtSignal(list)

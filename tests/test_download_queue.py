@@ -701,7 +701,7 @@ class WindowWhileDownloading(unittest.TestCase):
             go.assert_not_called()
             box.left = 1
             box._tick()
-            self.settle(400)
+            self.countdown_ends()
             go.assert_called_once_with(power.SHUT_DOWN)
         self.assertEqual((None, power.NOTHING, False),
                          (self.w._countdown, when_done.choice(), keep_awake.held()))
@@ -719,13 +719,21 @@ class WindowWhileDownloading(unittest.TestCase):
             self.settle(400)
             self.finish()
             self.w._countdown.cancelButton.click()
-            self.settle(400)
+            self.countdown_ends()
             self.assertEqual((None, power.NOTHING), (self.w._countdown, when_done.choice()))
             self.signals.task_started.emit()
             when_done.choose(power.SHUT_DOWN)
             self.signals.task_cancelled.emit()                   # cancelled by hand
             self.assertEqual((None, power.NOTHING), (self.w._countdown, when_done.choice()))
             go.assert_not_called()
+
+    def countdown_ends(self):
+        """It answers once its window has faded out, later on a busy PC."""
+        for _ in range(200):
+            if self.w._countdown is None:
+                return
+            self.settle(50)
+        self.fail("the countdown never ended")
 
     def settle(self, ms):
         from PyQt6.QtTest import QTest

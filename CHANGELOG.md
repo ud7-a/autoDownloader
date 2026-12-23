@@ -64,13 +64,20 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🔄 Safer, quieter updates
 <!-- app: Updates download in the background, show what's new first, and go back to the version you had if the new one doesn't open. -->
-- A new version downloads **in the background**. When it's ready, the app shows
-  what's new and you choose: **Restart now**, **When I close the app**, or
+- A new version downloads **in the background**, and nothing pops up over what you
+  are doing. The update button in the sidebar shows how far it is, and is filled in
+  when the version is ready.
+- Click it to see what's new and choose: **Restart now**, **When I close the app**, or
   **Skip this version**.
 - Updates never stop a download. While episodes are downloading, you can choose to
   update when they finish.
-- If the new version doesn't open, **the version you had comes back** by itself,
-  with a message that says why.
+- The app stays open while the new version is prepared and tried, and closes only
+  for the swap. A small window shows that it is updating.
+- A download that is cut off **goes on where it stopped** when you're back online,
+  also after a restart.
+- If the new version doesn't open, **the version you had comes back** by itself. The
+  app says why, once, and doesn't offer that version again unless you check for
+  updates.
 - The installer says "installed" only once the app has opened. Before, it said so
   before the files were in place.
 - Fixed: updating the portable version put a second copy in

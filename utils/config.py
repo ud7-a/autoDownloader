@@ -64,6 +64,8 @@ app_settings = {
     "whats_new_seen": "",
     # The version the user chose not to update to (core/updater.py); "" for none.
     "skipped_update": "",
+    # The version that didn't open on this PC: offered only when asked (core/updater.py).
+    "failed_update": "",
     # Settings > Appearance: the page background ("#rrggbb"); "" is the default.
     "background_color": "",
     # Settings > Appearance: the accent ("#rrggbb"); "" is the default pink.

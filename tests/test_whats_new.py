@@ -522,23 +522,15 @@ class AppWindowTests(unittest.TestCase):
         _show, mark = self.call(self.window(), [], seen=APP_VERSION)
         mark.assert_not_called()
 
-    def test_the_up_to_date_notice_offers_it_again(self):
+    def test_the_up_to_date_panel_offers_it_again(self):
+        from ui import update_panel
         from ui.app_window import AppWindow
-        import qfluentwidgets
-        bar = mock.Mock()
-        w = types.SimpleNamespace(show_whats_new=mock.Mock())
-        with mock.patch.object(qfluentwidgets.InfoBar, "success", return_value=bar), \
-                mock.patch.object(qfluentwidgets, "PushButton") as button:
-            AppWindow._show_update_check_result(w, "success", "You're up to date.")
-            bar.addWidget.assert_called_once_with(button.return_value)
-            clicked = button.return_value.clicked.connect.call_args.args[0]
-            clicked()
+        self.assertIn(update_panel.NEWS, [choice for _t, choice, _p in update_panel.say("ok", have="5.2.0")["buttons"]])
+        self.assertNotIn(update_panel.NEWS, [choice for _t, choice, _p in update_panel.say("error")["buttons"]])
+        w = types.SimpleNamespace(show_whats_new=mock.Mock(), _update_panel=mock.Mock(), _update_info=None)
+        AppWindow._update_choice(w, update_panel.NEWS)
         w.show_whats_new.assert_called_once()
-        bar.close.assert_called_once()
-        with mock.patch.object(qfluentwidgets.InfoBar, "error", return_value=bar):
-            bar.reset_mock()
-            AppWindow._show_update_check_result(w, "error", "Couldn't check")
-            bar.addWidget.assert_not_called()
+        w._update_panel.dismiss.assert_called_once()
 
     def test_it_waits_for_the_tabs(self):
         from ui.app_window import AppWindow

@@ -5,7 +5,9 @@
 
 The first form downloads the latest release (with the GitHub command line), installs
 it, and updates it with the new setup while it is running, the way the app does. Then
-it installs the new version from nothing, and updates a portable copy. It really
+it installs the new version from nothing, and updates a portable copy: also with two
+builds broken on purpose, after which the version that was there has to be back and
+open. It really
 installs to C:\\Auto Episodes Downloader and deletes that folder in between, so it
 refuses to run anywhere but on a GitHub runner.
 
@@ -101,6 +103,69 @@ def install(data, dest, args, env=None, opens=True):
     return round(time.time() - t0)
 
 
+def broken(folder):
+    """Updates that don't work. `never`: a library is missing, so the new version can't
+    start, and the old one isn't touched. `late`: it passes the self-test and closes
+    when it is really opened, so the old one has to come back. Both run the setup's own
+    code on a copy of the build, which is the version already there too."""
+    data, app = os.path.join(folder, "broken data"), os.path.join(folder, "Broken update")
+    env = {"AED_APP_DIR": data, "AED_SHORTCUT_DIR": os.path.join(folder, "shortcuts"), "AED_SETUP_QUIET": "1"}
+    os.makedirs(data)
+    for kind in ("never", "late"):
+        shutil.rmtree(app, ignore_errors=True)
+        shutil.copytree(BUILT, app)
+        mark = os.path.join(app, "_internal", "this is the old one.txt")
+        with open(mark, "w") as f:
+            f.write("old")
+        before = installer.listing(app)
+        result_path = os.path.join(data, "install_result.json")
+        if os.path.exists(result_path):
+            os.remove(result_path)
+        old_env = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        t0 = time.time()
+        try:
+            opts = installer.Options(["--silent", "--dir", app])
+            installer.stage(BUILT, opts.stage)
+            slots = installer.values(opts, SETUP)
+            if kind == "never":
+                os.remove(os.path.join(opts.stage, "_internal", "PyQt6", "QtWidgets.pyd"))
+            text = installer.HELPER
+            if kind == "late":                       # the file goes missing after the self-test
+                line = "$hadOld = Test-Path -LiteralPath $appExe\n"
+                if text.count(line) != 1:
+                    raise SystemExit("[try_setup] the helper changed: update broken()")
+                text = text.replace(line, line + "Remove-Item -LiteralPath (Join-Path $stageDir "
+                                                 "'_internal\\PyQt6\\QtWidgets.pyd') -Force\n")
+            installer.start_helper(installer.fill_template(text, slots))
+            wait_for("the broken update's result", lambda: os.path.exists(result_path))
+            time.sleep(1)
+            with open(result_path, encoding="utf-8-sig") as f:
+                result = json.load(f)
+            problems = []
+            if time.time() - t0 > 120:                # it waited for a crashed app
+                problems.append(f"it took {round(time.time() - t0)} s")
+            if result["ok"] or not result["bad"]:
+                problems.append(f"the setup said {result}")
+            if installer.listing(app) != before:
+                problems.append("the previous version isn't as it was")
+            try:
+                wait_for("the previous version opening", lambda: running(app), 60)
+            except SystemExit:
+                problems.append("the previous version wasn't opened again")
+            if problems:
+                with open(os.path.join(data, "install_log.txt"), encoding="utf-8-sig", errors="replace") as f:
+                    print(f.read(), flush=True)
+                raise SystemExit(f"[try_setup] FAILED ({kind}): " + "; ".join(problems))
+        finally:
+            for k, v in old_env.items():
+                os.environ.pop(k, None) if v is None else os.environ.update({k: v})
+            close(app)
+            time.sleep(2)
+        log(f"a broken update ({kind}) left the previous version, open again after {round(time.time() - t0)} s: "
+            f"{result['reason']}")
+
+
 def portable(previous, folder):
     """Update a copy of `previous`, first with the app open, then with it closed."""
     data, copy = os.path.join(folder, "data"), os.path.join(folder, "My portable copy")
@@ -165,6 +230,7 @@ def main():
     try:
         if args.portable:
             portable(args.portable, folder)
+            broken(folder)
         elif os.environ.get("GITHUB_ACTIONS") != "true":
             raise SystemExit("[try_setup] this installs for real and deletes the app folder: "
                              "GitHub runners only (or --portable FOLDER)")
@@ -175,6 +241,7 @@ def main():
             with zipfile.ZipFile(os.path.join(folder, "AutoDownloader_Portable.zip")) as z:
                 z.extractall(os.path.join(folder, "previous"))
             portable(os.path.join(folder, "previous"), folder)
+            broken(folder)
         log("everything works")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
