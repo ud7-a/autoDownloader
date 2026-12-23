@@ -130,7 +130,9 @@ class ReviewFixTests(unittest.TestCase):
         data = {"url": "https://witanime.site/watch/z/{x}", "next_btn_xpath": "n",
                 "step_paths": {"FHD - mp4upload": steps}, "last_episodes": "1"}
         sites = {"Z": json.loads(json.dumps(data))}
-        with mock.patch.object(mt, "sites_data", sites), mock.patch.object(mt, "save_config"):
+        # Its own copy of the settings: saving marks the website's servers as changed.
+        with mock.patch.object(mt, "sites_data", sites), mock.patch.object(mt, "save_config"), \
+                mock.patch.dict(mt.app_settings):
             w = mt.SiteManagerWidget()
             w.load_profile("Z")
             w._edit_step(w._servers[0], 2)                       # the step after the script

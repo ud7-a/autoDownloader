@@ -1280,8 +1280,10 @@ class EngineTests(unittest.TestCase):
             return True
         release = {"title": FRIEREN_10, "torrent": "t", "hash": "ab" * 20, "group": "Erai-raws"}
         session = {"site": "Show", "episodes": [10, 11], "source": "torrent"}
+        # No signals: a window another test left open would drop the record itself, as the
+        # app does once a download has ended (ui/download_queue.py).
         with mock.patch.dict("utils.config.app_settings", {"unfinished_session": session}), \
-                mock.patch("utils.config.save_config") as saved, \
+                mock.patch("utils.config.save_config") as saved, mock.patch.object(te, "signals", mock.Mock()), \
                 mock.patch.object(te.torrent, "show_names", return_value=(["Show"], 2)), \
                 mock.patch.object(te.torrent, "find_release",
                                   side_effect=lambda n, s, ep, *a, **k: release if ep == 10 else None), \
