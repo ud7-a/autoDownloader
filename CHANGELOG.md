@@ -17,6 +17,8 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+## 6.0.1 — 2026-12-23
+
 ### 🧲 Several torrent episodes at once
 <!-- app: Up to 3 episodes download from torrents at the same time. -->
 <!-- also: Downloads: Up to 3 episodes download from torrents at the same time. -->
