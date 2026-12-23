@@ -48,6 +48,25 @@ See [the release guide](docs/RELEASING.md).
   nobody was sharing it. Its temporary folder is shorter now, and when Windows
   still can't create the files, the app says so.
 
+### ⏮️ Pick a later season, and start from the first
+<!-- app: Follow, add or download a later season, and the app shows the watch order, so you can start from the first season instead. -->
+<!-- also: Library and Search: Pick a later season, or click a coming one in Anime news, and the app shows the ones to watch first. -->
+- When you follow a season, add it to the Library or press **Download** on it in
+  Search, and haven't watched the ones before it, **Watch order** opens by
+  itself. Choose the first season instead, or **I've watched them** to mark the
+  earlier seasons as watched.
+- In the Library, seasons marked as watched are ticked, so **Play** and
+  **Download** go on from the one you added.
+- A first season followed this way has its episodes ready to download in the
+  Watchlist, from episode 1.
+- It doesn't ask when an earlier season is already in your Library, Watchlist
+  or Downloader, or when only a film comes before.
+
+### 📣 Catch up before a new season
+<!-- app: Click a coming season in Anime news to see its watch order and download the seasons before it. -->
+- Click a coming season in Anime news, or choose **Watch order** in its menu, to
+  see the whole story in order, with **Download** on every season that is out.
+
 ### 🧾 Failed downloads say why, and your data is backed up
 <!-- app: The Library's history says why a download failed, and Settings > Help can restore your data from the last 7 days. -->
 <!-- also: Downloads: Failed downloads say why, and Settings can restore your data from the last 7 days. -->
@@ -147,8 +166,11 @@ See [the release guide](docs/RELEASING.md).
 ### 🖱️ Copy an anime's name
 <!-- app: Drag over an anime's name to select it, then press Ctrl+C to copy it. -->
 - Anime names can be selected and copied wherever the app shows them: drag over a
-  name, or double-click a word of it, then press Ctrl+C or right-click it. A name
-  that is cut off with "…" is copied whole. Clicking a card still opens it.
+  name, or double-click a word of it, then press Ctrl+C or right-click it.
+  Clicking a card still opens it.
+- Start selecting a name that is cut off with "…" and all of it appears, so you
+  can select any part. It goes back to its short form once you copy it or click
+  elsewhere.
 
 ### 🔧 Small fixes
 <!-- app: Clearer seeder numbers, and no leftover temporary files. -->
@@ -161,6 +183,8 @@ See [the release guide](docs/RELEASING.md).
 - Folders left in Windows' temporary files, when the app closed while reading an
   episode's sound, are removed at the next start.
 - The Watchlist's "…" menu looks like the Library's.
+- A show you stopped following, or took out of the Library, right after adding
+  it no longer comes back when its website is found.
 
 ### 📋 Buttons on each Library show
 <!-- app: Each show in the Library has its own buttons: play or download, open its folder, and its episodes. -->
@@ -173,7 +197,6 @@ See [the release guide](docs/RELEASING.md).
 
 ### ⭐ Ratings in Top anime
 <!-- app: Each show in Search's Top anime tab now has its AniList rating. -->
-<!-- also: Library and Search: Top anime shows each show's rating. -->
 - Search > Top anime shows each show's AniList rating under its name, out of ten.
 
 ### 📰 Whole posters and names in Anime news
@@ -258,7 +281,7 @@ See [the release guide](docs/RELEASING.md).
   app's browser can't be opened, until the download is done.
 ### 📅 Search shows the seasons before you type
 <!-- app: Before you type, Search shows this season's anime, two seasons before and after it, and the top anime of all time. -->
-<!-- also: Library and Search: Browse this season's anime, and the ones around it, before you type. -->
+<!-- also: Library and Search: Browse this season's anime, and the top ones with their ratings, before you type. -->
 - Search no longer opens on an empty page. Before you type, it shows the
   anime airing this season, most watched first. Tabs switch to the two
   seasons before it, the two coming after it, and the top anime of all time.

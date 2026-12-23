@@ -2,7 +2,8 @@
 Only the names: a label is selectable once it went through selectable().
 
 Drag over a name to select part of it, double-click for a word, triple-click for all
-of it; Ctrl+C or a right-click copies. A name shown cut off with "…" is copied whole.
+of it; Ctrl+C or a right-click copies. A name cut off with "…" is shown whole, over
+what is around it, from the start of a selection until it is copied or ended.
 
 Many names sit on something that is clicked itself (a poster, a Library row). There a
 press on the name is held back: without a drag it is passed on as the click it was, with
@@ -12,9 +13,10 @@ Not Qt's own TextSelectableByMouse: it takes every click from the card below, dr
 text again a fraction of a pixel off, and doesn't know names a widget paints itself.
 """
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QKeySequence, QMouseEvent, QPainter, QTextLayout, QTextOption
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PyQt6.QtGui import (QColor, QFontMetricsF, QKeySequence, QMouseEvent, QPainter, QTextLayout,
+                         QTextOption)
+from PyQt6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 
 from ui import theme as t
 from ui.touch import is_touch
@@ -117,6 +119,96 @@ def _place(full, shown, index):
     return len(full)
 
 
+def _holder(widget):
+    """(what a whole name is shown on, the part of it on screen): the page `widget`
+    scrolls with, or its window."""
+    w = widget
+    while not w.isWindow() and w.parentWidget() is not None:
+        view = w.parentWidget()
+        if isinstance(view.parentWidget(), QAbstractScrollArea) and view.parentWidget().viewport() is view:
+            return w, QRect(w.mapFromParent(QPoint(0, 0)), view.size()) & w.rect()
+        w = view
+    return w, w.rect()
+
+
+class _Whole(QWidget):
+    """A name that is cut off, whole, over what is around it: nothing on the page moves,
+    and neither do the letters that were on screen already (the pointer is on them)."""
+    PAD_X, PAD_Y, RADIUS, MIN_W = 8, 6, 8, 240
+
+    def __init__(self, owner, full, lines, at, cut):
+        widget = owner.widget
+        holder, room = _holder(widget)
+        super().__init__(holder)
+        self.owner, self.full, self.under = owner, full, owner.shown_text()
+        self.chain = []                       # when one of these moves, the name under it did
+        w = widget
+        while w is not holder and w is not None:
+            self.chain.append(w)
+            w = w.parentWidget()
+        offset = widget.mapTo(holder, QPoint(0, 0))
+        room = room.translated(-offset)
+        font, last, start = lines[-1]._keep.font(), lines[-1].rect, at(lines[-1].start)
+        self._font = font
+        metrics = QFontMetricsF(font)
+        # The last line goes on to the end of the word it was cut in, the rest below it.
+        end = full.find(" ", cut)
+        need = metrics.horizontalAdvance(full[start:end if end >= 0 else len(full)]) + 2
+        wide = min(max(need, self.MIN_W, *(li.rect.width() for li in lines)),
+                   room.right() - self.PAD_X - last.x())
+        step = lines[1].rect.y() - lines[0].rect.y() if len(lines) > 1 else max(last.height(), metrics.lineSpacing())
+        self.lines = [Line(li.text.rstrip(), font, li.rect, at(li.start)) for li in lines[:-1]]
+        option = QTextOption(Qt.AlignmentFlag.AlignLeft)
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout = QTextLayout(full[start:], font)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        y = last.y()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(max(20.0, wide))
+            a = start + line.textStart()
+            self.lines.append(Line(full[a:a + line.textLength()].rstrip(), font,
+                                   QRectF(last.x(), y, 0, last.height()), a))
+            y += step
+        layout.endLayout()
+        box = self.lines[0].rect
+        for li in self.lines[1:]:
+            box = box.united(li.rect)
+        box = box.adjusted(-self.PAD_X, -self.PAD_Y, self.PAD_X, self.PAD_Y).toAlignedRect()
+        up = max(0, min(box.bottom() - room.bottom(), box.top() - room.top()))    # at the window's bottom
+        for li in self.lines:
+            li.rect.translate(0, -up)
+        box.translate(0, -up)
+        self.at = box.topLeft()               # its corner, seen from the name's widget
+        self.setGeometry(box.translated(offset))
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+        self.installEventFilter(owner)
+        widget.destroyed.connect(self.deleteLater)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(t.RAISED2))
+        p.drawRoundedRect(QRectF(self.rect()), self.RADIUS, self.RADIUS)
+        p.translate(-QPointF(self.at))
+        self.owner.mark(p)
+        p.setFont(self._font)
+        p.setPen(QColor(t.TEXT))
+        for li in self.lines:
+            p.drawText(li.rect.adjusted(0, 0, 4, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                       | Qt.TextFlag.TextSingleLine | Qt.TextFlag.TextDontClip, li.text)
+        p.end()
+
+    # A press on it is never one on the card below.
+    def mousePressEvent(self, event):
+        event.accept()
+
+    mouseMoveEvent = mouseReleaseEvent = mouseDoubleClickEvent = mousePressEvent
+
+
 class NameSelect(QObject):
     def __init__(self, widget, name=None):
         super().__init__(widget)
@@ -129,16 +221,23 @@ class NameSelect(QObject):
         self._swallow = False                 # the release that ends a double or triple click
         self._after_double = False            # a third click selects the whole name
         self._over = False
+        self._whole = None                    # the name shown whole meanwhile (_Whole)
         self._cursor = widget.cursor() if widget.testAttribute(Qt.WidgetAttribute.WA_SetCursor) else None
         widget.setMouseTracking(True)
         widget.installEventFilter(self)
 
     # ---- the text
     def lines(self):
+        if self._whole is not None:
+            return self._whole.lines
         own = getattr(self.widget, "name_lines", None)
         return own() if own else _label_lines(self.widget)
 
     def text(self):
+        return self._whole.full if self._whole is not None else self.shown_text()
+
+    def shown_text(self):
+        """What the widget itself shows, cut off or not."""
         own = getattr(self.widget, "name_lines", None)
         return "\n".join(line.text for line in own()) if own else self.widget.text()
 
@@ -162,6 +261,8 @@ class NameSelect(QObject):
 
     def selected(self):
         """What a copy gives, "" for nothing."""
+        if self._whole is not None and self.shown_text() != self._whole.under:
+            self.clear()                      # another name there now
         shown = self.text()
         if self.shown is None or shown != self.shown or self.anchor == self.head:
             return ""
@@ -173,6 +274,36 @@ class NameSelect(QObject):
             end = len(full) if whole or b == len(shown) else _place(full, shown, b)
             return " ".join(full[start:end].split())
         return " ".join(_flat(shown[a:b]).split())
+
+    # ---- a name that is cut off
+    def _unfold(self):
+        """A selection starts: show all of a name that ends in "…"."""
+        shown = self.shown_text()
+        full = " ".join((getattr(self.widget, "full_text", None) or "").split())
+        if self._whole is not None or self.range != (0, len(shown)) or not shown.endswith("…"):
+            return
+        letters, there = "".join(full.split()), "".join(shown.split())
+        if letters == there or not letters.startswith(there[:-1]):
+            return
+        flat = _flat(shown)
+
+        def at(i):
+            return i if full[:i] == flat[:i] else _place(full, shown, i)
+        cut = at(len(shown) - 1)
+        self._whole = _Whole(self, full, self.lines(), at, cut)
+        self.range = (0, len(full))
+        if self._press is not None:
+            pos, index, modifiers = self._press
+            self._press = (pos, min(cut, at(min(index, len(shown) - 1))), modifiers)
+
+    def _fold(self):
+        whole, self._whole = self._whole, None
+        if whole is None:
+            return
+        self.range = (0, len(self.shown_text()))
+        if not sip.isdeleted(whole):
+            whole.hide()
+            whole.deleteLater()
 
     # ---- the mouse
     def _index(self, pos):
@@ -221,8 +352,15 @@ class NameSelect(QObject):
 
     def eventFilter(self, widget, event):
         kind = event.type()
+        whole = self._whole
+        over = whole is not None and widget is whole
+        if over and kind in (QEvent.Type.Paint, QEvent.Type.Hide, QEvent.Type.Leave):
+            return False
         if kind == QEvent.Type.Paint:
-            if _current is self and not hasattr(widget, "name_lines"):
+            if whole is not None:
+                if self.shown_text() != whole.under:
+                    QTimer.singleShot(0, self.clear)      # another name there now
+            elif _current is self and not hasattr(widget, "name_lines"):
                 p = QPainter(widget)
                 self.paint(p)                 # under the text, which is painted next
                 p.end()
@@ -243,23 +381,24 @@ class NameSelect(QObject):
         if self._passing or kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
                                          QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick):
             return False
-        if is_touch(event):
+        if is_touch(event) and not over:
             return False
-        pos = event.position()
+        pos = event.position() + QPointF(whole.at) if over else event.position()
         if kind == QEvent.Type.MouseMove:
-            return self._moved(event, pos)
+            return self._moved(event, pos, over)
         if event.button() != LEFT:
             return False
         if kind == QEvent.Type.MouseButtonRelease:
             return self._released(event)
-        name = self._name_at(pos)
+        name = self.range if over else self._name_at(pos)
         if name is None:
             self.clear()
             return False
         if kind == QEvent.Type.MouseButtonDblClick:
-            if self._clickable():
+            if self._clickable() and not over:
                 return False                  # the card's own double-click
             self.range = name
+            self._unfold()
             self._word(self._index(pos))
             self._after_double = self._swallow = True
             QTimer.singleShot(QApplication.doubleClickInterval(), self._forget_double)
@@ -267,22 +406,27 @@ class NameSelect(QObject):
             self.select(*self.range)
             self._swallow = True
         else:
-            self.clear()
+            self._swallow = False
+            if not over:
+                self.clear()
             self.range = name
             self._press = (QPointF(pos), self._index(pos), event.modifiers())
+            if over:                          # another part of it, or a click that ends it
+                self.select(self._press[1], self._press[1])
         event.accept()
         return True
 
     def _forget_double(self):
         self._after_double = False
 
-    def _moved(self, event, pos):
+    def _moved(self, event, pos, over=False):
         if self._press is None:
-            if not event.buttons():
+            if not event.buttons() and not over:
                 self._point(self._name_at(pos) is not None)
             return False
         if not self._drag and (pos - self._press[0]).manhattanLength() >= QApplication.startDragDistance():
             self._drag = True
+            self._unfold()
         if self._drag:
             self.select(self._press[1], self._index(pos))
         event.accept()
@@ -299,8 +443,11 @@ class NameSelect(QObject):
         dragged = self._drag and self.anchor != self.head
         self._press, self._drag = None, False
         event.accept()
-        if not dragged:                       # a click, for whatever the name is on
-            self._pass_on(pos, modifiers)
+        if not dragged:
+            whole = self._whole is not None
+            self.clear()
+            if not whole:                     # a click, for whatever the name is on
+                self._pass_on(pos, modifiers)
         return True
 
     def _pass_on(self, pos, modifiers):
@@ -332,10 +479,13 @@ class NameSelect(QObject):
                 _watch = _Watch()
             QApplication.instance().installEventFilter(_watch)
         self.anchor, self.head, self.shown = anchor, head, self.text()
-        self.widget.update()
+        (self._whole or self.widget).update()
 
     def clear(self):
         global _current
+        if self._press is not None:           # in the middle of a drag: it ends here
+            self._press, self._drag, self._swallow = None, False, True
+        self._fold()
         if _current is self:
             _current = None
             QApplication.instance().removeEventFilter(_watch)
@@ -346,6 +496,8 @@ class NameSelect(QObject):
         text = self.selected()
         if text:
             QApplication.clipboard().setText(text)
+            if self._whole is not None:
+                self.clear()                  # back to its short form
         return bool(text)
 
     def _menu(self, pos):
@@ -357,6 +509,10 @@ class NameSelect(QObject):
 
     def paint(self, p):
         """The selection's colour, for a widget that paints its name: before the text."""
+        if self._whole is None:
+            self.mark(p)
+
+    def mark(self, p):
         if _current is not self or self.text() != self.shown:
             return
         a, b = sorted((self.anchor, self.head))
@@ -384,21 +540,28 @@ def _drop():
 
 
 class _Watch(QObject):
-    """While a name is selected: Ctrl+C copies it, a press elsewhere or typing ends it."""
+    """While a name is selected: Ctrl+C copies it, a press elsewhere or typing ends it,
+    and so does the page moving under a name shown whole."""
     MODIFIERS = (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta)
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride,
+                        QEvent.Type.Move, QEvent.Type.Resize):
             return False
         if _current is None or sip.isdeleted(_current):
             _drop()
             return False
-        widget = _current.widget
+        widget, whole = _current.widget, _current._whole
+        if kind in (QEvent.Type.Move, QEvent.Type.Resize):
+            if whole is not None and any(obj is w for w in whole.chain):
+                _current.clear()
+            return False
         if not isinstance(obj, QWidget) or obj.window() is not widget.window():
             return False                      # a menu, another window
         if kind == QEvent.Type.MouseButtonPress:
-            if not widget.rect().contains(widget.mapFromGlobal(event.globalPosition().toPoint())):
+            at = event.globalPosition().toPoint()
+            if not any(w.rect().contains(w.mapFromGlobal(at)) for w in (widget, whole) if w is not None):
                 _current.clear()
         elif event.matches(QKeySequence.StandardKey.Copy):
             if not _current.selected():

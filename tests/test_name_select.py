@@ -84,6 +84,89 @@ class NameSelectTests(unittest.TestCase):
             w._name_select.select(0, 14)
             self.assertEqual(LONG[:14], self.copied())
 
+    def test_a_name_cut_off_is_shown_whole_while_it_is_selected(self):
+        from ui.week_board import Clamp, ShowButton
+        one = self.ns.selectable(self.t.Elided(LONG, 17))
+        two = Clamp(LONG, 17, 600)
+        card = ShowButton({"title": LONG, "line": "Episode 8 ready", "tone": "", "profile": "x"})
+        clicks = []
+        card.clicked.connect(lambda: clicks.append(1))
+        for w in (one, two, card):
+            w.setFixedWidth(230)
+        self.show(one, two, card)
+        for w in (one, two, card):
+            sel = w._name_select
+            short, size = sel.text(), w.size()
+            spots = [self.spot(w, i) for i in (3, 9)]
+            QTest.mousePress(w, LEFT, pos=spots[0])
+            self.assertIsNone(sel._whole)                      # a click shows it as it was
+            QTest.mouseMove(w, spots[1])
+            whole = sel._whole
+            self.assertEqual(LONG, " ".join(li.text for li in whole.lines))
+            self.assertEqual(spots, [self.spot(w, i) for i in (3, 9)])     # the letters stay put
+            self.assertEqual(size, w.size())
+            self.assertTrue(whole.parentWidget().rect().contains(whole.geometry()))
+            QTest.mouseRelease(w, LEFT, pos=spots[1])
+            self.assertTrue(whole.isVisible())
+            end = self.spot(w, len(LONG)) - whole.at           # on to what wasn't on screen
+            QTest.mousePress(whole, LEFT, pos=self.spot(w, 7) - whole.at)
+            QTest.mouseMove(whole, end)
+            QTest.mouseRelease(whole, LEFT, pos=end)
+            self.assertEqual(LONG[7:], self.copied())
+            self.assertIsNone(sel._whole)                      # copied: short again
+            self.assertFalse(whole.isVisible())
+            self.assertEqual(short, sel.text())
+            self.drag(w, 0, 5)
+            QTest.mouseClick(sel._whole, LEFT, pos=QPoint(20, 12))         # a click on it ends it
+            self.assertIsNone(sel._whole)
+            self.assertIsNone(self.copied())
+        self.assertEqual([], clicks)
+
+    def test_what_ends_a_name_shown_whole(self):
+        def name():
+            w = self.ns.selectable(self.t.Elided(LONG, 17))
+            w.setFixedWidth(230)
+            self.show(w)
+            self.drag(w, 0, 5)
+            self.assertIsNotNone(w._name_select._whole)
+            return w, w._name_select._whole
+        fits = self.ns.selectable(self.t.Elided("Black Clover", 17))
+        self.show(fits)
+        self.drag(fits, 0, 5)
+        self.assertIsNone(fits._name_select._whole)            # nothing cut off
+        for end in (lambda w: QTest.mouseClick(fits, LEFT, pos=QPoint(fits.width() - 3, 5)),
+                    lambda w: QTest.keyClick(self.host, Qt.Key.Key_A),
+                    lambda w: w.move(w.x(), w.y() + 5),
+                    lambda w: w.hide(),
+                    lambda w: w.set_full_text("Bleach")):
+            w, whole = name()
+            end(w)
+            QTest.qWait(20)
+            self.assertIsNone(w._name_select._whole)
+            self.assertTrue(sip.isdeleted(whole) or not whole.isVisible())
+        w, whole = name()
+        sip.delete(w)                                          # the page was rebuilt
+        QTest.qWait(20)
+        self.assertTrue(sip.isdeleted(whole))
+
+    def test_a_whole_name_scrolls_with_its_page(self):
+        from PyQt6.QtWidgets import QScrollArea
+        area, page = QScrollArea(), QWidget()
+        page.setFixedSize(260, 900)
+        w = self.ns.selectable(self.t.Elided(LONG, 17, parent=page))
+        w.setGeometry(12, 240, 200, 24)
+        area.setWidget(page)
+        area.setFixedSize(300, 300)
+        self.show(area)
+        self.drag(w, 0, 5)
+        whole = w._name_select._whole
+        self.assertIs(page, whole.parentWidget())
+        seen = area.viewport().rect()
+        self.assertTrue(seen.contains(whole.geometry()), (seen, whole.geometry()))     # all of it, at the edge too
+        area.verticalScrollBar().setValue(100)
+        self.assertTrue(whole.isVisible())
+        self.assertEqual("Tense", self.copied())
+
     def test_a_click_still_reaches_the_card_and_a_drag_does_not(self):
         from ui.week_board import Clamp, ShowButton
         row = self.t.HoverRow()
