@@ -4,6 +4,8 @@ ui/watch_later_tab.py (which keeps subtitle_jobs, the episodes to check)."""
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from qfluentwidgets import MessageBoxBase, SubtitleLabel, BodyLabel, ProgressBar
 
+from ui.name_select import selectable
+
 
 def describe_subtitle_check(results, gemini_missing=False):
     """(InfoBar kind, title, body) for SubsCheckThread's results
@@ -108,7 +110,7 @@ class SubsProgressDialog(MessageBoxBase):
         super().__init__(parent)
         self.total, self.complete, self.episodes_done = max(1, total), False, 0
         self._frac, self._creep_from, self._creep_start = 0.0, None, 0.0
-        heading = SubtitleLabel(heading.format(title))
+        heading = selectable(SubtitleLabel(heading.format(title)), title)
         heading.setWordWrap(True)
         self.viewLayout.addWidget(heading)
         self.lbl_count = BodyLabel("")

@@ -976,6 +976,8 @@ class DownloaderWidget(QWidget):
             title = "Bring back the download queue?"
             content = f"These were waiting when the app closed:\n{queued}"
         w = MessageBox(title, content, self.window())
+        from ui.name_select import selectable_in
+        selectable_in(w, [*([session.get("site")] if session else []), *map(dq.title_of, waiting[:6])])
         w.yesButton.setText("Resume")
         w.cancelButton.setText("Discard")
 

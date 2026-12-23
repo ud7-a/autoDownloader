@@ -7,6 +7,7 @@ from ui import icons
 from ui.downloader_tab import DownloaderWidget
 from ui.progress_tab import ProgressTab
 from ui.notifier import Notifier, finished_message, new_episodes_message
+from ui.name_select import selectable
 # The other tabs (and selenium, which they pull in) are imported in
 # AppWindow._build_tabs, after the window is on screen.
 from core.signals import signals
@@ -141,6 +142,7 @@ class HdChoiceDialog(MessageBoxBase):
         heading = SubtitleLabel(f"Ep {episode} isn't out in FHD yet")
         detail = BodyLabel(f"{profile} Ep {episode} is only on the site in HD (720p) so far. "
                            f"FHD (1080p) usually follows a few minutes later.")
+        selectable(detail, profile)
         detail.setWordWrap(True)
         how = BodyLabel(f"Waiting looks at the page every {hd_choice.RECHECK_SECONDS // 60} minutes "
                         f"for up to {wait_min}, then downloads HD if FHD still isn't there. "

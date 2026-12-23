@@ -18,6 +18,7 @@ from qfluentwidgets import (BodyLabel, ComboBox, IconWidget,
 from core.release_names import readable_title, time_words, usual_speed, without_audio
 from ui import icons
 from ui import theme as t
+from ui.name_select import selectable
 from utils.config import app_settings, config_lock
 
 MUTED = t.MUTED
@@ -252,7 +253,7 @@ class ReleasePickerDialog(MessageBoxBase):
                     + ("; episodes without a torrent come from the website." if website_backup else "."))
         self.title = SubtitleLabel(title)
         self.viewLayout.addWidget(self.title)
-        self.hint = hint = BodyLabel(text)
+        self.hint = hint = selectable(BodyLabel(text), show)
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {MUTED};")
         self.viewLayout.addWidget(hint)

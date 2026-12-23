@@ -22,6 +22,7 @@ from qfluentwidgets import (InfoBar, InfoBarPosition, MessageBoxBase, PrimaryPus
 from core import watch_order as wo
 from ui import icons
 from ui import theme as t
+from ui.name_select import selectable
 
 POSTER_W, POSTER_H = 58, 82
 WIDTH, HEIGHT = 880, 700
@@ -161,7 +162,7 @@ class EntryLine(QWidget):
         words = QVBoxLayout()
         words.setSpacing(2)
         words.addStretch(1)
-        words.addWidget(t.Elided(title_of(m), 16, 700, t.MUTED if done else t.TEXT))
+        words.addWidget(selectable(t.Elided(title_of(m), 16, 700, t.MUTED if done else t.TEXT)))
         about = QHBoxLayout()
         about.setSpacing(0)
         if newer:
@@ -356,7 +357,7 @@ class WatchOrderDialog(MessageBoxBase):
         head.setContentsMargins(30, 24, 20, 14)
         words = QVBoxLayout()
         words.setSpacing(2)
-        words.addWidget(t.Elided(entry.get("title") or "Anime", 24, 800))
+        words.addWidget(selectable(t.Elided(entry.get("title") or "Anime", 24, 800)))
         self.lead = t.label("", 15, 400, t.MUTED)
         words.addWidget(self.lead)
         head.addLayout(words, 1)

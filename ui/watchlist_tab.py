@@ -16,6 +16,7 @@ from utils.config import (get_watchlist, remove_watch, update_watch, app_setting
                           cloud_register_and_sync, cloud_unsubscribe, save_config)
 from ui import icons
 from ui import theme as t
+from ui.name_select import selectable
 from ui.styles import rounded_pixmap, show_undo
 from ui.search_tab import extract_domain, site_display_name, site_icon, is_movie_link
 
@@ -753,7 +754,7 @@ class EpisodeSelectDialog(MessageBoxBase):
         self.selected = []
         self._boxes = {}
 
-        heading = SubtitleLabel(f"Select episodes — {title}")
+        heading = selectable(SubtitleLabel(f"Select episodes — {title}"), title)
         heading.setWordWrap(True)
         self.viewLayout.addWidget(heading)
 
@@ -920,7 +921,7 @@ class WatchCard(t.HoverRow):
         info.setSpacing(5)
         root.addLayout(info, 1)
         info.addStretch(1)
-        info.addWidget(t.Elided(display_title(entry.get("title", "Anime")), 17, 600))
+        info.addWidget(selectable(t.Elided(display_title(entry.get("title", "Anime")), 17, 600)))
         self.lbl_status = t.label("", 14, 600, t.MUTED)
         self.lbl_status.setMinimumWidth(1)
         info.addWidget(self.lbl_status)

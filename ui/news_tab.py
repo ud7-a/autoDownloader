@@ -33,6 +33,7 @@ from utils import watch_later as wl
 from utils.config import app_settings, config_lock, save_config
 from ui import icons
 from ui import theme as t
+from ui.name_select import selectable
 from ui.smooth_scroll import clock
 from ui.watch_later_tab import _muted, _poster
 
@@ -547,6 +548,7 @@ class ResultCard(CardWidget):
         self.title = ElidedLabel(news.display_title(m), f"color: {t.TEXT}; background: transparent; "
                                                         f"font-family: {t.css_family()}; "
                                                         f"font-size: 15px; font-weight: 600;")
+        selectable(self.title)
         top.addWidget(self.title, 1)
         if current:
             top.addWidget(t.label("Current match", 13, 600, t.ACCENT))
@@ -555,7 +557,7 @@ class ResultCard(CardWidget):
                  f"font-size: 13px;")
         other = news.other_title(m)
         if other:
-            text.addWidget(ElidedLabel(other, muted))
+            text.addWidget(selectable(ElidedLabel(other, muted)))
         text.addWidget(ElidedLabel(news.candidate_line(m), muted))
         text.addStretch(1)
         row.addLayout(text, 1)
@@ -646,6 +648,7 @@ class MatchDialog(MessageBoxBase):
             self.viewLayout.addWidget(SubtitleLabel("Which anime is this?"))
             lead = BodyLabel(f"Pick the AniList entry for “{title}” from your Library. Its "
                              "news follows that entry from now on.")
+            selectable(lead, title)
         lead.setWordWrap(True)
         self.viewLayout.addWidget(lead)
         # The Search tab's search bar (ui/search_tab.py): the same field and button,
@@ -955,7 +958,8 @@ class AiringCard(NewsItem):
         root.addLayout(col, 1)
         self._title_text = self.entry.get("title", "Anime")
         self.title = t.label(two_lines(self._title_text, t.font(15, 600), CARD_W - self.TEXT_INSET), 15, 600)
-        col.addWidget(self.title)
+        self.title.full_text = self._title_text
+        col.addWidget(selectable(self.title))
         line = QHBoxLayout()
         line.setSpacing(6)
         if self.state.get("when"):
@@ -1066,7 +1070,7 @@ class ComingTile(NewsItem):
         self.more.setParent(self.poster)
         self.more.hide()
         col.addSpacing(6)
-        self.title = t.label(self.entry.get("title", "Anime"), 14, 600, wrap=True)
+        self.title = selectable(t.label(self.entry.get("title", "Anime"), 14, 600, wrap=True))
         col.addWidget(self.title)
         start = start_date(self.state)
         if start and _gone_by(start, time.time()):
@@ -1128,7 +1132,7 @@ class ListRow(NewsItem):
         row.setContentsMargins(12, 6, 8, 6)
         row.setSpacing(14)
         row.addWidget(_poster(self.entry.get("cover", ""), *LIST_COVER, 6))
-        self.title = CardTitle(self.entry.get("title", "Anime"), px=15)
+        self.title = selectable(CardTitle(self.entry.get("title", "Anime"), px=15))
         row.addWidget(self.title, 1)
         tag = self._new_tag()
         if tag:

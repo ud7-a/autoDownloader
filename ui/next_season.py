@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
 from qfluentwidgets import InfoBar, InfoBarPosition, MessageBoxBase, PushButton
 
 from ui import theme as t
+from ui.name_select import selectable
 
 POLL_MS = 15 * 1000               # how often finished anime are looked for
 RETRY_SECONDS = 30 * 60           # AniList didn't answer: asked again after this
@@ -115,6 +116,8 @@ class NextSeasonDialog(MessageBoxBase):
     def __init__(self, entry_title, media, episodes, cover=None, parent=None, before=None, others=()):
         super().__init__(parent)
         heading, body = season_words(entry_title, media, episodes, before, others)
+        from core.anilist_search import result
+        self._names = [entry_title, *(result(m)["title"] for m in (media, before) if m)]
         self._media, self.versions = media, None
         if others:
             self._choice(heading, body, [[m] for m in (media, *others)])
@@ -135,7 +138,7 @@ class NextSeasonDialog(MessageBoxBase):
         text.setSpacing(10)
         self.heading = t.label(heading, 24, 800)
         text.addWidget(self.heading)
-        self.body = t.label(body, 15, 400, t.TEXT, wrap=True)
+        self.body = selectable(t.label(body, 15, 400, t.TEXT, wrap=True), self._names)
         text.addWidget(self.body)
         comes = "It comes" if media.get("format") == "MOVIE" else "Its episodes come"
         self.how = t.label("Start watching puts it in the Downloader as an anime of its own, "
@@ -155,7 +158,8 @@ class NextSeasonDialog(MessageBoxBase):
     def _choice(self, heading, body, versions):
         """A story told twice: both, the newer one chosen (ui/watch_order.Versions)."""
         from ui import watch_order
-        self.heading, self.body = t.label(heading, 24, 800), t.label(body, 15, 400, t.TEXT, wrap=True)
+        self.heading = t.label(heading, 24, 800)
+        self.body = selectable(t.label(body, 15, 400, t.TEXT, wrap=True), self._names)
         self.viewLayout.addWidget(self.heading)
         self.viewLayout.addWidget(self.body)
         self.versions = watch_order.Versions(versions, level="RAISED")

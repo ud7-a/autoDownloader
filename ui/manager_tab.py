@@ -27,6 +27,7 @@ from core.site_health import host_of, site_key
 from core.smart_picker import launch_path_picker
 from ui import icons
 from ui import theme as t
+from ui.name_select import selectable, selectable_in
 from ui.smooth_scroll import BAR_STRIP
 from utils.config import app_settings, config_lock, save_config, sites_data
 
@@ -164,7 +165,7 @@ class ShowRow(PressRow):
         words = QVBoxLayout()
         words.setSpacing(2)
         words.addStretch(1)
-        words.addWidget(t.label(name, 15, 600, wrap=True))
+        words.addWidget(selectable(t.label(name, 15, 600, wrap=True)))
         self.note = t.label("Has its own servers", 14, 400, t.AMBER)
         t.set_shown(self.note, own)
         words.addWidget(self.note)
@@ -1122,6 +1123,7 @@ class SiteManagerWidget(QWidget):
             return True
         name = self.name_entry.text().strip() or "this show"
         box = MessageBox("Save your changes?", f"The changes to {name} aren't saved yet.", self.window())
+        selectable_in(box, name)
         box.yesButton.setText(self.btn_save.text())
         box.cancelButton.setText("Keep editing")
         drop = PushButton("Don't save")
@@ -1246,6 +1248,7 @@ class SiteManagerWidget(QWidget):
                              f"The app didn't write the scripts of: {names}.\n\n"
                              "A script can read and press anything on the pages it opens, also where "
                              "you are signed in. Import it only if you trust who made the file.", self.window())
+            selectable_in(box, [site_servers.display_name(n) for n in scripts])
             box.yesButton.setText("Import anyway")
             if not box.exec():
                 return
@@ -1301,6 +1304,7 @@ class SiteManagerWidget(QWidget):
             return
         box = MessageBox(f"Delete {name}?", "It leaves this page and the Downloader. Episodes already "
                                             "downloaded stay on the PC.", self.window())
+        selectable_in(box, name)
         box.yesButton.setText("Delete")
         if not box.exec():
             return

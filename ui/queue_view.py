@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidg
 from ui import icons
 from ui import theme as t
 from ui import download_queue as dq
+from ui.name_select import selectable
 from ui.week_board import Poster
 
 
@@ -63,7 +64,7 @@ class RunPanel(QFrame):
         lay.addWidget(self.poster, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(0)
-        self.title = t.Elided("", 22, 700)
+        self.title = selectable(t.Elided("", 22, 700))
         self.detail = t.Elided("", 14, 400, t.MUTED)
         col.addWidget(self.title)
         col.addSpacing(2)
@@ -143,7 +144,7 @@ class QueueRow(QWidget):
         words = QVBoxLayout()
         words.setSpacing(1)
         words.addStretch(1)
-        self.title = t.Elided(dq.title_of(item), 15, 600)
+        self.title = selectable(t.Elided(dq.title_of(item), 15, 600))
         words.addWidget(self.title)
         words.addWidget(t.Elided(episodes_words(dq.episodes_of(item)), 14, 400, t.MUTED))
         words.addStretch(1)
@@ -185,7 +186,7 @@ class FinishedRow(QWidget):
         words = QVBoxLayout()
         words.setSpacing(1)
         words.addStretch(1)
-        words.addWidget(t.Elided(run.title, 15, 600))
+        words.addWidget(selectable(t.Elided(run.title, 15, 600)))
         good, bad = result_words(run)
         line = QHBoxLayout()
         line.setSpacing(5)

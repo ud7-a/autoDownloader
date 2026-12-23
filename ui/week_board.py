@@ -20,12 +20,13 @@ under the board. Those whose season has ended aren't on it (the user's choice,
 import datetime
 
 from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout,
                              QSizePolicy, QVBoxLayout, QWidget)
 
 from ui import icons
 from ui import theme as t
+from ui.name_select import lines_of, selectable
 
 WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 SHORT = {"monday": "Mon", "tuesday": "Tue", "wednesday": "Wed", "thursday": "Thu",
@@ -264,6 +265,7 @@ class ShowButton(QAbstractButton):
     def __init__(self, item, parent=None):
         super().__init__(parent)
         self.item = item
+        self.full_text = item["title"]
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -274,6 +276,21 @@ class ShowButton(QAbstractButton):
         # (ui/sharp_cover.py), and drawn 1:1.
         self._cover_path = item.get("cover") or ""
         self.setMinimumHeight(COVER_H + 2 * PAD)
+        selectable(self)
+
+    def _title(self):
+        """(font, lines, x, top, width, line height) of the name as it is painted."""
+        cw = cover_size(self.width())[0]
+        x = PAD + cw + 12
+        width = int(self.width() - x - PAD)
+        font = t.font(15 if cw == COVER_W else 14, 700)
+        metrics = QFontMetrics(font, self)
+        lines, line_h = _two_lines(self.full_text, metrics, width), metrics.height()
+        return font, lines, x, (self.height() - (line_h * len(lines) + 4 + line_h)) / 2, width, line_h
+
+    def name_lines(self):
+        font, lines, x, top, width, line_h = self._title()
+        return lines_of(lines, font, x, top, width, line_h)
 
     def cover_pixmap(self, cw, ch):
         from ui.sharp_cover import cover_or_placeholder
@@ -304,16 +321,10 @@ class ShowButton(QAbstractButton):
         y = (self.height() - ch) / 2
         from ui.sharp_cover import draw_crisp
         draw_crisp(p, PAD, y, self.cover_pixmap(cw, ch))
-        x = PAD + cw + 12
-        width = int(self.width() - x - PAD)
-        big = cw == COVER_W
-        title_font = t.font(15 if big else 14, 700)
+        title_font, lines, x, top, width, line_h = self._title()
         p.setFont(title_font)
-        lines = _two_lines(self.item["title"], p.fontMetrics(), width)
-        line_h = p.fontMetrics().height()
         news_font = t.font(13, 600)
-        block = line_h * len(lines) + 4 + line_h
-        top = (self.height() - block) / 2
+        self._name_select.paint(p)
         p.setPen(QColor(t.TEXT))
         for i, line in enumerate(lines):
             p.drawText(QRectF(x, top + i * line_h, width, line_h),
@@ -449,14 +460,17 @@ class Clamp(QWidget):
 
     def __init__(self, text, px, weight, color=None, fixed=False, parent=None):
         super().__init__(parent)
-        self.text = text or ""
+        self.full_text = text or ""
         self._font = t.font(px, weight)
         self._color = color or t.TEXT
         self._fixed = fixed
-        self._lines = [self.text]
+        self._lines = [self.full_text]
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._fit(400)
+        selectable(self)
+
+    def name_lines(self):
+        return lines_of(self._lines, self._font, 0, 0, self.width(), self._line_h())
 
     def set_px(self, px, weight):
         if self._font.pixelSize() != px:
@@ -464,18 +478,15 @@ class Clamp(QWidget):
             self._fit(self.width() or 400)
 
     def _line_h(self):
-        from PyQt6.QtGui import QFontMetrics
         return QFontMetrics(self._font).height()
 
     def _fit(self, width):
-        from PyQt6.QtGui import QFontMetrics
-        self._lines = _two_lines(self.text, QFontMetrics(self._font), max(20, width))
+        self._lines = _two_lines(self.full_text, QFontMetrics(self._font), max(20, width))
         self.setFixedHeight(self._line_h() * (2 if self._fixed else max(1, len(self._lines))))
         self.update()
 
     def sizeHint(self):
-        from PyQt6.QtGui import QFontMetrics
-        return QSize(QFontMetrics(self._font).horizontalAdvance(self.text), self.height())
+        return QSize(QFontMetrics(self._font).horizontalAdvance(self.full_text), self.height())
 
     def minimumSizeHint(self):
         return QSize(0, self.height())
@@ -486,6 +497,7 @@ class Clamp(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self)
+        self._name_select.paint(p)
         p.setFont(self._font)
         p.setPen(QColor(self._color))
         lh = self._line_h()
@@ -696,7 +708,7 @@ class MissedRow(t.HoverRow):
         col = QVBoxLayout()
         col.setSpacing(2)
         col.addStretch(1)
-        col.addWidget(t.Elided(item["title"], 14, 700))
+        col.addWidget(selectable(t.Elided(item["title"], 14, 700)))
         self.status = t.Elided(item["line"], 13, 600, TONES.get(item["tone"], t.AMBER))
         col.addWidget(self.status)
         col.addStretch(1)

@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ui import icons
 from ui import theme as t
+from ui.name_select import selectable
 
 MUTED = t.MUTED
 POSTER_W, POSTER_H = 76, 108
@@ -94,7 +95,8 @@ class AnimeOverview(QWidget):
         # One line, ending in "…" if it must (the whole name on hover): a name that
         # wrapped to two lines made the sheet taller for that anime only.
         # 28/700: under the page's 36 px "Downloader", not competing with it.
-        self.title = t.Elided("", 28, 700)
+        self._name = ""
+        self.title = selectable(t.Elided("", 28, 700), lambda: self._name)
         self.details = _label(color=MUTED)
         self.details.setWordWrap(True)
         text.addWidget(self.title)
@@ -117,12 +119,14 @@ class AnimeOverview(QWidget):
         self._show_poster()
         if entry is None:
             self._missing = []
+            self._name = profile or ""
             self.title.set_full_text(profile or "No anime chosen")
             self.details.setText(meta_line("Not in your Library yet. It's added after the first download"
                                            if profile else "Create a profile from Search to start", day))
             self.btn_missing.hide()
             return
         title, details, self._missing = describe(entry, part, download_dir)
+        self._name = title
         self.title.set_full_text(title)
         self.details.setText(meta_line(details, day))
         if self._missing:

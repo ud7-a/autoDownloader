@@ -392,13 +392,15 @@ def waiting_words(items):
     return label(items[0]) + (f" and {more} more" if more > 0 else "")
 
 
-def _ask(parent, heading, detail, answers, back):
-    """`answers`: two (value, button text). The value chosen, or None."""
+def _ask(parent, heading, detail, answers, back, names=()):
+    """`answers`: two (value, button text). The value chosen, or None. `names`: the
+    anime `detail` names."""
     from PyQt6.QtCore import Qt
     from qfluentwidgets import BodyLabel, MessageBoxBase, PushButton, SubtitleLabel
     dialog = MessageBoxBase(parent)
     dialog.choice = None
-    text = BodyLabel(detail)
+    from ui.name_select import selectable
+    text = selectable(BodyLabel(detail), names)
     text.setWordWrap(True)
     dialog.viewLayout.addWidget(SubtitleLabel(heading))
     dialog.viewLayout.addWidget(text)
@@ -424,7 +426,8 @@ def ask_busy_start(parent, running):
     """Start pressed while `running` (an item) downloads: QUEUE, REPLACE or None."""
     return _ask(parent, "A download is running",
                 f"{label(running)} is downloading. Episodes it has finished are kept either way.",
-                ((QUEUE, "Add to queue"), (REPLACE, "Stop it and start this")), "Cancel")
+                ((QUEUE, "Add to queue"), (REPLACE, "Stop it and start this")), "Cancel",
+                (title_of(running),))
 
 
 def ask_cancel(parent, waiting):
@@ -432,4 +435,4 @@ def ask_cancel(parent, waiting):
     return _ask(parent, "Cancel downloading?",
                 f"Waiting in the queue: {waiting_words(waiting)}. Episodes already finished are kept.",
                 ((CANCEL_ONE, "Cancel just this one"), (CANCEL_ALL, "Cancel this and the queue")),
-                "Keep downloading")
+                "Keep downloading", (title_of(waiting[0]),))

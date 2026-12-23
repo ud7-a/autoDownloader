@@ -11,6 +11,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, ProgressBar, SmoothSc
 from core.signals import signals
 from ui import icons
 from ui.episode_grid import EpisodePicker
+from ui.name_select import selectable
 from core.selenium_engine import (active_aria2_processes, pause_event, cancel_event, finish_event,
                                   ep_pause_events, ep_cancel_events, ep_aria2_processes,
                                   run_snapshot, request_adjustments)
@@ -221,6 +222,7 @@ class ProgressTab(QWidget):
         layout.setContentsMargins(t.PAGE_MARGIN, 4, t.PAGE_MARGIN, 24)
         layout.setSpacing(0)
         self.header = t.page_heading("Downloading")
+        selectable(self.header.lead, "")          # while paused: "Naruto. Episode 3."
         from ui.when_done import WhenDone
         self.when_done = WhenDone()
         head = QHBoxLayout()
@@ -272,7 +274,7 @@ class ProgressTab(QWidget):
         self.lbl_done = t.label("", 22, 700, t.TEXT)
         s_layout.addWidget(self.lbl_done, alignment=Qt.AlignmentFlag.AlignCenter)
         s_layout.addSpacing(6)
-        self.lbl_done_detail = t.label("", 14, 400, t.MUTED)
+        self.lbl_done_detail = selectable(t.label("", 14, 400, t.MUTED), "")
         s_layout.addWidget(self.lbl_done_detail, alignment=Qt.AlignmentFlag.AlignCenter)
         self.lbl_done_note = t.label("", 14, 600, t.CORAL)
         self.lbl_done_note.setContentsMargins(0, 8, 0, 0)
@@ -461,6 +463,7 @@ class ProgressTab(QWidget):
         from ui import theme as t
         panel = self.run_panel
         self.header.lead.setText(f"{panel.title.full_text}. {panel.detail.full_text}")
+        self.header.lead._name_select.name = panel.title.full_text
         t.set_shown(self.header.lead, on and bool(panel.title.full_text))
         self.paused_panel.setVisible(on)
         self.stack.setVisible(not on)
@@ -668,6 +671,7 @@ class ProgressTab(QWidget):
         self.ring.set_counts(*((words["got"], words["total"]) if words["total"] else (1, 1)))
         self.lbl_done.setText(words["heading"])
         self.lbl_done_detail.setText(words["detail"])
+        self.lbl_done_detail._name_select.name = report.get("profile") or ""
         self.lbl_done_detail.setVisible(bool(words["detail"]))
         self.lbl_done_note.setText(words["note"])
         self.lbl_done_note.setVisible(bool(words["note"]))

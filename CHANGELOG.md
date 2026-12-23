@@ -135,6 +135,12 @@ See [the release guide](docs/RELEASING.md).
   they are. 4K episodes improve less than 1080p ones.
 - Re-apply the shaders in **Video Player → Picture quality** to get it.
 
+### 🖱️ Copy an anime's name
+<!-- app: Drag over an anime's name to select it, then press Ctrl+C to copy it. -->
+- Anime names can be selected and copied wherever the app shows them: drag over a
+  name, or double-click a word of it, then press Ctrl+C or right-click it. A name
+  that is cut off with "…" is copied whole. Clicking a card still opens it.
+
 ### 🔧 Small fixes
 <!-- app: Clearer seeder numbers, and no leftover temporary files. -->
 - This window is six pages at most: the main features with a picture, then a short

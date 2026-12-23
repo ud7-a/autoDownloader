@@ -26,6 +26,7 @@ from ui.anilist_posters import (_prune_cover_cache, _covers_cache_dir, core_star
 # imported here so `from ui.search_tab import DEFAULT_SITE_FLOWS` keeps working.
 from core.site_flows import DEFAULT_SITE_FLOWS, site_of
 from core.right_show import with_id
+from ui.name_select import selectable
 from utils.app_log import get as _get_log
 
 _log = _get_log(__name__)          # app.log (utils/app_log.py)
@@ -2077,7 +2078,8 @@ class AnimeResultCard(QWidget):
                                            self.COVER_W)
         lbl.setText("\n".join(lines))
         lbl.setFixedHeight(self.LINE_H * max(1, len(lines)))
-        self.lbl_title = lbl
+        lbl.full_text = title
+        self.lbl_title = selectable(lbl)
         layout.addWidget(lbl)
         self.lbl_rating = None
         if rating:
@@ -2298,7 +2300,7 @@ class AnimeSearchWidget(QWidget):
         status_row = QHBoxLayout()
         status_row.setContentsMargins(0, 0, t.SCROLL_GUTTER, 0)
         status_row.setSpacing(12)
-        self.lbl_status = t.label("", 18, 700)
+        self.lbl_status = selectable(t.label("", 18, 700), "")
         status_row.addWidget(self.lbl_status, 0, Qt.AlignmentFlag.AlignBaseline)
         # What the results are a search for ("for “One Piece”"), beside the count.
         self.lbl_query = t.label("", 14, 500, t.MUTED)
@@ -3113,6 +3115,7 @@ class AnimeSearchWidget(QWidget):
         self.clear_grid()
         self._show_results()
         self.lbl_status.setText(f"{title}: {len(entries)} seasons")
+        self.lbl_status._name_select.name = title
         self.lbl_query.setText("")
         default_cover = getattr(self, "_pending_cover", "")
         parent_href = getattr(self, "_pending_href", "")

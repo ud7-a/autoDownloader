@@ -31,6 +31,7 @@ from ui.library_threads import AniListEpisodesThread, PosterThread
 from ui.library_subtitles import (describe_subtitle_check, describe_timing, SubsProgressDialog,
                                   SubsCheckThread, TimingThread)
 from ui.library_shortcuts import ShortcutThread, ShortcutDialog
+from ui.name_select import selectable, selectable_in
 
 # An anime found only as a folder on disk: no profile or Watchlist entry says
 # which site page its episodes come from.
@@ -209,7 +210,7 @@ class PartPickDialog(MessageBoxBase):
 
     def __init__(self, title, parts, parent=None):
         super().__init__(parent)
-        self.viewLayout.addWidget(SubtitleLabel(f"Download — {title}"))
+        self.viewLayout.addWidget(selectable(SubtitleLabel(f"Download — {title}"), title))
         self.viewLayout.addWidget(BodyLabel("This anime has several seasons. Pick one:"))
         self.combo = ComboBox()
         for i, p in enumerate(parts):
@@ -247,7 +248,7 @@ class EntryDialog(MessageBoxBase):
         top.setSpacing(14)
         top.addWidget(_poster(entry.get("cover", ""), 64, 96))
         head = QVBoxLayout()
-        title = SubtitleLabel(entry.get("title", "Anime"))
+        title = selectable(SubtitleLabel(entry.get("title", "Anime")))
         title.setWordWrap(True)
         head.addWidget(title)
         row = QHBoxLayout()
@@ -531,6 +532,7 @@ class EntryDialog(MessageBoxBase):
         box = MessageBox("Delete the watched film?" if film else "Delete watched episodes?",
                          f"{entry.get('title', 'Anime')}: {names} ({storage.size_text(size)}). "
                          f"{where}", self.window())
+        selectable_in(box, entry.get("title") or "")
         box.yesButton.setText("Delete")
         box.cancelButton.setText("Cancel")
         if not box.exec():
@@ -622,7 +624,7 @@ class ContinueCard(QFrame):
         film = film_length(entry)
         where, action = continue_words(entry, part_index, ep, file, percent, film)
         info.addStretch(1)
-        self.title = t.Elided(entry.get("title", "Anime"), 22, 800)
+        self.title = selectable(t.Elided(entry.get("title", "Anime"), 22, 800))
         info.addWidget(self.title)
         info.addSpacing(4)
         self.meta = t.Elided(where, 14, 400, t.MUTED)
@@ -839,7 +841,7 @@ class EntryRow(t.HoverRow):
         names.setSpacing(2)
         a.addLayout(names, 1)
         names.addStretch(1)
-        self.title = t.Elided(entry.get("title", "Anime"), 17, 600)
+        self.title = selectable(t.Elided(entry.get("title", "Anime"), 17, 600))
         names.addWidget(self.title)
         watched, total, downloaded = wl.summary(entry, _download_dir())
         film = film_length(entry)
