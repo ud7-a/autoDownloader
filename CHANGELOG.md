@@ -17,6 +17,8 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+## 6.0.1 — 2026-12-23
+
 ### 📚 In the Library from the start
 <!-- app: A show is in the Library as soon as its download starts, and each episode can be watched when it arrives. -->
 <!-- also: Library and Search: A show is in the Library as soon as its download starts. -->

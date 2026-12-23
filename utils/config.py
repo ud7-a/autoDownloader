@@ -21,7 +21,7 @@ DB_FILE = os.path.join(APP_DIR, "download_history.db")
 UNRAR_PATH = os.path.join(APP_DIR, "unrar.exe")
 ARIA2C_PATH = os.path.join(APP_DIR, "aria2c.exe")
 ALASS_PATH = os.path.join(APP_DIR, "alass-cli.exe")
-APP_VERSION = "6.0.0"
+APP_VERSION = "6.0.1"
 DEFAULT_CLOUD_SERVICE_URL = "https://aed-notification-service.onrender.com"
 
 # --- GLOBAL LOCKS ---
