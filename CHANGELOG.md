@@ -17,6 +17,8 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+## 6.0.0 — 2026-12-23
+
 ### 🎬 Watch order, with films and specials
 <!-- app: See where seasons, films and specials fit into the story. -->
 <!-- page: 3 Find the right watch order -->
