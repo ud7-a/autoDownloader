@@ -1308,17 +1308,21 @@ class SiteManagerWidget(QWidget):
         box.yesButton.setText("Delete")
         if not box.exec():
             return
+        self._mode, self._editing = "empty", None          # nothing left of it to save
+        self.remove_profile(name, f"{name} was deleted.")
+
+    def remove_profile(self, name, said):
+        """Take a show off this page and the Downloader, say so, and offer Undo."""
         with config_lock:
             removed = sites_data.pop(name, None)
         save_config()
-        self._mode, self._editing = "empty", None          # nothing left of it to save
         self.refresh_combo()
         self.profile_saved_signal.emit()
         if removed is not None:
             # Profiles went missing several times before this existed; a few
             # seconds to change your mind costs nothing.
             from ui.styles import show_undo
-            show_undo(self.window(), f"{name} was deleted.", lambda: self._undo_delete(name, removed))
+            show_undo(self.window(), said, lambda: self._undo_delete(name, removed))
 
     def _undo_delete(self, name, data):
         with config_lock:

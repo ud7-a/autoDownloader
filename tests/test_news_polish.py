@@ -242,6 +242,31 @@ class ShelvesTests(TabBase):
         self.assertEqual(1, len(w.findChildren(Shelf)))
         self.assertEqual("Episode 12 airs", w._rows[0].when_caption.text())
 
+    def test_a_coming_season_clicked_shows_the_watch_order(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w = self.tab(n_coming=2)
+        rows = {r.url: r for r in w._rows}
+        left = Qt.MouseButton.LeftButton
+        with mock.patch("ui.watch_order.show_watch_order") as opened:
+            for url in ("a", "w"):                        # airing has Find, waiting nothing to come
+                QTest.mouseClick(rows[url], left, pos=QPoint(4, 4))
+            self._app.processEvents()
+            opened.assert_not_called()
+            QTest.mouseClick(rows["c1"].poster, left)
+            opened.assert_not_called()                    # not inside the click: the page may be rebuilt
+            w.refresh()
+            self._app.processEvents()
+            window, entry = opened.call_args.args
+            self.assertIs(w.window(), window)
+            self.assertEqual(("Coming 1", self.state("coming")["anilist_id"]), (entry["title"], entry["anilist_id"]))
+            rows = {r.url: r for r in w._rows}
+            QTest.mouseClick(rows["c0"].title, left, pos=QPoint(6, 8))      # its name can be selected, and clicked
+            self._app.processEvents()
+            self.assertEqual("Coming 0", opened.call_args.args[1]["title"])
+        self.assertEqual(["Watch order"], [text for _i, text, _s in rows["c0"].actions()][:1])
+        self.assertNotIn("Watch order", [text for _i, text, _s in rows["a"].actions()])
+
     def test_the_shelf_pages_and_view_all_opens_it_into_a_grid(self):
         from ui.news_tab import Shelf
         w = self.tab()

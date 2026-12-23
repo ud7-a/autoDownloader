@@ -1,6 +1,6 @@
 """The Watch order window: a story's seasons, films and specials in the order to
-watch them, opened from a show's "…" menu in the Library or the Watchlist
-(design A of .taste-skill/watch_order_compare).
+watch them, opened from a show's "…" menu in the Library or the Watchlist, or by
+clicking a coming season in Anime news (design A of .taste-skill/watch_order_compare).
 
 What the order is comes from core/watch_order.py (AniList); what is watched,
 downloaded or downloading, from the Library. Each step has its one button:
@@ -8,6 +8,10 @@ Watch / Continue plays it in mpv.net, Download puts it in the Downloader as
 Search does -- a film or special as an anime of its own. A story told twice
 (Mugen Train, the film and the seven episodes) is one step with a choice, the
 newer version chosen to begin with.
+
+Following a season whose earlier ones weren't watched, adding it to the Library
+or downloading it from Search opens it too, by itself (ui/follow_start.py): then it asks whether to
+take the first one instead, or to mark them as watched.
 """
 from concurrent.futures import ThreadPoolExecutor
 
@@ -66,8 +70,9 @@ class OrderThread(QThread):
     failed = pyqtSignal(str)              # "unknown" (not on AniList) or why AniList couldn't be asked
     poster = pyqtSignal(str, QImage)      # cover address, picture
 
-    def __init__(self, entry, download_dir, running=(), order=None):
+    def __init__(self, entry, download_dir, running=(), order=None, covers=True):
         super().__init__()
+        self.aid, self._covers = None, covers     # aid: the AniList id the entry was found to be
         self.entry, self.download_dir, self.running = entry, download_dir, set(running)
         self._order = order
 
@@ -83,13 +88,15 @@ class OrderThread(QThread):
             self.failed.emit(str(e) or type(e).__name__)
             return
         self.found.emit(steps, said)
+        if not self._covers:
+            return
         load_covers([m for s in steps for v in s["versions"] for m in v], self.poster.emit, self.isInterruptionRequested)
 
     def _ask(self):
         from utils import anime_news
         record = anime_news.load()["shows"].get(self.entry.get("url"))
-        aid = wo.find_id(self.entry, record)
-        return wo.order(aid) if aid else None
+        self.aid = wo.find_id(self.entry, record)
+        return wo.order(self.aid) if self.aid else None
 
 
 def load_covers(entries, arrived, stopped=lambda: False):
@@ -141,7 +148,7 @@ class EntryLine(QWidget):
     act = pyqtSignal(dict, dict)          # the AniList entry, its state
     marked = pyqtSignal(dict, bool)       # the AniList entry, watched or not
 
-    def __init__(self, m, said=None, note="", newer=False, main=False, raised=False, parent=None):
+    def __init__(self, m, said=None, note="", newer=False, main=False, raised=False, parent=None, tag=""):
         super().__init__(parent)
         self.media, self.said, self.url = m, said, cover_url(m)
         self._raised = raised                 # on a RAISED2 box, where a RAISED2 button can't be seen
@@ -171,7 +178,9 @@ class EntryLine(QWidget):
         about.addWidget(self.detail)
         about.addStretch(1)
         words.addLayout(about)
-        if note:
+        if tag:
+            words.addWidget(t.label(tag, 14, 650, t.ACCENT))
+        elif note:
             words.addWidget(t.Elided(note, 14, 400, t.MUTED))
         words.addStretch(1)
         row.addLayout(words, 1)
@@ -300,9 +309,11 @@ class Versions(QWidget):
 
 
 class StepRow(QFrame):
-    """A numbered step; the one to watch next is on a lighter row."""
+    """A numbered step; the one to watch next is on a lighter row. following: the
+    AniList id just followed or added: the window's own button is the main one
+    then, and `tag` is said under that season."""
 
-    def __init__(self, number, step, said, is_next, parent=None):
+    def __init__(self, number, step, said, is_next, parent=None, following=None, tag=""):
         super().__init__(parent)
         self.setObjectName("orderStep")
         t.styled(self, lambda: "#orderStep { border-radius: 14px; background: %s; }"
@@ -321,7 +332,7 @@ class StepRow(QFrame):
             col.setSpacing(8)
             col.addWidget(t.label("The same story, told twice. Choose one." if len(versions) == 2
                                   else "The same story, told more than once. Choose one.", 14, 400, t.MUTED))
-            self.versions = Versions(versions, said, main=is_next, level="RAISED2" if is_next else "RAISED")
+            self.versions = Versions(versions, said, main=is_next and not following, level="RAISED2" if is_next else "RAISED")
             col.addWidget(self.versions)
             row.addLayout(col, 1)
             self.lines = self.versions.lines()
@@ -330,19 +341,48 @@ class StepRow(QFrame):
         col = QVBoxLayout()
         col.setSpacing(10)
         note = f"Takes place before {title_of(step['before'])}" if step.get("before") else ""
-        self.lines = [EntryLine(m, said[m["id"]], note=note if i == 0 else "", main=is_next and i == 0)
+        self.lines = [EntryLine(m, said[m["id"]], note=note if i == 0 else "",
+                                main=is_next and i == 0 and not following, tag=tag if m["id"] == following else "")
                       for i, m in enumerate(done or versions[0])]
         for line in self.lines:
             col.addWidget(line)
         row.addLayout(col, 1)
 
 
-class WatchOrderDialog(MessageBoxBase):
-    """The window. `chosen` is (AniList entry, its state) when a button closed it."""
+# What was done with the season asked about: what the window says of it, what its
+# row says, and the button that does the same with an earlier one.
+DONE = {"follow": ("You're following {}.", "You're following this one", "Follow"),
+        "later": ("{} is in your Library.", "You added this one", "Add"),
+        "download": ("{} is ready to download.", "You picked this one", "Download")}
 
-    def __init__(self, entry, download_dir, parent=None, running=(), thread=None):
+
+def follow_words(title, missing, first, action="follow"):
+    """(heading, line) over the order when `title` was just followed, added to
+    the Library or put in the Downloader (`action`, of DONE). missing: how many
+    seasons before it weren't watched; first: is the first one of them."""
+    done = DONE[action][0].format(title)
+    if not missing:
+        return "You're all set", f"{done} The seasons before it are marked as watched."
+    return ("Start from the first season?" if first else "Start from an earlier season?",
+            f"{done} " + ("The season before it isn't marked as watched." if missing == 1 else
+                                             f"The {missing} seasons before it aren't marked as watched."))
+
+
+class WatchOrderDialog(MessageBoxBase):
+    """The window. `chosen` is (AniList entry, its state) when a button closed it.
+
+    following: the AniList id of a season just followed, added to the Library as
+    `entry`, or put in the Downloader (`action`, of DONE). The window then asks about the ones before it:
+    `instead` is the season to take in its place, or `seen` the ones to mark as
+    watched. have: see core/watch_order.skipped."""
+
+    def __init__(self, entry, download_dir, parent=None, running=(), thread=None, following=None, have=(),
+                 action="follow"):
         super().__init__(parent)
         self.entry, self.chosen, self.rows = entry, None, []
+        self.following, self.have, self.missing = following, set(have), []
+        self.instead, self.seen = None, []
+        self.action, self._ticked = action, set()          # _ticked: seasons ticked here, in the Library
         self.download_dir, self.running = download_dir, set(running)
         self.steps = []
         self._make = thread or (lambda: OrderThread(entry, download_dir, running))
@@ -357,9 +397,11 @@ class WatchOrderDialog(MessageBoxBase):
         head.setContentsMargins(30, 24, 20, 14)
         words = QVBoxLayout()
         words.setSpacing(2)
-        words.addWidget(selectable(t.Elided(entry.get("title") or "Anime", 24, 800)))
-        self.lead = t.label("", 15, 400, t.MUTED)
-        words.addWidget(self.lead)
+        name = entry.get("title") or "Anime"
+        self.heading = t.label("", 24, 800) if following else t.Elided(name, 24, 800)
+        words.addWidget(self.heading if following else selectable(self.heading))
+        self.lead = t.label("", 15, 400, t.MUTED, wrap=bool(following))
+        words.addWidget(selectable(self.lead, name) if following else self.lead)
         head.addLayout(words, 1)
         self.close_button = ToolButton(icons.CLOSE)
         t.fluent_tool(self.close_button, level=0)
@@ -374,7 +416,52 @@ class WatchOrderDialog(MessageBoxBase):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         self.viewLayout.addWidget(self.scroll, 1)
+        if following:
+            self.viewLayout.addWidget(self._foot())
         self.look()
+
+    def _foot(self):
+        """What to do about the seasons before the one followed."""
+        self.foot = QWidget()
+        self.foot.setStyleSheet("background: transparent;")
+        row = QHBoxLayout(self.foot)
+        row.setContentsMargins(30, 14, 30, 22)
+        row.setSpacing(8)
+        row.addStretch(1)
+        self.keep_button = t.fluent_button(PushButton("Not now"), level=0)
+        self.keep_button.clicked.connect(self.reject)
+        self.seen_button = t.fluent_button(PushButton(""), level=2)
+        self.seen_button.clicked.connect(self._seen_them)
+        self.instead_button = t.fluent_button(PrimaryPushButton(""), "primary")
+        self.instead_button.clicked.connect(self._start_there)
+        for button in (self.keep_button, self.seen_button, self.instead_button):
+            row.addWidget(button)
+        self.foot.hide()
+        return self.foot
+
+    def _ask(self):
+        """The words and buttons for the seasons not watched, as they are now."""
+        seasons = [s for s in self.steps if any(wo.is_season(v[0]) for v in s["versions"])]
+        first = bool(self.missing) and self.missing[0] in seasons[0]["versions"]
+        heading, line = follow_words(self.entry.get("title") or "it", len(self.missing), first, self.action)
+        self.heading.setText(heading)
+        self.lead.setText(line)
+        self.seen_button.setText("I've watched it" if len(self.missing) == 1 else "I've watched them")
+        self.instead_button.setText(f"{DONE[self.action][2]} the "
+                                    f"{'first' if first else 'earlier'} season instead"
+                                    if self.missing else "Done")
+        for button in (self.keep_button, self.seen_button):
+            t.set_shown(button, bool(self.missing))
+        self.foot.show()
+
+    def _seen_them(self):
+        self.seen = [m for version in self.missing for m in version]
+        self.accept()
+
+    def _start_there(self):
+        if self.missing:
+            self.instead = self.missing[0][0]
+        self.accept()
 
     # ---- what is shown
     def _host(self):
@@ -415,10 +502,17 @@ class WatchOrderDialog(MessageBoxBase):
         nxt = wo.up_next(steps, said)
         done = sum(wo.seen_step(s, said) for s in steps)
         self.lead.setText(f"Watch order, {done} of {len(steps)} watched")
+        if self.following:
+            own = self._own_seasons(said) if self.action == "later" else None
+            self.missing = wo.skipped(steps, said, self.following, self.have, own)
+            start = self.missing[0][0]["id"] if self.missing else self.following
+            nxt = next((i for i, s in enumerate(steps) for v in s["versions"] for m in v if m["id"] == start), nxt)
+            self._ask()
         col = self._host()
         self.rows = []
         for i, step in enumerate(steps):
-            row = StepRow(i + 1, step, said, i == nxt)
+            row = StepRow(i + 1, step, said, i == nxt, following=self.following,
+                          tag=DONE[self.action][1])
             for line in row.lines:
                 line.act.connect(self._chose)
                 line.marked.connect(self._mark)
@@ -461,12 +555,32 @@ class WatchOrderDialog(MessageBoxBase):
                 if line.url == url:
                     line.set_cover(image)
 
-    # ---- what is done
-    def _mark(self, media, watched):
+    def _own_seasons(self, said):
+        """The address of the Library entry asked about. The other seasons it
+        lists can be ticked here too, as long as none of their episodes is."""
         from utils import watch_later as wl
-        wl.mark_seen_elsewhere(media["id"], watched)
-        self.show_steps(self.steps, wo.states(self.steps, wl.entries(), self.download_dir, self.running,
-                                              wl.seen_elsewhere()))
+        own = (wl.find(self.entry.get("url")) or {}).get("url")
+        for m in (m for s in self.steps for v in s["versions"] for m in v):
+            its = said[m["id"]]
+            if its["url"] != own or its["part"] is None or m["id"] == self.following:
+                continue
+            if its["state"] == wo.WATCHED and m["id"] in self._ticked:
+                its["mark"] = False
+            elif its["state"] == wo.GET and not its["seen"] and m.get("status") == "FINISHED":
+                its["mark"] = True
+        return own
+
+    # ---- what is done
+    def states(self):
+        """Where every step stands now."""
+        from utils import watch_later as wl
+        return wo.states(self.steps, wl.entries(), self.download_dir, self.running, wl.seen_elsewhere())
+
+    def _mark(self, media, watched):
+        mark_seen([media], self.states(), watched)
+        if watched:
+            self._ticked.add(media["id"])
+        self.show_steps(self.steps, self.states())
 
     def _chose(self, media, said):
         self.chosen = (media, said)
@@ -484,6 +598,19 @@ class WatchOrderDialog(MessageBoxBase):
         super().done(code)
 
 
+def mark_seen(entries, said, watched=True):
+    """Mark seasons, films or specials of an order as watched, or not after all:
+    their episodes in the Library when it lists them, else a mark of their own."""
+    from utils import watch_later as wl
+    own = wl.seen_elsewhere()
+    for m in entries:
+        its = said.get(m["id"]) or {}
+        # Taking back a mark of its own leaves what was watched in the Library.
+        if not watched and m["id"] in own or its.get("url") is None or its.get("part") is None \
+                or not wl.mark_season(its["url"], its["part"], m["id"], watched):
+            wl.mark_seen_elsewhere(m["id"], watched)
+
+
 _RUNNING = set()
 
 
@@ -499,7 +626,8 @@ def running_threads():
 
 
 def show_watch_order(window, entry):
-    """Open the window for a Library or Watchlist entry and do what was pressed."""
+    """Open the window for a Library, Watchlist or Anime news entry and do what
+    was pressed."""
     from ui.watch_later_tab import _download_dir
     dlg = WatchOrderDialog(entry, _download_dir(), window, running_ids(window))
     dlg.exec()

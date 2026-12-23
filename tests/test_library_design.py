@@ -148,6 +148,7 @@ class Words(unittest.TestCase):
         self.assertEqual("5 of 12 watched", progress_words({"parts": [{"profile": "X"}]}, 5, 12))
         self.assertEqual("Episodes not looked up yet", progress_words({}, 0, 0))
         self.assertEqual("12 episodes, not started", progress_words({"parts": [{}]}, 0, 12))
+        self.assertEqual("28 of 38 watched", progress_words({"parts": [{}, {}]}, 28, 38))    # ticked, none downloaded
         self.assertEqual("8 shows in D:\\Anime", WatchLaterWidget.lead_text(8, "D:\\Anime"))
         self.assertEqual("1 show", WatchLaterWidget.lead_text(1, ""))
 

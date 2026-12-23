@@ -392,6 +392,22 @@ class SearchHandOffTests(unittest.TestCase):
         self.assertTrue(any(p["step_paths"].values()))
         self.st.SiteLookupThread.assert_not_called()
 
+    def test_only_a_result_s_new_download_asks_about_earlier_seasons(self):
+        said = []
+        self.w.download_signal.connect(lambda *a: said.append(a))
+        self.w._pick(KAGUYA, "download", "c")
+        self.answer(True)
+        self.w._pick(KAGUYA, "download", "c")                              # it has the profile now
+        self.profiles.clear()
+        with mock.patch("core.anilist_search.result", return_value=KAGUYA):
+            self.w.download_anilist({})                                    # the watch order's or next season's button
+        self.answer(True)
+        name = "Kaguya-sama wa Kokurasetai"
+        self.assertEqual([(name, True), (name, False), (name, False)], said)
+        self.w._pick(KAGUYA, "download", "c")
+        self.w._load_season("Kaguya - Season 2", KAGUYA_EP.replace("-1", "-2"), 12)    # from a site page's list
+        self.assertEqual(("Kaguya - Season 2", False), said[-1])
+
     def test_download_opens_the_profile_it_already_has(self):
         self.profiles["Kaguya"] = {"url": KAGUYA_EP, "anilist_id": 101921, "step_paths": {}}
         with mock.patch.object(self.w, "_open_profile_for") as opened:
@@ -422,7 +438,12 @@ class SearchHandOffTests(unittest.TestCase):
         self.w._pick(KAGUYA, "follow", "cover")
         self.assertTrue(self.torrents.return_value.background)             # the results stay up
         self.answer(True)
-        self.site_found("Kaguya-sama", KAGUYA_SITE, "witanime.site", "", 0, 1)
+        from utils import config as cfg
+        with mock.patch.dict(cfg.app_settings, {"watchlist": []}):         # not followed anymore: it stays out
+            self.site_found("Kaguya-sama", KAGUYA_SITE, "witanime.site", "", 0, 1)
+            self.assertEqual(1, len(followed))
+        with mock.patch.dict(cfg.app_settings, {"watchlist": [{"url": KAGUYA["link"]}]}):
+            self.site_found("Kaguya-sama", KAGUYA_SITE, "witanime.site", "", 0, 1)
         self.assertEqual([("Kaguya-sama wa Kokurasetai", KAGUYA["link"], "anilist.co", "cover", ""),
                           ("Kaguya-sama", KAGUYA_SITE, "witanime.site", "cover", KAGUYA["link"])], followed)
 

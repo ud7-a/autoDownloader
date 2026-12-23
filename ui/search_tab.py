@@ -391,6 +391,15 @@ def kept_on_a_site(anilist_id, action):
     return any(anilist_of(e) == anilist_id and not anilist_id_of(e.get("url") or "") for e in entries)
 
 
+def still_kept(link, action):
+    """Is the show still followed ("follow") or in the Library (otherwise) by its
+    AniList page `link`? Its site can be found after it was taken out again."""
+    from utils import watch_later
+    from utils.config import get_watchlist
+    entries = get_watchlist() if action == "follow" else watch_later.entries()
+    return any((e.get("url") or "").rstrip("/") == link.rstrip("/") for e in entries)
+
+
 def pick_season(entries, names):
     """Of a site page's detected seasons, the one that is this AniList show: the
     only one, or the one whose label states the show's season (core/torrent.
@@ -2206,6 +2215,9 @@ class AnimeResultCard(QWidget):
 
 class AnimeSearchWidget(QWidget):
     profile_created_signal = pyqtSignal(str)   # new profile name -> Downloader selects it
+    # The same, after it: (profile name, made by Download on a result: a later
+    # season asks about the first one, ui/follow_start.py).
+    download_signal = pyqtSignal(str, bool)
     # (title, anime_url, domain, cover: QImage|path, AniList page it replaces or "") -> Watchlist.
     # The last: a show followed by its AniList page (no site had it) moves to
     # the site page it turned up on, rather than being followed twice.
@@ -2774,14 +2786,15 @@ class AnimeSearchWidget(QWidget):
         self.watch_later_signal.emit(title, href, self._site_domain, cover, "")
 
     # ---- a show picked from AniList ----
-    def _pick(self, result, action, cover):
+    def _pick(self, result, action, cover, asks=True):
         """Download ("download"), follow ("follow") or add to the Library
         ("later") a show picked from AniList. The torrents come first: seeded,
         the show is taken from them at once -- its torrent profile, or kept by
         its AniList page -- and its download site is looked up in the background
         as the backup (_attach_site). Not on torrent, its site page is found
         first, as before (_pick_on_sites). Download takes over the grid while it
-        looks; the other two keep the results up."""
+        looks; the other two keep the results up. asks: a download of a later
+        season may ask about the first one."""
         names = result.get("names") or [result["title"]]
         key = (result["link"], action)                 # its site lookup (_pick_on_sites)
         asking = (result["link"], action, "torrent first")
@@ -2790,6 +2803,7 @@ class AnimeSearchWidget(QWidget):
             return                          # the heart pressed twice: one lookup is enough
         title = result["title"]
         if action == "download":
+            self._asks = asks
             with config_lock:
                 existing = profile_for_anilist(sites_data, result.get("id"), names)
             if existing:
@@ -2817,11 +2831,26 @@ class AnimeSearchWidget(QWidget):
     def download_anilist(self, media):
         """Download the show AniList record `media` is, as Download on its result
         does: its profile opens in the Downloader (the next season of an anime
-        just finished, ui/next_season.py)."""
+        just finished, ui/next_season.py). It was chosen as the one to watch, so
+        nothing is asked about the seasons before it."""
         from core.anilist_search import result
         found = result(media)
         self.txt_query.setText(found["title"])
-        self._pick(found, "download", "")
+        self._pick(found, "download", "", asks=False)
+
+    def take_anilist(self, media, action, cover=""):
+        """Follow ("follow") or add to the Library ("later") the show AniList record
+        `media` is, as the buttons on its result do (the first season instead of
+        a later one, ui/follow_start.py)."""
+        from core.anilist_search import result
+        self._pick(result(media), action, cover)
+
+    def unmark_followed(self, anilist_id):
+        """A show was taken off the Watchlist or Anime news: empty its card's heart."""
+        from core.anilist_search import LINK
+        card = getattr(self, "_cards", {}).get(LINK.format(anilist_id))
+        if card is not None:
+            card.set_followed(False)
 
     def _torrent_first(self, result, action, cover, seeded, problem):
         if seeded:
@@ -2895,6 +2924,8 @@ class AnimeSearchWidget(QWidget):
                 if template:
                     give_site_to_torrent_profile(profile, template, domain, max_ep or None, first_ep)
                 return
+            if not still_kept(result["link"], action):
+                return                       # taken out meanwhile: it would come back
             signal = self.follow_signal if action == "follow" else self.watch_later_signal
             signal.emit(title, link, domain, cover, result["link"])
         th.found.connect(found)
@@ -3197,6 +3228,11 @@ class AnimeSearchWidget(QWidget):
             InfoBar.info("Opened Existing Profile", msg,
                          position=InfoBarPosition.TOP, duration=6000, parent=self.window())
         self.profile_created_signal.emit(name)
+        # Not a season picked from a site page's list, which shows them all (no
+        # AniList id: nobody knows which of the story's seasons it is).
+        with config_lock:
+            known = bool((sites_data.get(name) or {}).get("anilist_id"))
+        self.download_signal.emit(name, bool(created and known and getattr(self, "_asks", False)))
 
     def on_details_error(self, msg):
         friendly = friendly_browser_error(msg, self._site_domain)

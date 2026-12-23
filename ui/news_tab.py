@@ -861,6 +861,7 @@ class NewsItem(t.HoverRow):
     unfollow = pyqtSignal(str)             # url -- stop following (followed rows)
     unpin = pyqtSignal(str)                # url -- stop waiting for its next season
     anilist = pyqtSignal(str)              # url -- open the season on AniList
+    watch_order = pyqtSignal(str)          # url -- a coming season: the ones before it, to download
     menu_opened = pyqtSignal(object)       # the ⋯ menu, open: the page waits to rebuild rows
 
     def __init__(self, entry, record, also=(), parent=None, followed=False, pinned=False):
@@ -889,8 +890,14 @@ class NewsItem(t.HoverRow):
             f"Matched to {match} on AniList" if match else "",
             ("Also in your Library: " + ", ".join(e.get("title", "") for e in also)) if also else "",
         ) if line]
-        if self.extra:
-            self.setToolTip("\n".join(self.extra))
+        tip = list(self.extra)
+        if self.kind == news.COMING:
+            # Clicked anywhere but its menu: what there is to watch before it.
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.clicked.connect(lambda: self.watch_order.emit(self.url))
+            tip.append("Click for its watch order")
+        if tip:
+            self.setToolTip("\n".join(tip))
 
     def _new_tag(self, px=13):
         """"New" for news from the last 7 days (the New filter's rows), or None:
@@ -916,6 +923,8 @@ class NewsItem(t.HoverRow):
         """The ⋯ menu: (icon, text, signal). A followed anime was picked on
         AniList itself, so it has no match to fix."""
         out = []
+        if self.kind == news.COMING:
+            out.append((icons.Regular.ORDER, "Watch order", self.watch_order))
         if self.site:
             out.append((icons.Regular.LINK, "Open on AniList", self.anilist))
         if not self.lead_followed:
@@ -1658,6 +1667,9 @@ class NewsWidget(QWidget):
         item.find.connect(self.find_in_search)
         item.unfollow.connect(self.unfollow)
         item.unpin.connect(self.unpin)
+        # Queued, so once the click is over: a check ending while the window is
+        # open rebuilds the page, and the item clicked with it.
+        item.watch_order.connect(self.show_watch_order, Qt.ConnectionType.QueuedConnection)
         item.menu_opened.connect(self._menu_opened)
         self._rows.append(item)
         return item
@@ -1861,6 +1873,16 @@ class NewsWidget(QWidget):
         else:
             InfoBar.info("Anime news", "Checked. Nothing new since last time.",
                          position=InfoBarPosition.TOP, duration=4000, parent=self)
+
+    def show_watch_order(self, url):
+        """A coming season was clicked: the story's order, with Download on the
+        seasons before it (ui/watch_order.py)."""
+        from ui.watch_order import show_watch_order
+        item = next((r for r in self._rows if r.url == url), None)
+        if item is not None:
+            # The coming season's own id: a Library entry's is the season it holds.
+            show_watch_order(self.window(), {"url": url, "title": item.entry.get("title"),
+                                             "anilist_id": item.state.get("anilist_id")})
 
     def find_in_search(self, url):
         """Search the show's own site for it, without season words: the site lists

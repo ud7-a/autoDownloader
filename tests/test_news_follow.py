@@ -99,7 +99,7 @@ class FollowTabTests(TabBase):
         followed_row = w._rows[0]
         labels = [lbl.text() for lbl in followed_row.findChildren(type(w.lead))]
         self.assertNotIn("Following", labels)          # Shelves: no tag; its menu says so
-        self.assertEqual(["Open on AniList", "Check this show", "Stop following"],
+        self.assertEqual(["Watch order", "Open on AniList", "Check this show", "Stop following"],
                          [t for _i, t, _s in followed_row.actions()])
         self.assertEqual(["Open on AniList", "Not the right anime?", "Check this show"],
                          [t for _i, t, _s in w._rows[1].actions()])

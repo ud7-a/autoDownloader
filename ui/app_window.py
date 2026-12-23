@@ -1111,6 +1111,17 @@ class AppWindow(FluentWindow):
             self.manager_interface.refresh_combo()
         self.switchTo(self.downloader_interface)
 
+    def on_search_download(self, name, asks):
+        """Download on a Search result opened profile `name`. A later season, made
+        just now (`asks`): start from the first one? (ui/follow_start.py)"""
+        from core.anilist_search import LINK
+        from utils.config import config_lock, sites_data
+        with config_lock:
+            aid = (sites_data.get(name) or {}).get("anilist_id")
+        link = LINK.format(aid) if aid else ""
+        if not self.follow_start.took_over("download", link) and asks:
+            self.follow_start.look({"title": name, "url": link, "anilist_id": aid}, "download")
+
     def _link_anilist(self, then_check=False):
         """Tie shows kept by their site alone to AniList (ui/watchlist_tab.
         AniListLinkThread), then -- `then_check` -- check today's Watchlist.
@@ -1245,12 +1256,29 @@ class AppWindow(FluentWindow):
         # A Search result was saved for later -> add it (no profile) and show it.
         # `replaces`: the AniList page it was kept under when no site had it.
         self.switchTo(self.watch_later_interface)
-        self.watch_later_interface.add(title, url, domain, cover, replaces)
+        added = self.watch_later_interface.add(title, url, domain, cover, replaces)
+        # A later season: start from the first one? (ui/follow_start.py)
+        if not self.follow_start.took_over("later", url, replaces) and added:
+            self.follow_start.look(added, "later")
 
     def on_follow_anime(self, title, url, domain, cover, replaces=""):
-        # A Search result was followed -> add to the Watchlist and jump there.
-        self.watchlist_interface.follow(title, url, domain, cover, replaces)
+        # A Search result was followed -> add to the Watchlist and jump there. A
+        # later season: start from the first one? (ui/follow_start.py)
+        out = self.follow_start.episodes_waiting(url, replaces)
+        added = self.watchlist_interface.follow(title, url, domain, cover, replaces, from_start=out)
         self.switchTo(self.watchlist_interface)
+        if out is not None:
+            self.follow_start.took_over("follow", url, replaces)
+        elif added:
+            self.follow_start.look(added)
+
+    def _follow_in_news(self, media, image=None):
+        """Search's megaphone: the show goes to Anime news. A later season asks
+        about the first one, as on the Watchlist."""
+        entry = self.news_interface.follow(media, image)
+        if entry:
+            self.follow_start.look(dict(entry, anilist_id=media["id"]))
+        return entry
 
     def on_watch_download_new(self, title, template, domain, max_ep, episodes_str, prefer=None):
         # Download the new episodes directly -- no saved/duplicate profile is
@@ -1643,9 +1671,12 @@ class AppWindow(FluentWindow):
         self.search_interface.watch_later_signal.connect(self.on_watch_later_add)
 
         # Watchlist wiring: follow from Search, and download-new -> Downloader.
+        from ui.follow_start import FollowStart
+        self.follow_start = FollowStart(self)
         self.search_interface.follow_signal.connect(self.on_follow_anime)
+        self.search_interface.download_signal.connect(self.on_search_download)
         # A coming season's show, followed from Search's browse: Anime news keeps it.
-        self.search_interface.news_follow = self.news_interface.follow
+        self.search_interface.news_follow = self._follow_in_news
         self.search_interface.news_tracked = self.news_interface.tracked_ids
         # Search opens on this season's anime: fetched ahead, so it opens from disk.
         self._later(self.SEARCH_WARM_DELAY_MS, self.search_interface.warm_browse)

@@ -667,7 +667,8 @@ def cloud_sync_watchlist(_allow_recovery: bool = True) -> tuple[bool, str]:
         "url": w.get("url", ""),
         "title": w.get("title", ""),
         "release_day": w.get("release_day", ""),
-        "seen_max": int(w.get("seen_max") or 0)
+        # Followed from its first episode on: what was out already isn't news.
+        "seen_max": max(int(w.get("seen_max") or 0), int(w.get("notified_max") or 0) if w.get("from_start") else 0)
     } for w in watchlist if w.get("url") and not _app_checks_only(w["url"])]
     sync_endpoint = f"{s_url}/v1/subscribers/{sub_id}/watchlist"
     payload = json.dumps({"items": items}).encode("utf-8")

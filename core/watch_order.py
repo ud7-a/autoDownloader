@@ -317,6 +317,36 @@ def seen_step(step, said):
     return any(all(said[m["id"]]["state"] == WATCHED for m in v) for v in step["versions"])
 
 
+def is_season(m):
+    """A season of the story, and not a film, a special or a one-episode ONA."""
+    return m.get("format") in SERIES and m.get("episodes") != 1
+
+
+def skipped(steps_, said, anilist_id, have=(), own=None):
+    """The seasons before this one that weren't watched, the first to watch first:
+    [[entry, ...]], one version of each. [] when there are none, when AniList's
+    order doesn't have it, or when the user is on an earlier season already: in
+    the Library, begun, downloading, or in `have` (AniList ids followed or in the
+    Downloader). own: the Library entry this season was just added as, which lists
+    the earlier ones too without saying they were wanted. It stops at the last season watched: the ones before that were
+    seen somewhere else, most likely (as up_next). Films don't count."""
+    at = next((n for n, s in enumerate(steps_) for v in s["versions"] for m in v if m["id"] == anilist_id), 0)
+    out = []
+    for s in reversed(steps_[:at]):
+        version = next((v for v in s["versions"] if is_season(v[0]) and is_out(v[0])), None)
+        if version is None:
+            continue
+        if seen_step(s, said):
+            break
+        for m in (m for v in s["versions"] for m in v):
+            its = said[m["id"]]
+            if (its["state"] not in (GET, NOT_OUT) or its["url"] and its["url"] != own or its["seen"]
+                    or m["id"] in have):
+                return []
+        out.insert(0, version)
+    return out
+
+
 def up_next(steps_, said):
     """The index of the step to watch next, or None: the first one not watched
     after the last that was started. Someone on season 3 watched the first two

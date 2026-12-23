@@ -437,7 +437,14 @@ def set_parts(url, detected):
         if e is None:
             return False
         from core.anilist_search import anilist_of
+        before = {p.get("anilist_id") for p in e.get("parts") or []}
         e["parts"] = merge_parts(e.get("parts"), detected, anilist_of(e))
+        # A season marked as watched in a Watch order, listed here for the first time.
+        kept = data.get("seen_elsewhere")
+        seen = set(kept if isinstance(kept, list) else ()) - before
+        for p in e["parts"]:
+            if p.get("anilist_id") in seen and not p.get("watched") and not p.get("progress"):
+                _mark_watched(p, _total_eps(p))
         e["parts_checked_at"] = time.time()        # when the episode list was read (airing_due)
         _absorb_duplicates(data, e)
         _save(data)
@@ -1165,6 +1172,28 @@ def mark_seen_elsewhere(anilist_id, seen=True):
         ids = {i for i in kept if isinstance(i, int)} if isinstance(kept, list) else set()
         data["seen_elsewhere"] = sorted(ids | {int(anilist_id)} if seen else ids - {int(anilist_id)})
         _save(data)
+
+
+def mark_season(url, part_index, anilist_id, seen=True):
+    """A season of this entry was watched before the app, or somewhere else (or
+    wasn't after all): every episode ticked, or none. The entry stays on the
+    list it is on -- it wasn't watched now. The season is found by its AniList
+    id, or by its place when the site's page gave it none."""
+    with _lock:
+        data = _load()
+        e = _find(data, url)
+        if e is None:
+            return False
+        parts = e.get("parts") or []
+        part = next((p for p in parts if p.get("anilist_id") == anilist_id), None) or _part_of(e, part_index)
+        if part is None:
+            return False
+        if seen:
+            _mark_watched(part, _total_eps(part))
+        else:
+            part["watched"] = []
+        _save(data)
+        return True
 
 
 def _part_of(e, part_index, ident=None):

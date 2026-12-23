@@ -691,7 +691,7 @@ def progress_words(entry, watched, total, film=None):
         return film_words(film)
     if not entry.get("parts"):
         return "Episodes not looked up yet"
-    if not any(p.get("profile") for p in entry["parts"]):
+    if not watched and not any(p.get("profile") for p in entry["parts"]):
         return f"{total} episodes, not started" if total else "Not started"
     return f"{watched} of {total or '?'} watched"
 
@@ -1631,6 +1631,7 @@ class WatchLaterWidget(QWidget):
     def add(self, title, url, domain, cover="", replaces=""):
         """Called from Search. Never creates a profile; looks the episodes up in the
         background so the episode list is ready when the anime is opened.
+        Returns the new entry, or None when the show was in the Library already.
         `replaces`: the show's AniList page. Kept under it (no site had the show),
         that entry moves to this site page instead of a second one."""
         from ui.watchlist_tab import _persist_cover, display_title
@@ -1672,6 +1673,7 @@ class WatchLaterWidget(QWidget):
             except Exception:
                 pass
         self._detect(url)
+        return wl.find(url)
 
     def _detect(self, url, then=None, after=None):
         """Look up the anime's seasons/episodes; `then(entry)` runs on success,

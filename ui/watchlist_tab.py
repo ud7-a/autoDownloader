@@ -490,7 +490,7 @@ class WatchlistCheckThread(QThread):
         seen = w.get("seen_max")
         first_time = seen is None
         new_count = 0 if first_time else max(0, latest - int(seen))
-        add(new_count)
+        add(0 if waiting_from_start(w) else new_count)
         # Its AniList page is its episode link: what "Download new" hands over.
         self.entry_done.emit(url, latest, new_count, url, first_time, latest)
         return None
@@ -502,7 +502,7 @@ class WatchlistCheckThread(QThread):
         seen = w.get("seen_max")
         first_time = seen is None
         new_count = 0 if first_time else max(0, latest - int(seen))
-        add(new_count)
+        add(0 if waiting_from_start(w) else new_count)
         self.entry_done.emit(url, latest, new_count, w.get("latest_template") or "", first_time,
                              int(w.get("site_max") or 0))
 
@@ -625,7 +625,7 @@ class WatchlistCheckThread(QThread):
             seen = w.get("seen_max")
             first_time = seen is None
             new_count = 0 if first_time else max(0, latest_max - int(seen))
-            add(new_count)
+            add(0 if waiting_from_start(w) else new_count)
             self.entry_done.emit(url, latest_max, new_count, template, first_time, site_max)
 
         try:
@@ -856,6 +856,13 @@ class CloudSettingsDialog(MessageBoxBase):
 COVER_W, COVER_H = 60, 84       # a row's poster, as Anime news
 
 
+def waiting_from_start(entry):
+    """Followed from its first episode on (a first season taken instead of a
+    later one, ui/follow_start.py) and not checked yet: what its first check
+    finds is there to download, and isn't news."""
+    return bool(entry.get("from_start")) and not entry.get("checked")
+
+
 def status_words(entry):
     """(words, colour) under a followed anime's name (design A's Watchlist):
     "2 new episodes, up to episode 12" in amber (waiting for you to download\n    them, as the Library says it), "Up to date, episode 10"."""
@@ -866,6 +873,9 @@ def status_words(entry):
     site = entry.get("site_max")
     where = ", on torrent" if (site is not None and int(latest or 0) > int(site)
                                and not is_torrent_only(entry)) else ""
+    if entry.get("from_start") and new_count and entry.get("finished"):
+        n = f"{new_count} episode{'s' if new_count != 1 else ''}"
+        return (f"{n} left to download, up to episode {latest}" if seen else f"{n} to download"), t.AMBER
     if new_count > 1:
         return f"{new_count} new episodes, up to episode {latest}{where}", t.AMBER
     if new_count == 1:
@@ -1000,6 +1010,8 @@ class WatchCard(t.HoverRow):
         # New episodes with no link to fetch them from (a site page with none
         # yet) get Check: Download new there only said "Nothing New".
         self.btn_download.setEnabled(can)
+        self.btn_download.setText("Download all" if entry.get("from_start") and entry.get("finished")
+                                  else "Download new")
         self.btn_download.setVisible(can)
         self.btn_check.setVisible(not can)
         # With a single new episode there is nothing to choose between.
@@ -1201,8 +1213,11 @@ class WatchlistWidget(QWidget):
         self._groups["rest"][0].setText("Up to date" if counts["new"] else "Following")
 
 
-    def follow(self, title, url, domain, cover="", replaces=""):
+    def follow(self, title, url, domain, cover="", replaces="", from_start=None):
         """Add an anime to the watchlist (called from Search) and check it once.
+        Returns its entry when it wasn't followed yet, else None.
+        `from_start`: how many episodes are out, for a show to be watched from
+        the first one: they are there to download, not taken as seen.
         `replaces`: the show's AniList page. Followed under it (no site had the
         show), that entry moves to this site page instead of a second one."""
         from core.anilist_search import anilist_id_of, anilist_of
@@ -1229,6 +1244,9 @@ class WatchlistWidget(QWidget):
                  "latest_template": "", "new_count": 0, "checked": 0}
         if aid and not anilist_id_of(url):
             entry["anilist_id"] = aid             # picked on AniList: checked there first
+        if from_start is not None:
+            # notified_max: they came out long ago, so none is announced on Discord.
+            entry.update(seen_max=0, notified_max=int(from_start or 0), from_start=True)
         added = existing is None and add_watch(entry)
         self.refresh_cards()
         if added:
@@ -1236,6 +1254,7 @@ class WatchlistWidget(QWidget):
                             position=InfoBarPosition.TOP, duration=3000, parent=self.window())
             self._start_check([w for w in get_watchlist() if w.get("url") == url])
             self.refresh_schedule()   # a new follow has no release day yet
+            return entry
         else:
             # Following again is how a lost poster comes back: the file can go
             # missing (three restored entries pointed at covers that no longer
@@ -1348,6 +1367,8 @@ class WatchlistWidget(QWidget):
                   "site_max": latest_max if site_max is None else site_max}
         if first_time:
             fields["seen_max"] = latest_max
+        elif waiting_from_start(next((w for w in get_watchlist() if w.get("url") == url), {})):
+            fields["notified_max"] = latest_max
         fields.update(latest_found_on(url, latest_max))
         update_watch(url, **fields)
         # Already on disk (downloaded from the Downloader): not new.
