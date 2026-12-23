@@ -106,11 +106,11 @@ class MpvnetTests(unittest.TestCase):
         self.assertEqual(["anime", "anime-large", "series"], list(profiles))
         # Soft Restore UL (no over-sharpened outlines), no Thin, no SSimDownscaler
         # -- and no KrigBilateral: it painted colour fringes beside black line art.
-        # The de-halo comes last, so it also removes the upscaler's own fringe
-        # (Frieren 11.16 -> 10.85). Upscale VL, not UL: the same sharpness, and
+        # The de-halo comes first: it moves the shifted red and blue pictures back on
+        # the source frame, before Restore and Upscale sharpen the edges. Upscale VL, not UL: the same sharpness, and
         # UL (40 ms) dropped frames even with audio sync.
-        self.assertEqual(["Anime4K_Clamp_Highlights", "Anime4K_Restore_CNN_Soft_UL",
-                          "Anime4K_Upscale_CNN_x2_VL", "Anime_Chroma_Dehalo"], profiles["anime"])
+        self.assertEqual(["Anime_Chroma_Dehalo", "Anime4K_Clamp_Highlights", "Anime4K_Restore_CNN_Soft_UL",
+                          "Anime4K_Upscale_CNN_x2_VL"], profiles["anime"])
         # 4K on a 1440p screen: Restore (no //!WHEN) ran on the 4K frame, 85 ms.
         self.assertEqual(["Anime_Chroma_Dehalo"], profiles["anime-large"])
         # Nothing shipped that no profile loads (shaders_applied checks them all).

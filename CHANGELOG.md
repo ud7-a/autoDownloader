@@ -88,6 +88,17 @@ See [the release guide](docs/RELEASING.md).
   website: no torrent was found").
 - After a switch, the count covers the whole download, not only the website's part.
 
+### 🎨 Red and cyan edges beside lines are gone
+<!-- app: The anime picture profile now lines up shifted colours, so red and cyan edges beside outlines disappear. Re-apply the shaders to get it. -->
+<!-- also: Subtitles and playback: Red and cyan edges beside outlines are gone in anime. -->
+- In some anime the red and blue parts of the picture sit slightly off the green
+  one, which leaves red and cyan edges beside every line. **Colour de-halo** now
+  measures how far off they are and moves them back. Before, it only muted the
+  colours, and most of the edges stayed.
+- Lines get a little sharper with it, and shows without the problem are left as
+  they are. 4K episodes improve less than 1080p ones.
+- Re-apply the shaders in **Video Player → Picture quality** to get it.
+
 ### 🔧 Small fixes
 <!-- app: Clearer seeder numbers, and no leftover temporary files. -->
 - This window is six pages at most: the main features with a picture, then a short
