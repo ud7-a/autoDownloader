@@ -5,7 +5,12 @@ GitHub release page.
 
 Add new entries under **Unreleased**. Under each `###` heading, an
 `<!-- app: ... -->` line is the short version the app's "What's new" window shows
-(hidden on the release page). The manually dispatched Release workflow
+(hidden on the release page). Two more hidden lines say where the window has it:
+`<!-- page: 1 Title -->` gives a main feature its own page (the number is its
+place; it also needs a `<!-- picture: name.jpg -->`, 1350 x 450, from
+`assets/whats_new`), and `<!-- also: Group: One short line. -->` puts a line on the
+last page. At most five pages and twelve lines are shown; a feature with neither is
+in the window's full notes. The manually dispatched Release workflow
 stamps that section with the release version. For a manual tag release, run
 `python tools/release_notes.py --stamp X.Y.Z` before committing and tagging.
 See [the release guide](docs/RELEASING.md).
@@ -13,7 +18,9 @@ See [the release guide](docs/RELEASING.md).
 ## Unreleased
 
 ### 🎬 Watch order, with films and specials
-<!-- app: A show's "…" menu has Watch order: its seasons, films and specials in the order to watch them. -->
+<!-- app: See where seasons, films and specials fit into the story. -->
+<!-- page: 3 Find the right watch order -->
+<!-- picture: watch-order.jpg -->
 - **Watch order** in a show's "…" menu, in the Library and the Watchlist, lists
   its seasons, films and specials in order. Each has its button: Watch,
   Continue or Download.
@@ -41,6 +48,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🧾 Failed downloads say why, and your data is backed up
 <!-- app: The Library's history says why a download failed, and Settings > Help can restore your data from the last 7 days. -->
+<!-- also: Downloads: Failed downloads say why, and Settings can restore your data from the last 7 days. -->
 - The Library's history says why an episode failed ("No torrent was
   found", "the torrent stopped at 43%"), not only how many did.
 - Episodes you cancelled one by one are kept as cancelled, not failed. Older
@@ -56,6 +64,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🎧 Subtitles in time with the sound
 <!-- app: Arabic subtitles from another release are matched to the episode's own sound, and the Library can fix the timing of ones you have. -->
+<!-- also: Subtitles and playback: Fix the timing of Arabic subtitles from the Library. -->
 - Arabic subtitles made for another release are compared with the episode's
   sound and moved into place, also when that release was cut differently halfway.
 - An episode without English subtitles to compare with can now get Arabic ones
@@ -81,6 +90,10 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🔧 Small fixes
 <!-- app: Clearer seeder numbers, and no leftover temporary files. -->
+- This window is six pages at most: the main features with a picture, then a short
+  list of the rest. "View all release notes" on the last page shows everything.
+- In Anime news, the date is right under a name again: at some window widths, one
+  to two lines were left empty between them.
 - A torrent says "connected to 6" instead of "6 seeders": it is how many of
   the release's seeders the download uses right now, not how many there are.
 - Folders left in Windows' temporary files, when the app closed while reading an
@@ -98,6 +111,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### ⭐ Ratings in Top anime
 <!-- app: Each show in Search's Top anime tab now has its AniList rating. -->
+<!-- also: Library and Search: Top anime shows each show's rating. -->
 - Search > Top anime shows each show's AniList rating under its name, out of ten.
 
 ### 📰 Whole posters and names in Anime news
@@ -111,6 +125,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🌐 Website downloads, redesigned
 <!-- app: Website profiles is now Website downloads: your shows on the left, and one list of servers for all the shows on a website. -->
+<!-- also: Downloads: Website downloads are easier to manage: your shows on the left, one list of servers for each website. -->
 - Settings > Websites opens a new page in place of Website profiles: your shows,
   grouped by website, and next to them the chosen show's address and the servers
   its episodes can be downloaded from.
@@ -148,7 +163,9 @@ See [the release guide](docs/RELEASING.md).
   down. A show it never told about is only downloaded by hand until it answers.
 
 ### 📥 A download queue, and the app stays usable
-<!-- app: Queue downloads behind the running one, and use every page of the app while it downloads. -->
+<!-- app: Add more episodes while a download is running, and keep using the app. -->
+<!-- page: 2 Queue your downloads -->
+<!-- picture: queue.jpg -->
 - The sidebar no longer locks while a download runs. Search, the Library, the
   Watchlist and the rest work as usual, and the download goes on.
 - Pressing Start during a download asks: add it to the queue, or stop the
@@ -179,6 +196,7 @@ See [the release guide](docs/RELEASING.md).
   app's browser can't be opened, until the download is done.
 ### 📅 Search shows the seasons before you type
 <!-- app: Before you type, Search shows this season's anime, two seasons before and after it, and the top anime of all time. -->
+<!-- also: Library and Search: Browse this season's anime, and the ones around it, before you type. -->
 - Search no longer opens on an empty page. Before you type, it shows the
   anime airing this season, most watched first. Tabs switch to the two
   seasons before it, the two coming after it, and the top anime of all time.
@@ -204,6 +222,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### ✏️ Sharper icons
 <!-- app: The sidebar's and the poster buttons' icons are bolder and sharper, and the open page's icon is filled in your accent colour. -->
+<!-- also: Appearance: Sharper icons, text that is easier to read, and the same layout on every page. -->
 - The sidebar and the app's icon buttons use new, bolder icons. Their thicker
   lines stay crisp at 125 % and 150 % display scaling, where the old thin
   lines went grey and soft.
@@ -226,6 +245,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🎯 The release picker recommends the right show, and a faster one
 <!-- app: No more look-alike shows among the releases, and the recommended one downloads faster. -->
+<!-- also: Downloads: The release picker recommends faster downloads, and only of the anime you chose. -->
 - Releases of another show with a similar name are left out: Monster's list had
   Re:Monster, a 2026 series and a 2017 one, and recommended Re:Monster.
 - A release with Arabic subtitles that few people share is no longer recommended
@@ -303,7 +323,9 @@ See [the release guide](docs/RELEASING.md).
   message says "From another release of the episode".
 
 ### 📰 Anime news, redesigned as shelves
-<!-- app: Anime news shows airing seasons as cards, coming seasons as a shelf of posters sorted by start date, and the rest as short lists. -->
+<!-- app: See what's airing now, and browse upcoming seasons by release date. -->
+<!-- page: 5 Anime news, redesigned -->
+<!-- picture: anime-news.jpg -->
 - **Airing now** is a row of cards: the poster, the next episode and its
   date, and **Find to download** / **Find in Search**.
 - **New season coming** is a sideways shelf of posters with the start date
@@ -333,6 +355,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🖼️ New: preview frames on mpv.net's seek bar
 <!-- app: Hover over mpv.net's seek bar to see a preview of that moment. Arabic subtitle files in the old Windows encoding now show correctly. -->
+<!-- also: Subtitles and playback: Hover over the player's seek bar to see a preview of that moment. -->
 <!-- picture: seek-preview.jpg -->
 - Hover the mouse over **mpv.net**'s seek bar and a small preview of that
   moment appears above it, with the chapter's name. The app installs it with
@@ -342,7 +365,8 @@ See [the release guide](docs/RELEASING.md).
   UTF-8 now show as Arabic. mpv used to read short ones as Cyrillic letters.
 
 ### ⏭️ New: openings on the seek bar, and Play next episode
-<!-- app: The opening and ending are marked on mpv.net's seek bar. As the ending starts, "Play next episode" shows: K plays it. -->
+<!-- app: See openings and endings on the seek bar, and start the next episode when the ending begins. -->
+<!-- page: 4 Skip openings and play the next episode -->
 <!-- picture: play-next.jpg -->
 - An episode's opening and ending show as marks on **mpv.net**'s seek bar, and
   hovering over them says **Opening** or **Ending** over the preview. A
@@ -369,7 +393,8 @@ See [the release guide](docs/RELEASING.md).
   **Websites**, or with **Create Profile** in the Downloader.
 
 ### 🧲 New: download from torrents, with Arabic subtitles
-<!-- app: The Downloader can now take episodes from Nyaa torrents, with Arabic subtitles: Crunchyroll's own when the release has them. -->
+<!-- app: Download episodes from torrents. If Arabic subtitles are missing, the app looks for them in other releases and can translate them if needed. -->
+<!-- page: 1 Download from torrents -->
 <!-- picture: torrent-releases.jpg -->
 - **Torrent first, the website as a backup:** episodes come from a torrent
   when there is one, and from the profile's website for any episode no
@@ -466,6 +491,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### 🔤 New: your own subtitle style
 <!-- app: Pick the font, size and look of English and Arabic subtitles in Video Player, with a preview. -->
+<!-- also: Subtitles and playback: Choose the font, size and look of your subtitles. -->
 <!-- picture: subtitle-style.jpg -->
 - **Video Player → Subtitles & audio:** pick any font installed on your PC
   (each one shown in its own letters, with an Arabic sample when it has
@@ -478,6 +504,7 @@ See [the release guide](docs/RELEASING.md).
 
 ### ⏩ New: the next season, when you finish one
 <!-- app: Finish a season and the app offers the next one when it's out, or keeps the anime at the top of Anime news until it is. -->
+<!-- also: Library and Search: Finish a season and the app offers the next one. -->
 - When you watch the last episode of a season in your **Library**, the app
   looks for the next season on AniList, a few seconds after you close
   mpv.net, whichever tab is open.

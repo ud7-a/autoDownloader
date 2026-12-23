@@ -350,6 +350,24 @@ class ShelvesTests(TabBase):
                 shelf.page(1)
             shelf._first = 0
 
+    def test_a_wider_card_gives_the_name_back_its_extra_line(self):
+        # A QLabel never asks for less than the height it was given: names that
+        # needed three lines in a narrow card kept the third, empty, in a wide one.
+        from ui.news_tab import ComingTile
+
+        def tile():
+            made = ComingTile({"url": "x", "title": "Mushoku Tensei: Jobless Reincarnation Season 3"},
+                              {"state": self.state("coming", when="2027")})
+            self.addCleanup(made.deleteLater)
+            return made
+        first, again = tile(), tile()
+        again.fit(90)
+        self.assertGreater(again.title.height(), 40)
+        first.fit(400)
+        again.fit(400)
+        self.assertLess(again.title.height(), 40)                     # one line there
+        self.assertEqual(first.title.height(), again.title.height())
+
     def test_a_long_name_is_shown_in_full(self):
         from ui.news_tab import ComingTile
         name = "The World's Finest Assassin Gets Reincarnated in Another World as an Aristocrat"

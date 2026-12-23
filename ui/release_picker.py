@@ -249,7 +249,7 @@ class ReleasePickerDialog(MessageBoxBase):
         else:
             title = f"Choose a release for {'the film' if self.film else f'Ep {ep}'}"
             text = (f"{show}." if self.film else f"{show}. The next episodes come from the same group, in the same quality"
-                    + ("; any no torrent has come from the website." if website_backup else "."))
+                    + ("; episodes without a torrent come from the website." if website_backup else "."))
         self.title = SubtitleLabel(title)
         self.viewLayout.addWidget(self.title)
         self.hint = hint = BodyLabel(text)
@@ -398,6 +398,7 @@ class ReleasePickerDialog(MessageBoxBase):
                 label = QLabel(heading)
                 label.setStyleSheet("font-size: 13px; font-weight: 600; color: #d6d6d6; background: transparent;"
                                     f" margin-top: {0 if heading == 'Recommended' else 8}px;")
+                label.setIndent(0)              # a label with a margin gets one: 5 px off the other
                 self.list_layout.addWidget(label)
             for r in group:
                 row = ReleaseRow(r, self.list, lender, speed, self.several)

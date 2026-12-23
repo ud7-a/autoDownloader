@@ -137,27 +137,24 @@ class ChangelogTextEdgeTests(unittest.TestCase):
 
 
 class PageEdgeTests(Qt):
-    def page(self, feature, several=False):
-        from ui.whats_new import FeaturePage
-        p = FeaturePage("5.2.0", "2026-11-03", feature, several)
-        self.addCleanup(p.deleteLater)
-        return p
-
     def test_a_new_feature_without_a_name(self):
-        p = self.page({"title": "New:", "summary": "s", "points": ["p"]})
-        self.assertEqual("New feature", p.title.text())
+        from utils import changelog
+        feats = changelog.features("### ✨ New:\n<!-- picture: x.jpg -->\n- It does this.\n")
+        pages, groups = changelog.tour([("5.2.0", "", feats)], bool)
+        self.assertEqual(([], [("", ["It does this."])]), (pages, groups))   # no title: a line
 
-    def test_a_feature_with_no_title_no_points_no_target(self):
-        p = self.page({"title": "", "summary": "", "points": []})
-        self.assertEqual("Other changes", p.title.text())
-        self.assertIsNone(p.details_button)
-        self.assertIsNone(p.details)
+    def test_no_target_no_button(self):
+        from ui.whats_new import FeaturePage
+        p = FeaturePage({"title": "X", "summary": 'See <a href="https://x.org">this</a>.', "picture": ""})
+        self.addCleanup(p.deleteLater)
         self.assertIsNone(p.button)
-
-    def test_summary_links_open_outside_and_markup_stays_text(self):
-        p = self.page({"title": "X", "summary": 'See <a href="https://x.org">this</a>.', "points": []})
         self.assertTrue(p.summary.openExternalLinks())
-        self.assertEqual("X", self.page({"title": "x", "summary": "", "points": []}).title.text())
+
+    def test_nothing_to_list_still_leads_to_the_notes(self):
+        dlg = self.dialog([("5.2.0", "", [{"title": "", "summary": "", "points": ["p"]}])])
+        self.assertEqual("What's new in 5.2.0", dlg.pages[0].title.text())
+        dlg.notes_button.click()
+        self.assertIn(">p</li>", dlg.notes.texts[0].text())
 
     def test_a_long_date_that_isnt_one(self):
         from ui.whats_new import _long_date
@@ -169,19 +166,24 @@ class PageEdgeTests(Qt):
 
 class DialogEdgeTests(Qt):
     def many(self, n):
-        feats = [{"title": f"Feature {i}", "summary": "s", "points": ["p"], "emoji": ""} for i in range(n)]
+        feats = [{"title": f"Feature {i}", "summary": "s", "points": ["p"], "picture": "x.jpg"} for i in range(n)]
         return [("5.2.0", "2026-11-03", feats)]
 
-    def test_many_pages(self):
-        dlg = self.dialog(self.many(12))
-        self.assertEqual(12, len(dlg.pages))
-        self.assertEqual("1 of 12", dlg.counter.text())
+    def test_never_more_than_six_pages(self):
+        dlg = self.dialog(self.many(40))
+        self.assertEqual((6, "1 of 6", 12), (len(dlg.pages), dlg.counter.text(), len(dlg.pages[-1].lines)))
         dlg.go(-5)
         self.assertEqual(0, dlg.current)
         dlg.go(500)
-        self.assertEqual((11, "Got it", "12 of 12"), (dlg.current, dlg.yesButton.text(), dlg.counter.text()))
-        dlg.go(11)                                                     # the same page: nothing
-        self.assertEqual(11, dlg.stack.currentIndex())
+        self.assertEqual((5, "Done", "6 of 6"), (dlg.current, dlg.yesButton.text(), dlg.counter.text()))
+        dlg.go(5)                                                      # the same page: nothing
+        self.assertEqual(5, dlg.stack.currentIndex())
+
+    def test_a_last_page_with_a_feature_has_the_notes_button(self):
+        dlg = self.dialog(self.many(1))
+        self.assertEqual((1, ""), (len(dlg.pages), dlg.counter.text()))
+        dlg.notes_button.click()
+        self.assertEqual("Back", dlg.notes.back_button.text())
 
     def test_other_keys_still_reach_the_dialog(self):
         from PyQt6.QtCore import QEvent, Qt as Q
@@ -200,8 +202,8 @@ class DialogEdgeTests(Qt):
         vs = [("5.2.0", "", [{"title": "A", "summary": "a", "points": []}]),
               ("5.1.0", "", [{"title": "B", "summary": "b", "points": []}])]
         from PyQt6.QtWidgets import QLabel
-        for seen, heading in (("", "What's new since version 5.1.0"),
-                              ("5.0.0", "What's new since version 5.0.0")):
+        for seen, heading in (("", "What's new since 5.1.0"),
+                              ("5.0.0", "What's new since 5.0.0")):
             with mock.patch.dict(app_settings, {"whats_new_seen": seen}):
                 dlg = self.dialog(vs)
             self.assertIn(heading, [w.text() for w in dlg.findChildren(QLabel)], seen)
@@ -217,14 +219,14 @@ class DialogEdgeTests(Qt):
         opened, offers = [], []
 
         def fake_exec(dlg):
-            self.assertEqual(3, dlg.current)                           # resumed on the last page
+            self.assertEqual(2, dlg.current)                           # resumed on the last page
             dlg.opened = "player_interface"
             return 1
         with mock.patch.dict(app_settings, {"whats_new_seen": "5.0.0"}), \
                 mock.patch("ui.whats_new.save_config"), \
                 mock.patch.object(whats_new.WhatsNewDialog, "exec", fake_exec), \
                 mock.patch.object(whats_new, "offer_to_continue", side_effect=lambda *a: offers.append(a)):
-            whats_new.show(host, vs, opened.append, start=3)
+            whats_new.show(host, vs, opened.append, start=2)
         self.assertEqual(["player_interface"], opened)
         self.assertEqual([], offers)                                   # nothing left after it
 
@@ -252,7 +254,7 @@ class DialogEdgeTests(Qt):
             self.assertEqual(APP_VERSION, app_settings["whats_new_seen"])  # seen now
             (window, versions, open_tab, start, _total), kwargs = offers[0]
             whats_new.show(window, versions, open_tab, start, **kwargs)  # Continue
-        self.assertEqual([["What's new since version 5.0.0"]] * 2, headings)
+        self.assertEqual([["What's new since 5.0.0"]] * 2, headings)
 
     def test_the_notice_counts_what_is_left(self):
         from ui import whats_new

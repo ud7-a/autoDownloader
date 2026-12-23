@@ -34,6 +34,9 @@ Intro text.
 
 ### 🔁 witanime: Google Drive first
 <!-- app: Downloads try **Google** first. -->
+<!-- page: 1 witanime from Google Drive -->
+<!-- picture: x.jpg -->
+<!-- also: Downloads: Google **first**, too. -->
 - Google **first**.
 
 ## 5.1.0 — 2026-10-30
@@ -41,6 +44,7 @@ Intro text.
 - A loose point before any feature.
 
 ### ⏭️ New: skip openings and endings
+<!-- picture: y.jpg -->
 - Find openings.
   - A sub-point.
 
@@ -164,8 +168,67 @@ class ChangelogTests(unittest.TestCase):
         self.assertEqual("y.jpg", two["picture"])                    # over two lines
         self.assertEqual("", self.c.features("### Z\n- P.")[0]["picture"])
 
+    def test_the_page_and_also_lines(self):
+        f = self.c.features("### X\n<!-- page: 2 Its: title -->\n<!-- also: Look: A **b**: c. -->\n"
+                            "<!-- also: Look: Two\n  lines. -->\n- P.")[0]
+        self.assertEqual((2, "Its: title"), f["page"])
+        self.assertEqual([("Look", "A <b>b</b>: c."), ("Look", "Two lines.")], f["also"])
+        self.assertEqual(["P."], f["points"])
+        plain = self.c.features("### Z\n- P.")[0]
+        self.assertEqual((None, []), (plain["page"], plain["also"]))
+
+    def tour(self, *versions, missing=()):
+        found = [(v, "", self.c.features(body)) for v, body in versions]
+        return self.c.tour(found, lambda name: bool(name) and name not in missing)
+
+    @staticmethod
+    def page(n, title, picture="p.jpg"):
+        return f"### F{n}\n<!-- app: S{title}. -->\n<!-- page: {n} {title} -->\n<!-- picture: {picture} -->\n- p.\n"
+
+    def test_pages_in_the_order_marked_and_five_at_most(self):
+        body = "".join(self.page(n, f"T{n}") for n in (3, 1, 2, 7, 5, 4, 6))
+        pages, groups = self.tour(("5.3.0", body + "### Only in the notes\n- n.\n"))
+        self.assertEqual(["T1", "T2", "T3", "T4", "T5"], [p["title"] for p in pages])
+        self.assertEqual([("", ["ST6.", "ST7."])], groups)             # no page left: a line
+
+    def test_no_page_without_its_picture(self):
+        pages, groups = self.tour(("5.3.0", self.page(1, "A", "gone.jpg") + self.page(2, "B")),
+                                  missing=("gone.jpg",))
+        self.assertEqual((["B"], [("", ["SA."])]), ([p["title"] for p in pages], groups))
+
+    def test_groups_are_shared_and_twelve_lines_at_most(self):
+        also = lambda group, n: "".join(f"<!-- also: {group}: {group}{i}. -->\n" for i in range(n))  # noqa: E731
+        pages, groups = self.tour(("5.3.0", "### X\n" + also("A", 5) + also("B", 4) + "- p.\n"),
+                                  ("5.2.0", "### Y\n" + also("A", 2) + also("C", 4) + "- p.\n"))
+        self.assertEqual([], pages)
+        self.assertEqual([("A", 7), ("B", 4), ("C", 1)], [(g, len(lines)) for g, lines in groups])
+
+    def test_versions_without_markers(self):
+        """From before there were any: a page where there is a picture, after the
+        marked ones; the rest are lines under their version's name."""
+        old = "### ✨ New: old one\n<!-- app: Old. -->\n<!-- picture: o.jpg -->\n- p.\n### Bare\n- Bare it is.\n"
+        pages, groups = self.tour(("5.3.0", self.page(1, "Marked")), ("5.2.0", old))
+        self.assertEqual(["Marked", "Old one"], [p["title"] for p in pages])
+        self.assertEqual([("Version 5.2.0", ["Bare it is."])], groups)
+        self.assertEqual([("", ["Bare it is."])], self.tour(("5.2.0", old))[1])   # alone: no name
+
+    def test_the_shipped_tour_fits(self):
+        """What the next release shows: nothing marked is cut, and every main
+        feature has its picture and a button."""
+        from ui.whats_new import picture_path, target_for
+        for title, body in self.c.sections(self.c.read_bundled()):
+            feats = self.c.features(body)
+            marked = [f for f in feats if f["page"]]
+            self.assertLessEqual(len(marked), self.c.MAX_PAGES, title)
+            self.assertLessEqual(sum(len(f["also"]) for f in feats), self.c.MAX_LINES, title)
+            places = [f["page"][0] for f in marked]
+            self.assertEqual(len(set(places)), len(places), title)
+            for f in marked:
+                self.assertTrue(picture_path(f["picture"]), f["title"])
+                self.assertTrue(target_for(f["page"][1]), f["page"][1])
+
     def test_every_picture_named_is_shipped(self):
-        """A misspelt "picture:" line would quietly show the icon instead."""
+        """A misspelt "picture:" line would quietly make its page a line."""
         from ui.whats_new import picture_path
         named = [f["picture"] for _t, body in self.c.sections(self.c.read_bundled())
                  for f in self.c.features(body) if f["picture"]]
@@ -190,6 +253,12 @@ class Qt(unittest.TestCase):
         from utils import changelog
         return changelog.whats_new(LOG, seen, current)
 
+    def setUp(self):
+        # Every picture the sample changelog names is there.
+        p = mock.patch("ui.whats_new.picture_path", side_effect=lambda name: name or None)
+        p.start()
+        self.addCleanup(p.stop)
+
     def dialog(self, versions):
         """Never closed for real: done() starts a fade-out whose callback outlives
         the deleted dialog and crashes a later test."""
@@ -212,90 +281,65 @@ class WindowTests(Qt):
         self.assertEqual("watch_later_interface", target_for("New: free up space")[0])
         self.assertEqual("manager_interface", target_for("witanime: Google Drive first")[0])
         self.assertEqual("player_interface", target_for("Video Player")[0])
+        self.assertEqual("manager_interface", target_for("Website downloads, redesigned")[0])   # not the Downloader
+        self.assertEqual("watch_later_interface", target_for("Find the right watch order")[0])
         self.assertIsNone(target_for("Fixes without an emoji"))
         self.assertIsNone(target_for(None))
 
     def test_pages_titles_and_buttons(self):
         dlg = self.dialog(self.versions())
-        self.assertEqual(4, len(dlg.pages))                          # 1 + 3 features, newest first
         titles = [p.title.text() for p in dlg.pages]
-        self.assertEqual(["Witanime: Google Drive first", "Other changes", "Skip openings and endings",
-                          "Fixes without an emoji"], titles)          # "New:" became a badge
+        # The marked feature, an unmarked version's one with a picture, the rest.
+        self.assertEqual(["witanime from Google Drive", "Skip openings and endings", "Also new"], titles)
         self.assertEqual("Open Website downloads", dlg.pages[0].button.text())
-        self.assertIsNone(dlg.pages[1].button)
-        self.assertTrue(dlg.pages[3].points[0].openExternalLinks())
         self.assertEqual("Downloads try <b>Google</b> first.", dlg.pages[0].summary.text())
-        self.assertEqual("1 of 4", dlg.counter.text())
-        self.assertEqual("Next", dlg.yesButton.text())
-        self.assertTrue(dlg.pager.isVisibleTo(dlg))
+        last = dlg.pages[-1]
+        self.assertEqual(["Downloads", "Version 5.1.0"], [h.text() for h in last.headings])
+        self.assertEqual(["Google <b>first</b>, too.", "A loose point before any feature.",
+                          "One &lt;b&gt;fix&lt;/b&gt; &amp; a link."], [n.text() for n in last.lines])
+        self.assertEqual(("1 of 3", "Next"), (dlg.counter.text(), dlg.yesButton.text()))
 
-    def test_details_on_request(self):
+    def test_the_full_notes_and_back(self):
         dlg = self.dialog(self.versions())
-        page = dlg.pages[0]
-        self.assertFalse(page.details.isVisibleTo(page))             # short version first
-        self.assertEqual("More details", page.details_button.text())
-        page.details_button.click()
-        self.assertTrue(page.details.isVisibleTo(page))
-        self.assertEqual("Fewer details", page.details_button.text())
-        self.assertLessEqual(page.details.maximumHeight(), page.DETAILS_HEIGHT)
-        self.assertGreaterEqual(dlg.stack.minimumHeight(), page.DETAILS_HEIGHT)   # no resize
-        page.details_button.click()
-        self.assertFalse(page.details.isVisibleTo(page))
-
-    def test_picture_or_icon_and_details_take_its_place(self):
-        from ui.whats_new import picture_path
-        self.assertIsNone(picture_path(""))
-        self.assertIsNone(picture_path("no-such.jpg"))
-        shipped = sorted(os.listdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                                 "assets", "whats_new")))[0]
-        self.assertTrue(picture_path(shipped))
-        self.assertTrue(picture_path(os.path.join("..", "..", shipped)))   # a path: only its name counts
-        self.assertIsNone(picture_path(os.path.join("..", "CHANGELOG.md")))
-        with mock.patch("ui.whats_new.picture_path", side_effect=lambda n: picture_path(shipped) if n else None):
-            log = LOG.replace("<!-- app: Downloads try **Google** first. -->",
-                              "<!-- app: Downloads try **Google** first. -->\n<!-- picture: x.jpg -->")
-            from utils import changelog
-            dlg = self.dialog(changelog.whats_new(log, "5.0.0", "5.2.0"))
-        self.assertTrue(dlg.pages[0].picture.has_image)
-        self.assertFalse(dlg.pages[1].picture.has_image)               # its icon instead
-        page = dlg.pages[0]
-        page.details_button.click()
-        self.assertFalse(page.picture.isVisibleTo(page))                # the notes take its place
-        page.details_button.click()
-        self.assertTrue(page.picture.isVisibleTo(page))
-
-    def test_close_first_then_back(self):
-        dlg = self.dialog(self.versions())
-        self.assertTrue(dlg.cancelButton.isVisibleTo(dlg))
-        self.assertFalse(dlg.backButton.isVisibleTo(dlg))
         dlg.go(2)
-        self.assertEqual((False, True), (dlg.cancelButton.isVisibleTo(dlg), dlg.backButton.isVisibleTo(dlg)))
+        self.assertIsNone(dlg.notes)                                 # made when asked for
+        dlg.notes_button.click()
+        self.assertTrue(dlg.in_notes)
+        self.assertIn('One &lt;b&gt;fix&lt;/b&gt; &amp; <a href="https://example.com/x">a link</a>.',
+                      " ".join(p.text() for p in dlg.notes.texts))
+        self.assertTrue(dlg.notes.texts[-1].openExternalLinks())
+        self.assertFalse(dlg.backButton.isVisibleTo(dlg))
+        self.assertEqual("Back to summary", dlg.notes.back_button.text())
+        dlg.notes.back_button.click()
+        self.assertEqual((False, 2), (dlg.in_notes, dlg.current))    # the page they came from
+        self.assertIs(dlg.pages[2], dlg.stack.currentWidget())
+        self.assertTrue(dlg.backButton.isVisibleTo(dlg))
+        dlg.show_notes()
+        self.assertTrue(dlg.validate())                              # Done closes from there too
+
+    def test_the_x_is_on_every_page_and_back_after_the_first(self):
+        dlg = self.dialog(self.versions())
+        self.assertFalse(dlg.cancelButton.isVisibleTo(dlg))
+        self.assertFalse(dlg.backButton.isVisibleTo(dlg))
+        for page in range(3):
+            dlg.go(page)
+            self.assertTrue(dlg.close_button.isVisibleTo(dlg))
+            self.assertEqual(page > 0, dlg.backButton.isVisibleTo(dlg))
         dlg.backButton.click()
         self.assertEqual(1, dlg.current)
-
-    def test_drawn_icons_not_emoji(self):
-        from ui import icons
-        from ui.whats_new import icon_for
-        self.assertIs(icons.Regular.NEWS, icon_for("New: Anime news tab"))
-        self.assertIs(icons.Regular.SKIP_OPENING, icon_for("New: skip openings and endings"))
-        self.assertIs(icons.Regular.TAG, icon_for("New: What's new after an update"))
-        self.assertIs(icons.Regular.FIX, icon_for("Fixes"))
-        self.assertIs(icons.Regular.INFO, icon_for("Something else"))
-        from PyQt6.QtWidgets import QLabel
-        dlg = self.dialog(self.versions())
-        texts = " ".join(lbl.text() for lbl in dlg.findChildren(QLabel))
-        for emoji in ("🔁", "⏭️", "📰"):
-            self.assertNotIn(emoji, texts)
+        with mock.patch("ui.whats_new.WhatsNewDialog.done", return_value=None) as done:
+            dlg.close_button.click()
+        done.assert_called_once()
 
     def test_next_turns_pages_until_the_last(self):
         dlg = self.dialog(self.versions())
-        for i in range(3):
+        for i in range(2):
             self.assertFalse(dlg.validate())                         # Next: stays open
             self.assertEqual(i + 1, dlg.stack.currentIndex())
-        self.assertEqual(("Got it", "4 of 4"), (dlg.yesButton.text(), dlg.counter.text()))
-        self.assertTrue(dlg.validate())                              # Got it: closes
+        self.assertEqual(("Done", "3 of 3"), (dlg.yesButton.text(), dlg.counter.text()))
+        self.assertTrue(dlg.validate())                              # Done: closes
 
-    def test_arrow_keys_pips_and_bounds(self):
+    def test_arrow_keys_and_bounds(self):
         from PyQt6.QtCore import Qt as Q
         from PyQt6.QtGui import QKeyEvent
         from PyQt6.QtCore import QEvent
@@ -306,12 +350,15 @@ class WindowTests(Qt):
         press(Q.Key.Key_Right)
         press(Q.Key.Key_PageDown)
         self.assertEqual(2, dlg.stack.currentIndex())
-        dlg.pager.currentIndexChanged.emit(3)                        # a pip clicked
-        self.assertEqual(3, dlg.stack.currentIndex())
         press(Q.Key.Key_Right)
-        self.assertEqual(3, dlg.stack.currentIndex())                # not past the last
+        self.assertEqual(2, dlg.stack.currentIndex())                # not past the last
+        dlg.show_notes()
+        press(Q.Key.Key_Right)
+        self.assertTrue(dlg.in_notes)
+        press(Q.Key.Key_Left)
+        self.assertEqual((False, 2), (dlg.in_notes, dlg.current))    # out of the notes first
         press(Q.Key.Key_PageUp)
-        self.assertEqual(2, dlg.stack.currentIndex())
+        self.assertEqual(1, dlg.stack.currentIndex())
 
     def test_show_me_closes_on_its_tab(self):
         dlg = self.dialog(self.versions())
@@ -320,28 +367,23 @@ class WindowTests(Qt):
         self.accept.assert_called_once()
         self.assertTrue(dlg.validate())                              # closes from any page
 
-    def test_one_version_one_feature(self):
+    def test_one_version(self):
         dlg = self.dialog(self.versions("5.1.0", "5.2.0"))
-        self.assertEqual(1, len(dlg.pages))
-        self.assertEqual(("Got it", ""), (dlg.yesButton.text(), dlg.counter.text()))
-        self.assertFalse(dlg.pager.isVisibleTo(dlg))
-        from PyQt6.QtWidgets import QLabel
-        heads = [w.text() for w in dlg.findChildren(QLabel)]
-        self.assertTrue(any("What's new in version 5.2.0" == t for t in heads))
-        self.assertTrue(any("Released 3 November 2026" == t for t in heads))
+        self.assertEqual("Also in this version", dlg.pages[-1].title.text())
+        self.assertEqual("What's new in 5.2.0", dlg.heading.text())
+        dlg.show_notes()
+        self.assertEqual(["Version 5.2.0, 3 November 2026"], [h.text() for h in dlg.notes.headings])
 
     def test_several_versions_say_since_when(self):
         from utils.config import app_settings
         with mock.patch.dict(app_settings, {"whats_new_seen": "5.0.0"}):
             dlg = self.dialog(self.versions())
-        from PyQt6.QtWidgets import QLabel
-        texts = [w.text() for w in dlg.findChildren(QLabel)]
-        self.assertIn("What's new since version 5.0.0", texts)
-        self.assertIn("Version 5.1.0, 30 October 2026", texts)
+        self.assertEqual("What's new since 5.0.0", dlg.heading.text())
 
 
 class ShowAndSeenTests(Qt):
     def setUp(self):
+        super().setUp()
         from utils.config import app_settings
         p = mock.patch.dict(app_settings, {"whats_new_seen": "5.0.0"})
         p.start()
@@ -396,14 +438,14 @@ class ShowAndSeenTests(Qt):
         host, opened, offer = self.run_show_from(0, "manager_interface")
         self.assertEqual(["manager_interface"], opened)
         offer.assert_called_once()
-        self.assertEqual((host, 1, 4), (offer.call_args.args[0], offer.call_args.args[3],
-                                        offer.call_args.args[4]))      # next page, of 4
+        self.assertEqual((host, 1, 3), (offer.call_args.args[0], offer.call_args.args[3],
+                                        offer.call_args.args[4]))      # next page, of 3
 
     def test_from_the_last_page_there_is_nothing_to_continue(self):
-        _host, opened, offer = self.run_show_from(3, "player_interface")
+        _host, opened, offer = self.run_show_from(2, "player_interface")
         self.assertEqual(["player_interface"], opened)
         offer.assert_not_called()
-        _host, _opened, offer = self.run_show_from(0, None)            # Close / Got it
+        _host, _opened, offer = self.run_show_from(0, None)            # Close / Done
         offer.assert_not_called()
 
     def test_continue_picks_up_at_the_next_page(self):
@@ -431,9 +473,9 @@ class ShowAndSeenTests(Qt):
         host = QWidget()
         self.addCleanup(host.deleteLater)
         dlg = WhatsNewDialog(self.versions(), host, start=2)
-        self.assertEqual((2, 2, "3 of 4"), (dlg.current, dlg.stack.currentIndex(), dlg.counter.text()))
+        self.assertEqual((2, 2, "3 of 3"), (dlg.current, dlg.stack.currentIndex(), dlg.counter.text()))
         last = WhatsNewDialog(self.versions(), host, start=99)          # past the end: the last
-        self.assertEqual((3, "Got it"), (last.current, last.yesButton.text()))
+        self.assertEqual((2, "Done"), (last.current, last.yesButton.text()))
 
     def test_nothing_to_show_shows_nothing(self):
         from utils.config import app_settings

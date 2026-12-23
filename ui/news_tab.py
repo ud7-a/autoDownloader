@@ -1095,7 +1095,9 @@ class ComingTile(NewsItem):
             self.poster.setFixedSize(width, round(width * TILE_RATIO))
             self.more.move(width - 36, 6)
             self.title.ensurePolished()
-            self.title.setFixedWidth(width)            # first: heightForWidth() counts the old width as its least
+            # First: heightForWidth() counts the old width, and height, as its least.
+            self.title.setFixedWidth(width)
+            self.title.setMinimumHeight(0)
             self.title.setFixedHeight(self.title.heightForWidth(width))
             self.layout().invalidate()
         return self.layout().sizeHint().height()

@@ -251,9 +251,9 @@ class StrayWindows(unittest.TestCase):
             self.addCleanup(dlg.hide)
             dlg.show()
             self.run_for(450)
+            dlg.show_notes()
+            self.run_for(50)
         self.assertEqual([], shown.windows)
-        self.assertTrue(several.pager.isVisibleTo(several))
-        self.assertFalse(one.pager.isVisibleTo(one))
 
     def test_a_kept_off_widget_is_drawn_once_in_its_layout(self):
         from PyQt6.QtGui import QColor
