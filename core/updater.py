@@ -1,15 +1,20 @@
 """Updates from the GitHub releases.
 
 At startup (and from the sidebar's "Check for updates") the latest release is
-read; one strictly newer than APP_VERSION is offered (AppWindow.prompt_update).
-Accepting downloads its Setup .exe into a fresh temp folder -- with a timeout,
-a Cancel button, and checked against the size and SHA-256 GitHub lists for the
-asset -- then starts it with --silent and closes the app normally (settings
-saved, the search browser shut down). The setup (installer.py) swaps the app
-folder and starts the new version.
+read. One strictly newer than APP_VERSION, and not skipped by the user, is
+downloaded in the background -- its Setup .exe, into a fresh temp folder, with a
+timeout, checked against the size and SHA-256 GitHub lists for the asset -- and
+only then offered (AppWindow._offer_update, ui/update_dialog.py): now, when the
+downloads have finished, when the app is closed, or not this version. A download
+the user puts off is found again at the next start (ready_setup).
 
-Only the installed app updates itself: a run from source, or one pointed at
-another data folder (AED_APP_DIR), never offers to install over the real one.
+The setup runs with --silent (installer.py): it tries the new version, swaps it in
+and puts the old one back if that doesn't open. install_on_exit runs it when the
+app has closed, and it stays closed then.
+
+Only a packaged app updates itself: a run from source, or one pointed at another
+data folder (AED_APP_DIR), never offers to install over the real one. A portable
+copy updates its own folder (setup_args).
 
 Everything goes to updater.log in the app folder: the installed app has no
 console, so print() was lost and a broken update left no trace.
@@ -28,7 +33,7 @@ import urllib.request
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core.signals import signals
-from utils.config import APP_DIR, APP_VERSION, IS_ISOLATED
+from utils.config import APP_DIR, APP_VERSION, DEFAULT_APP_DIR, IS_ISOLATED, app_settings
 
 API_URL = "https://api.github.com/repos/ud7-a/autoDownloader/releases/latest"
 # The end-to-end update test (Windows Sandbox, a release served from localhost)
@@ -45,6 +50,8 @@ CHECK_TIMEOUT = 10        # seconds, the release lookup
 READ_TIMEOUT = 30         # seconds without a byte before the download gives up
 CHUNK = 256 * 1024
 LOG_LIMIT = 256_000
+NOTES_LIMIT = 60_000      # characters of a release's notes that are read
+FOLDER = "aed_update_"    # a download's temp folder: this, then its SHA-256's start
 
 
 def log(message):
@@ -105,6 +112,7 @@ def update_info(release, current=None):
         log(f"Release {tag} has no Setup .exe asset; nothing to install.")
         return None
     digest = str(asset.get("digest") or "")
+    page = str(release.get("html_url") or "")
     try:
         size = int(asset.get("size") or 0)
     except (TypeError, ValueError):
@@ -114,12 +122,30 @@ def update_info(release, current=None):
         "url": asset["browser_download_url"],
         "size": size,
         "sha256": digest[7:].lower() if digest.lower().startswith("sha256:") else "",
+        "notes": str(release.get("body") or "")[:NOTES_LIMIT],
+        "page": page if re.fullmatch(r"https://github\.com/[\w./-]+", page) else "",
     }
 
 
 def updates_enabled():
-    """Only the installed (frozen) app with the real data folder installs updates."""
+    """Only a packaged app with the real data folder installs updates."""
     return bool(getattr(sys, "frozen", False)) and not IS_ISOLATED
+
+
+def portable_folder():
+    """The folder of a portable copy, or "" for the installed app. Its setup used to
+    be run like the installed app's: that put a second copy in the default folder,
+    and the portable one stayed old."""
+    folder = os.path.dirname(os.path.abspath(sys.executable))
+    installed = os.path.join(DEFAULT_APP_DIR, "App")
+    return "" if os.path.normcase(folder) == os.path.normcase(installed) else folder
+
+
+def setup_args(open_after=True):
+    """How installer.py is run for this copy of the app."""
+    folder = portable_folder()
+    return (["--silent"] + ([] if open_after else ["--no-open"])
+            + (["--dir", folder] if folder else []))
 
 
 def fetch_latest(timeout=CHECK_TIMEOUT):
@@ -129,10 +155,11 @@ def fetch_latest(timeout=CHECK_TIMEOUT):
         return json.loads(response.read().decode("utf-8"))
 
 
-def check_for_updates(manual=False):
+def check_for_updates(manual=False, tidy=False):
     """Look for a newer release. Emits update_available with what to install;
-    a manual check also reports "up to date" or the error (update_check_result).
-    Returns the info dict, or None."""
+    a manual check also reports "up to date" or the error (update_check_result),
+    and offers a version the user has skipped. `tidy` deletes the downloads that
+    are no longer needed. Returns the info dict, or None."""
     if not updates_enabled():
         log("Update check skipped: not the installed app "
             f"(frozen={bool(getattr(sys, 'frozen', False))}, isolated={IS_ISOLATED}).")
@@ -146,6 +173,11 @@ def check_for_updates(manual=False):
         log(f"Update check failed: {type(e).__name__}: {e}")
         if manual:
             signals.update_check_result.emit("error", f"Couldn't check for updates: {e}")
+        return None
+    if tidy:                           # not after a failed check: one may still be wanted
+        remove_old_downloads(keep=info["sha256"] if info else "")
+    if info is not None and not manual and info["version"] == app_settings.get("skipped_update"):
+        log(f"Version {info['version']} was skipped by the user.")
         return None
     if info is not None and not info["sha256"]:
         # Nothing to check the setup against, so it is never run.
@@ -165,9 +197,14 @@ def check_for_updates(manual=False):
     return info
 
 
-def remove_old_downloads(temp_dir=None):
+def _folder_prefix(sha256):
+    return f"{FOLDER}{sha256[:16]}_"
+
+
+def remove_old_downloads(temp_dir=None, keep=""):
     """Delete the setup folders earlier updates left in %TEMP% (~140 MB each;
-    the setup runs from its folder, so it can't be removed at the time)."""
+    the setup runs from its folder, so it can't be removed at the time), but not
+    the one of the release with the SHA-256 `keep`."""
     temp_dir = temp_dir or tempfile.gettempdir()
     try:
         names = os.listdir(temp_dir)
@@ -176,7 +213,9 @@ def remove_old_downloads(temp_dir=None):
     removed = 0
     for name in names:
         path = os.path.join(temp_dir, name)
-        if name.startswith("aed_update_") and os.path.isdir(path):
+        if keep and name.startswith(_folder_prefix(keep)):
+            continue
+        if name.startswith(FOLDER) and os.path.isdir(path):
             shutil.rmtree(path, ignore_errors=True)
             removed += not os.path.exists(path)
     if removed:
@@ -184,12 +223,31 @@ def remove_old_downloads(temp_dir=None):
     return removed
 
 
+def ready_setup(info, temp_dir=None):
+    """The setup an earlier session downloaded for this release and the user put
+    off, checked again; or None."""
+    temp_dir = temp_dir or tempfile.gettempdir()
+    try:
+        names = os.listdir(temp_dir)
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith(_folder_prefix(info["sha256"])):
+            continue
+        path = os.path.join(temp_dir, name, SETUP_NAME)
+        try:
+            if sha256_of(path) == info["sha256"]:
+                return path
+        except OSError:
+            pass
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)       # cut off halfway
+    return None
+
+
 def check_for_updates_silently():
     """The startup check (main.py, background thread)."""
     try:
-        if updates_enabled():
-            remove_old_downloads()
-        check_for_updates(manual=False)
+        check_for_updates(manual=False, tidy=True)
     except Exception as e:
         log(f"Update check crashed: {type(e).__name__}: {e}")
 
@@ -248,11 +306,9 @@ def download(info, path, progress=None, cancelled=lambda: False, opener=urllib.r
 
 
 class UpdateDownloaderThread(QThread):
-    """Downloads, verifies and starts the setup -- all off the UI thread: the
-    second hash pass and the launch wait on the antivirus scanning a fresh
-    139 MB exe, which froze the window for ~9 s in the sandbox test."""
+    """Downloads and verifies the setup, or finds the one an earlier session did."""
     progress = pyqtSignal(int)
-    setup_started = pyqtSignal(str)   # the app should close now
+    ready = pyqtSignal(str)           # the setup's path
     error = pyqtSignal(str)           # the whole message, ready to show
     cancelled = pyqtSignal()
 
@@ -261,12 +317,18 @@ class UpdateDownloaderThread(QThread):
         self.info = info
 
     def run(self):
-        # A fresh folder each time: a fixed %TEMP% name could still be open (a
-        # previous setup, an antivirus scan) or swapped by something else.
-        folder = tempfile.mkdtemp(prefix="aed_update_")
-        path = os.path.join(folder, SETUP_NAME)
-        log(f"Downloading {self.info['url']} -> {path}")
+        path = ready_setup(self.info)
+        if path:
+            log(f"Already downloaded: {path}")
+            self.ready.emit(path)
+            return
+        folder = ""
         try:
+            # A fresh folder each time: a fixed %TEMP% name could still be open (a
+            # previous setup, an antivirus scan) or swapped by something else.
+            folder = tempfile.mkdtemp(prefix=_folder_prefix(self.info["sha256"]))
+            path = os.path.join(folder, SETUP_NAME)
+            log(f"Downloading {self.info['url']} -> {path}")
             digest = download(self.info, path, progress=self.progress.emit,
                               cancelled=self.isInterruptionRequested)
         except DownloadCancelled:
@@ -276,31 +338,73 @@ class UpdateDownloaderThread(QThread):
             return
         except Exception as e:
             log(f"Download failed: {type(e).__name__}: {e}")
-            shutil.rmtree(folder, ignore_errors=True)
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
             self.error.emit(f"Couldn't download the update: {e}")
             return
         log(f"Downloaded and verified (sha256 {digest}).")
-        ok, why = launch_setup(path, digest)
-        if not ok:
-            shutil.rmtree(folder, ignore_errors=True)
+        self.ready.emit(path)
+
+
+class SetupThread(QThread):
+    """Starts the setup off the UI thread: the hash pass and the launch wait on the
+    antivirus scanning a 139 MB exe, which froze the window for ~9 s in the sandbox
+    test."""
+    started_setup = pyqtSignal()      # the app should close now
+    error = pyqtSignal(str)
+
+    def __init__(self, path, sha256):
+        super().__init__()
+        self.path, self.sha256 = path, sha256
+
+    def run(self):
+        ok, why = launch_setup(self.path, self.sha256)
+        if ok:
+            self.started_setup.emit()
+        else:
             self.error.emit(f"Couldn't start the installer: {why}")
-            return
-        self.setup_started.emit(path)
 
 
-def launch_setup(path, sha256):
+def launch_setup(path, sha256, open_after=True):
     """Start the downloaded setup. Its SHA-256 is checked again first, right
     before it runs. Returns (True, "") or (False, why); the caller closes the
     app only on success."""
     try:
-        if sha256_of(path) != sha256:
+        if not sha256 or sha256_of(path) != sha256:
             raise IOError("the setup file changed after it was downloaded")
         # Its own folder as the working directory: inherited from the app it was
-        # the app folder, which the setup's helper then couldn't delete ("in
-        # use") -- it copied over the old files instead of replacing them.
-        subprocess.Popen([path, "--silent"], close_fds=True, cwd=os.path.dirname(path))
+        # the app folder, which the setup's helper then couldn't replace ("in use").
+        subprocess.Popen([path, *setup_args(open_after)], close_fds=True, cwd=os.path.dirname(path))
     except Exception as e:
         log(f"Could not start the installer: {type(e).__name__}: {e}")
         return False, str(e)
-    log(f"Installer started: {path}")
+    log(f"Installer started: {path} {' '.join(setup_args(open_after))}")
     return True, ""
+
+
+_on_exit = None           # (path, sha256) of the update to install once the app has closed
+
+
+def install_when_closed(path, sha256):
+    """Install this setup then; no path: nothing after all."""
+    global _on_exit
+    _on_exit = (path, sha256) if path else None
+
+
+def _windows_is_ending():
+    """Windows is shutting down or signing out: no time for a setup."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    return bool(ctypes.windll.user32.GetSystemMetrics(0x2000))          # SM_SHUTTINGDOWN
+
+
+def install_on_exit():
+    """The end of main.py, the window closed and everything saved: the update the
+    user wanted then. If it can't start, it is offered again next time."""
+    if _on_exit is None:
+        return False
+    if _windows_is_ending():
+        log("Windows is shutting down: the update waits for the next start.")
+        return False
+    return launch_setup(*_on_exit, open_after=False)[0]

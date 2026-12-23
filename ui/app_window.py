@@ -439,8 +439,15 @@ class AppWindow(FluentWindow):
         self.downloader_interface.queue_restored.connect(self._on_queue_restored)
 
         # Updates (core/updater.py): the startup check, and the sidebar button's.
-        self._update_busy = False
-        signals.update_available.connect(self.prompt_update)
+        self._update_busy = False           # its window is open
+        self._update_info = None            # the release being downloaded, or ready
+        self._update_path = ""              # its setup, once downloaded
+        self._update_percent = 0
+        self._update_when = ""              # what was chosen: "idle" or "close" (ui/update_dialog.py)
+        self.update_thread = None
+        signals.update_available.connect(self._on_update_found)
+        for ended in (signals.task_finished, signals.task_cancelled, self.queue.ran_dry):
+            ended.connect(self._a_download_ended)       # a method: Qt drops it with the window
         signals.update_check_result.connect(self._show_update_check_result)
         signals.remote_commands_received.connect(self._execute_remote_commands)
         signals.hd_choice_needed.connect(self._ask_hd_choice)
@@ -859,6 +866,12 @@ class AppWindow(FluentWindow):
         it says when there's nothing new."""
         if self._update_busy:
             return
+        if self._update_path:                    # downloaded already: choose (again)
+            self._offer_update(asked=True)
+            return
+        if self.update_thread is not None:
+            self._say_downloading()
+            return
         import threading
         from core.updater import check_for_updates
         threading.Thread(target=check_for_updates, kwargs={"manual": True}, daemon=True).start()
@@ -874,75 +887,134 @@ class AppWindow(FluentWindow):
             bar.addWidget(btn)
         return bar
 
-    def prompt_update(self, info):
-        """Offer a newer release (core/updater.py) and install it on Yes. Asked
-        again by a later check after a No, a failure or a cancel."""
-        if self._update_busy:
-            return
-        self._update_busy = True
-        from qfluentwidgets import MessageBox
-        content = f"🚀 Version {info['version']} is available!\n\nWould you like to download and install it now?"
-        if self._download_running:
-            content += ("\n\nA download is running: installing closes the app and stops it. "
-                        "Episodes already finished are kept.")
-        if not MessageBox("Update Available", content, self).exec():
-            self._update_busy = False
-            return
-        self._download_update(info)
+    def _downloads_going(self):
+        return bool(self._download_running or self.queue.running or self.queue.items
+                    or self.downloader_interface.engine_busy())
 
-    def _download_update(self, info):
-        from PyQt6.QtWidgets import QProgressDialog
-        from PyQt6.QtCore import Qt
+    def _say_downloading(self):
+        self._toast(f"Version {self._update_info['version']} is out",
+                    f"It is downloading in the background ({self._update_percent}%). "
+                    "You can keep using the app.")
+
+    def _on_update_found(self, info):
+        """A newer release (core/updater.py): downloaded quietly, then offered."""
+        if self.update_thread is not None or self._update_path:
+            return
         from core.updater import UpdateDownloaderThread
+        self._update_info, self._update_percent = info, 0
+        thread = self.update_thread = UpdateDownloaderThread(info)
+        thread.progress.connect(self._update_progress)
+        thread.ready.connect(self._on_update_ready)
+        thread.error.connect(self._update_failed)
+        thread.finished.connect(lambda: self._update_thread_ended(thread))
+        if info.get("manual"):
+            self._say_downloading()
+        thread.start()
 
-        dialog = QProgressDialog("Downloading the update from GitHub…", "Cancel", 0, 100, self)
-        dialog.setWindowTitle("Downloading Update")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        self.progress_dialog = dialog
+    def _update_progress(self, percent):
+        self._update_percent = percent
 
-        thread = UpdateDownloaderThread(info)
-        self.update_thread = thread
-        thread.progress.connect(dialog.setValue)
-        # Cancel stops the download at its next chunk (it's not killed mid-write).
-        dialog.canceled.connect(thread.requestInterruption)
-        thread.setup_started.connect(lambda _path: self._close_for_update())
-        thread.error.connect(lambda message: self._update_failed(message))
-        thread.cancelled.connect(lambda: self._update_failed("Update cancelled.", level="info"))
-        # forceShow, not show: it also stops QProgressDialog's own 4-second
-        # timer, which otherwise showed the dialog again after it was closed (a
-        # fast failure left a modal, full-bar "Downloading Update" over the app).
-        dialog.forceShow()
+    def _update_thread_ended(self, thread):
+        if self.update_thread is thread:         # the setup's may have followed the download's
+            self.update_thread = None
+
+    def _on_update_ready(self, path):
+        self._update_path = path
+        self._offer_update(asked=bool(self._update_info.get("manual")))
+
+    def _offer_update(self, asked=False):
+        """Ask when to install it. By itself only once the downloads have ended and
+        nothing else is open; `asked`: the user is waiting for it."""
+        if not self._update_path or self._update_busy:
+            return
+        busy = self._downloads_going()
+        if not asked:
+            if busy or self._update_when:
+                return                           # _update_after_downloads comes back
+            if (QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+                    or not self.isVisible() or self.isMinimized() or self._dialog_open()):
+                self._later(5000, self._offer_update)
+                return
+        from core import updater
+        from ui import update_dialog as ud
+        info = self._update_info
+        self._update_busy = True
+        dialog = ud.UpdateDialog(info, busy, self)
+        dialog.exec()
+        choice = dialog.choice
+        dialog.deleteLater()
+        self._update_busy = False
+        updater.log(f"Version {info['version']}: the user chose '{choice}'.")
+        if choice in (ud.NOW, ud.IDLE, ud.CLOSE):
+            self._update_when = choice
+            if choice == ud.CLOSE:
+                updater.install_when_closed(self._update_path, info["sha256"])
+                self._toast("Update when you close the app", f"Version {info['version']} is installed then. "
+                            "The app stays closed.")
+            else:
+                updater.install_when_closed(None, None)
+                if choice == ud.IDLE:
+                    self._toast("Update after the downloads", f"The app restarts into version {info['version']} "
+                                "once they have finished.")
+                self._update_after_downloads()
+        elif choice == ud.SKIP:
+            updater.install_when_closed(None, None)
+            self._update_path, self._update_info, self._update_when = "", None, ""
+            from utils.config import config_lock, save_config
+            with config_lock:
+                app_settings["skipped_update"] = info["version"]
+            save_config()
+            self._toast("Version skipped", f"You won't be asked about {info['version']} again. "
+                        "Check for updates still offers it.")
+
+    def _dialog_open(self):
+        from qfluentwidgets import MessageBoxBase
+        return any(d.isVisible() for d in self.findChildren(MessageBoxBase))
+
+    def _a_download_ended(self, *_):
+        if self._update_path:
+            self._later(1500, self._update_after_downloads)      # the next one may start first
+
+    def _update_after_downloads(self):
+        """Nothing downloads any more: install it if that was chosen for now, or ask."""
+        if not self._update_path or self._update_busy or self._downloads_going():
+            return
+        if self._update_when not in ("now", "idle"):
+            self._offer_update()
+            return
+        if self._countdown is not None:          # the PC sleeps or shuts down first
+            self._later(5000, self._update_after_downloads)
+            return
+        from core.updater import SetupThread
+        self._update_busy = True
+        self._toast("Updating", f"The app closes and opens again as version {self._update_info['version']}.")
+        thread = self.update_thread = SetupThread(self._update_path, self._update_info["sha256"])
+        thread.started_setup.connect(self._close_for_update)
+        thread.error.connect(self._setup_failed)
+        thread.finished.connect(lambda: self._update_thread_ended(thread))
         thread.start()
 
     def _close_for_update(self):
         """The setup is running. A normal close -- settings saved, the search
         browser shut down -- instead of killing the process; the setup's helper
-        waits a moment before it touches the app folder."""
-        self._close_update_dialog()
+        waits for it before it touches the app folder."""
         self.close()
         QApplication.instance().quit()
 
-    def _update_failed(self, message, level="error"):
-        from qfluentwidgets import InfoBar, InfoBarPosition
-        self._close_update_dialog()
-        self.setEnabled(True)
-        self._update_busy = False
-        show = InfoBar.info if level == "info" else InfoBar.error
-        show("Update", message, position=InfoBarPosition.TOP,
-             duration=4000 if level == "info" else 10000, parent=self)
+    def _setup_failed(self, message):
+        """The setup didn't start: the download is thrown away, a check gets another."""
+        self._update_info = dict(self._update_info or {}, manual=True)
+        self._update_failed(message)
 
-    def _close_update_dialog(self):
-        dialog = getattr(self, "progress_dialog", None)
-        if dialog is not None:
-            try:
-                dialog.canceled.disconnect()
-            except TypeError:
-                pass
-            dialog.close()
-            dialog.deleteLater()        # nothing can bring this one back
-            self.progress_dialog = None
+    def _update_failed(self, message):
+        """Nothing changed; a later check can offer it again. Said only when someone
+        asked: the background download fails quietly (updater.log)."""
+        asked = bool((self._update_info or {}).get("manual"))
+        self._update_busy = False
+        self._update_info, self._update_path, self._update_when = None, "", ""
+        if asked:
+            from qfluentwidgets import InfoBar, InfoBarPosition
+            InfoBar.error("Update", message, position=InfoBarPosition.TOP, duration=10000, parent=self)
 
     def on_search_profile_created(self, _name):
         # Search created a profile (and set it as last_profile); refresh both the
@@ -1741,6 +1813,7 @@ class AppWindow(FluentWindow):
             threads += sys.modules["ui.watch_order"].running_threads()
         for obj, attr in ((self.watchlist_interface, "_check_thread"),
                           (self, "_link_thread"),                       # AniList matching
+                          (self, "update_thread"),                      # an update on its way
                           (self.downloader_interface, "_conn_thread"),
                           (self.downloader_interface, "_cover_thread")):   # profile covers
             try:

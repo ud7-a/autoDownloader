@@ -14,7 +14,8 @@ changes require separate service tests.
 
 The dispatched workflow checks out `main`, validates the version, runs lint
 and desktop tests, bumps `APP_VERSION`, and stamps the changelog. It builds
-before pushing the version commit and tag, then publishes the release artifacts.
+and [tries the setup](#trying-the-setup) before pushing the version commit and tag,
+then publishes the release artifacts.
 
 ## Manual tag release
 
@@ -49,8 +50,8 @@ the GitHub workflow and tracked release scripts above.
 
 | Configuration | Trigger | Checks and outputs |
 | --- | --- | --- |
-| [CI](../.github/workflows/ci.yml) | Push/PR to `main`, or manual run | Lint, offscreen imports, desktop tests, app/installer build, installer artifact |
-| [Release](../.github/workflows/release.yml) | Manual dispatch or `v*` tag | Lint, desktop tests, version validation, build, installer/portable ZIP publication |
+| [CI](../.github/workflows/ci.yml) | Push/PR to `main`, or manual run | Lint, offscreen imports, desktop tests, app/installer build, setup try-out, installer artifact |
+| [Release](../.github/workflows/release.yml) | Manual dispatch or `v*` tag | Lint, desktop tests, version validation, build, setup try-out, installer/portable ZIP publication |
 | [Cloud checker](../.github/workflows/cloud-checker.yml) | Every 10 minutes or manual run | Calls the configured service; reports cycle statistics |
 | [Dependabot](../.github/dependabot.yml) | Monthly | Desktop Python and GitHub Actions dependency update PRs |
 
@@ -73,12 +74,47 @@ When Defender can't run on the build machine, the build goes on with a "was NOT
 scanned by Defender" warning. Look for it in the workflow's summary, and scan the
 files on a PC before you announce the release.
 
+### Trying the setup
+
+Both workflows then run `tools/try_setup.py`. On the runner it installs the latest
+release and updates it with the new setup while the app is open, installs the new
+version from nothing, and updates a portable copy. Each time, the files must be
+exactly the build's, the settings must be kept, and the app must open. If not, the
+workflow fails and nothing is published.
+
+It installs for real, so it refuses to run elsewhere. On your own PC, this updates
+a copy of an older version's app folder in a temporary folder, and leaves the
+installed app alone:
+
+```powershell
+py tools/try_setup.py --portable "C:\Auto Episodes Downloader\App"
+```
+
+## How an update is installed
+
+The steps are in `installer.py`; the app's side is `core/updater.py`.
+
+1. The app downloads the setup in the background, checks its SHA-256, and asks when
+   to install it. It runs the setup with `--silent` (and `--no-open` once the app was
+   closed, `--dir` for a portable copy).
+2. The setup copies the new version beside the old one and starts it there with
+   `--self-test`, which builds the app's window on a throwaway data folder without
+   showing it (`utils/start_check.py`).
+3. The old files are moved aside, the new ones moved in, and the app is opened. If it
+   doesn't say that it opened within 3 minutes, the old files are put back.
+4. The user is told when it failed. `install_log.txt` in the data folder has every
+   step, and `install_result.json` has how it ended.
+
+A new version must therefore keep `--self-test` and `utils.start_check.opened()`
+working: without them, its setup refuses to install it.
+
 ## Version and updater contract
 
 - Keep `APP_VERSION` in `utils/config.py` aligned with the `vX.Y.Z` tag.
 - Publish `AutoDownloader_Setup.exe` and `AutoDownloader_Portable.zip`.
   The updater looks for a Setup `.exe` asset; preserve the established name.
-- The updater offers only a newer stable release to the installed app.
+- The updater offers only a newer stable release, to the installed app and to
+  portable copies.
   Source runs and alternate `AED_APP_DIR` runs do not install updates.
 - Release notes come from the version's changelog section, with Unreleased notes
   or GitHub-generated notes as fallbacks when appropriate.

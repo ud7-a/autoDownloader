@@ -30,7 +30,7 @@ Follow weekly releases, manage your library, and receive Discord alerts even whi
 4. In **Downloader**, choose your download folder and episodes, then start the download.
 5. When episodes are ready, select **Start Watching**, or open them from **Library**.
 
-The installer places the app in `C:\Auto Episodes Downloader\App`. Settings, profiles, history, and browser data are stored under `C:\Auto Episodes Downloader`. Downloaded episodes are saved to the folder you choose. The installed app offers available updates on launch; you can also select **Check for updates** in the sidebar.
+The installer places the app in `C:\Auto Episodes Downloader\App`. Settings, profiles, history, and browser data are stored under `C:\Auto Episodes Downloader`. Downloaded episodes are saved to the folder you choose. The app looks for a new version on launch and downloads it in the background. It then shows what's new, and you choose: restart now, update when you close the app, or skip that version. You can also select **Check for updates** in the sidebar. If a new version doesn't open, the one you had is put back.
 
 #### "Windows protected your PC"
 
@@ -45,7 +45,7 @@ If your antivirus names a **virus or threat** instead, don't run the file: [open
 
 ### Run without the installer
 
-Download **`AutoDownloader_Portable.zip`**, extract it, and run **`AutoDownloader.exe`**. This skips installation, but the app still uses the default data directory above. It does not keep all user data beside the executable.
+Download **`AutoDownloader_Portable.zip`**, extract it, and run **`AutoDownloader.exe`**. This skips installation, but the app still uses the default data directory above. It does not keep all user data beside the executable. Updates are installed in the folder you extracted it to.
 
 ## Features
 

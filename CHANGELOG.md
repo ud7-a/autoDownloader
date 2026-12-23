@@ -62,6 +62,23 @@ See [the release guide](docs/RELEASING.md).
 - The logs of the last 10 sessions are kept (the logs folder). They were deleted
   at every start.
 
+### 🔄 Safer, quieter updates
+<!-- app: Updates download in the background, show what's new first, and go back to the version you had if the new one doesn't open. -->
+- A new version downloads **in the background**. When it's ready, the app shows
+  what's new and you choose: **Restart now**, **When I close the app**, or
+  **Skip this version**.
+- Updates never stop a download. While episodes are downloading, you can choose to
+  update when they finish.
+- If the new version doesn't open, **the version you had comes back** by itself,
+  with a message that says why.
+- The installer says "installed" only once the app has opened. Before, it said so
+  before the files were in place.
+- Fixed: updating the portable version put a second copy in
+  `C:\Auto Episodes Downloader` and left the portable one old. It now updates its own
+  folder. This works from the next update on: get this version's portable ZIP by hand.
+- Fixed: no desktop shortcut was made when the Windows user name had letters from
+  another language than Windows itself.
+
 ### 🔒 Safer downloads and saved keys
 <!-- app: Saved keys are encrypted by Windows, only the video is taken out of an archive, and Settings > Help can turn virus scanning of the app's folder back on. -->
 <!-- also: Safety: Saved keys are encrypted, and Settings > Help can turn virus scanning back on. -->

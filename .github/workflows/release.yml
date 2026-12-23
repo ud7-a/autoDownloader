@@ -106,6 +106,13 @@ jobs:
         # mismatch means users either never see the update or reinstall it forever.
         run: python tools/build_release.py --expect-version ${{ steps.v.outputs.version }}
 
+      - name: Try the setup
+        # Installs it, updates the previous release with it, and opens the app. Before
+        # the tag: a setup that doesn't work leaves nothing to clean up, and no release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/try_setup.py
+
       - name: Commit and tag
         if: github.event_name == 'workflow_dispatch'
         shell: bash

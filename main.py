@@ -10,6 +10,11 @@ if os.environ.get("AED_WAIT_FOR_PID"):      # started again by a restore (utils/
     wait_for_old_app()
 
 
+if "--self-test" in sys.argv:               # the setup, before it installs this version
+    from utils.start_check import self_test
+    self_test()
+
+
 def _startup_mark(label):
     """Record how long startup has taken so far.
 
@@ -401,6 +406,8 @@ if __name__ == "__main__":
                 user32.EnumWindows(_cb, 0)
             except Exception:
                 pass
+            from utils.start_check import opened
+            opened()                      # started by the setup: it works, one is open already
             # The early hand-over found no window yet (it was still opening).
             if "--library" in sys.argv or "--download-next" in sys.argv:
                 try:
@@ -466,6 +473,9 @@ if __name__ == "__main__":
     _install_touch(app)
     window.show_first()           # maximized at once when it was closed maximized
     _startup_mark("window shown")
+    from PyQt6.QtCore import QTimer as _Opened
+    from utils.start_check import opened
+    _Opened.singleShot(0, opened)     # tells the setup this version works, once events run
     if os.environ.get("AED_STARTUP_LOG"):
         # Paint and the deferred tabs happen once the event loop runs.
         from PyQt6.QtCore import QTimer as _QTimer
@@ -536,6 +546,8 @@ if __name__ == "__main__":
     launch_watcher()
 
     from utils.backup import relaunch
-    relaunch()                    # only after a restore was asked for
+    if not relaunch():            # only after a restore was asked for
+        from core.updater import install_on_exit
+        install_on_exit()         # the update the user wanted once the app is closed
 
     leave(exit_code)

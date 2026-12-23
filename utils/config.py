@@ -62,6 +62,8 @@ app_settings = {
     "news_notify": True,
     # The version whose "What's new" was last shown (ui/whats_new.py); "" until then.
     "whats_new_seen": "",
+    # The version the user chose not to update to (core/updater.py); "" for none.
+    "skipped_update": "",
     # Settings > Appearance: the page background ("#rrggbb"); "" is the default.
     "background_color": "",
     # Settings > Appearance: the accent ("#rrggbb"); "" is the default pink.

@@ -12,7 +12,8 @@ class WorkerSignals(QObject):
     remove_active_download = pyqtSignal(int)
     task_started = pyqtSignal()
     task_cancelled = pyqtSignal()
-    # A newer release (core/updater.py): {"version", "url", "size", "sha256", "manual"}.
+    # A newer release (core/updater.py): {"version", "url", "size", "sha256",
+    # "notes", "page", "manual"}.
     update_available = pyqtSignal(dict)
     # A check from the "Check for updates" button that found no update: (level, message).
     update_check_result = pyqtSignal(str, str)

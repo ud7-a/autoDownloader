@@ -121,7 +121,12 @@ class UpdaterTests(unittest.TestCase):
     def test_the_setup_asset_with_its_size_and_checksum(self):
         info = self.up.update_info(self.RELEASE, current="5.0.0")
         self.assertEqual({"version": "5.0.1", "url": "https://x/s.exe", "size": 11,
-                          "sha256": "ab" * 32}, info)
+                          "sha256": "ab" * 32, "notes": "", "page": ""}, info)
+        page = "https://github.com/ud7-a/autoDownloader/releases/tag/v5.0.1"
+        info = self.up.update_info({**self.RELEASE, "body": "### New", "html_url": page}, current="5.0.0")
+        self.assertEqual(("### New", page), (info["notes"], info["page"]))
+        for bad in ("https://evil.com/github.com/", 'https://github.com/"><a href="x', None):
+            self.assertEqual("", self.up.update_info({**self.RELEASE, "html_url": bad}, current="5.0.0")["page"])
         self.assertIsNone(self.up.update_info(self.RELEASE, current="5.0.1"))
         no_setup = {"tag_name": "v5.0.1", "assets": self.RELEASE["assets"][:1]}
         self.assertIsNone(self.up.update_info(no_setup, current="5.0.0"))
@@ -257,10 +262,19 @@ class UpdaterTests(unittest.TestCase):
         digest = hashlib.sha256(b"setup").hexdigest()
         with mock.patch.object(self.up.subprocess, "Popen") as popen, \
                 mock.patch.object(self.up, "log"):
-            self.assertEqual((True, ""), self.up.launch_setup(path, digest))
-            # Run from its own folder: the inherited app folder couldn't be replaced.
-            popen.assert_called_once_with([path, "--silent"], close_fds=True, cwd=self.tmp)
+            app = os.path.join(self.up.DEFAULT_APP_DIR, "App", "AutoDownloader.exe")
+            with mock.patch.object(self.up.sys, "executable", app):
+                self.assertEqual((True, ""), self.up.launch_setup(path, digest))
+                # Run from its own folder: the inherited app folder couldn't be replaced.
+                popen.assert_called_once_with([path, "--silent"], close_fds=True, cwd=self.tmp)
+                self.up.launch_setup(path, digest, open_after=False)
+                self.assertEqual([path, "--silent", "--no-open"], popen.call_args[0][0])
+            # A portable copy: its own folder, not a second copy in the default one.
+            with mock.patch.object(self.up.sys, "executable", os.path.join(self.tmp, "AutoDownloader.exe")):
+                self.up.launch_setup(path, digest)
+            self.assertEqual([path, "--silent", "--dir", self.tmp], popen.call_args[0][0])
             popen.reset_mock()
+            self.assertFalse(self.up.launch_setup(path, "")[0])
             ok, why = self.up.launch_setup(path, "0" * 64)       # swapped after the download
             self.assertFalse(ok)
             self.assertIn("changed", why)
@@ -268,42 +282,102 @@ class UpdaterTests(unittest.TestCase):
             popen.side_effect = OSError("blocked by policy")
             self.assertEqual((False, "blocked by policy"), self.up.launch_setup(path, digest))
 
-    def test_the_download_thread_starts_the_setup_or_reports_why_not(self):
-        """Download, check and launch all happen off the UI thread (the launch
-        waits on the antivirus scanning the exe: ~9 s of frozen window)."""
+    def _setup_folder(self, name, body=b"setup"):
+        path = os.path.join(self.tmp, name, "AutoDownloader_Setup.exe")
+        os.makedirs(os.path.dirname(path))
+        self._write(path, body)
+        return path
+
+    @staticmethod
+    def _write(path, body=b"setup"):
+        with open(path, "wb") as f:
+            f.write(body)
+
+    def test_the_download_thread_gets_the_setup_ready(self):
+        import hashlib
         from unittest import mock
-        info = {"url": "https://x/s.exe", "size": 1, "sha256": ""}
-        for launched, expect in (((True, ""), "started"), ((False, "blocked"), "error")):
-            thread = self.up.UpdateDownloaderThread(info)
-            got = []
-            thread.setup_started.connect(lambda p: got.append(("started", p)))
+        sha = hashlib.sha256(b"setup").hexdigest()
+        info = {"url": "https://x/s.exe", "size": 5, "sha256": sha}
+
+        def run(**patches):
+            thread, got = self.up.UpdateDownloaderThread(info), []
+            thread.ready.connect(lambda p: got.append(("ready", p)))
             thread.error.connect(lambda m: got.append(("error", m)))
-            with mock.patch.object(self.up, "download", return_value="ab"), \
-                    mock.patch.object(self.up, "launch_setup", return_value=launched) as launch, \
-                    mock.patch.object(self.up.tempfile, "mkdtemp", return_value=self.tmp), \
-                    mock.patch.object(self.up, "log"):
+            thread.cancelled.connect(lambda: got.append(("cancelled",)))
+            with mock.patch.object(self.up, "log"), \
+                    mock.patch.object(self.up.tempfile, "tempdir", self.tmp), \
+                    mock.patch.object(self.up, "download", **patches) as download, \
+                    mock.patch.object(self.up.subprocess, "Popen") as popen:
                 thread.run()
-            self.assertEqual(expect, got[0][0])
-            launch.assert_called_once_with(os.path.join(self.tmp, "AutoDownloader_Setup.exe"), "ab")
-            if expect == "error":
-                self.assertEqual("Couldn't start the installer: blocked", got[0][1])
-        thread = self.up.UpdateDownloaderThread(info)
-        got = []
-        thread.error.connect(got.append)
-        with mock.patch.object(self.up, "download", side_effect=IOError("timed out")), \
-                mock.patch.object(self.up, "launch_setup") as launch, \
-                mock.patch.object(self.up, "log"):
-            thread.run()
-        self.assertEqual(["Couldn't download the update: timed out"], got)
-        launch.assert_not_called()
+            popen.assert_not_called()                            # only when the user says so
+            return got, download
+
+        got, _ = run(side_effect=IOError("timed out"))
+        self.assertEqual([("error", "Couldn't download the update: timed out")], got)
+        got, _ = run(side_effect=self.up.DownloadCancelled())
+        self.assertEqual([("cancelled",)], got)
+        self.assertEqual([], os.listdir(self.tmp))               # nothing left behind
+
+        cut_off = self._setup_folder(f"aed_update_{sha[:16]}_a", b"set")
+        got, _ = run(side_effect=lambda info, path, **kw: self._write(path) or sha)
+        self.assertEqual("ready", got[0][0])
+        self.assertFalse(os.path.exists(cut_off))                # half a download isn't used
+        again, download = run(return_value=sha)
+        self.assertEqual(got, again)                             # put off, then found again
+        download.assert_not_called()
 
     def test_old_update_downloads_are_cleaned_up(self):
         from unittest import mock
-        for name in ("aed_update_abc", "aed_update_def", "unrelated"):
-            os.makedirs(os.path.join(self.tmp, name, "sub"))
+        for name in ("aed_update_abc", f"aed_update_{'a' * 16}_x", f"aed_update_{'b' * 16}_x", "unrelated"):
+            self._setup_folder(name)
         with mock.patch.object(self.up, "log"):
-            self.assertEqual(2, self.up.remove_old_downloads(self.tmp))
+            self.assertEqual(2, self.up.remove_old_downloads(self.tmp, keep="b" * 64))
+            self.assertEqual([f"aed_update_{'b' * 16}_x", "unrelated"], sorted(os.listdir(self.tmp)))
+            self.assertEqual(1, self.up.remove_old_downloads(self.tmp))
         self.assertEqual(["unrelated"], os.listdir(self.tmp))
+
+    def test_a_failed_check_keeps_the_download(self):
+        from unittest import mock
+        with mock.patch.object(self.up, "updates_enabled", return_value=True), \
+                mock.patch.object(self.up, "APP_VERSION", "5.0.0"), \
+                mock.patch.object(self.up, "log"), \
+                mock.patch.object(self.up, "remove_old_downloads") as remove:
+            with mock.patch.object(self.up, "fetch_latest", side_effect=OSError("offline")):
+                self.up.check_for_updates_silently()
+            remove.assert_not_called()
+            with mock.patch.object(self.up, "fetch_latest", return_value=self.RELEASE):
+                self.up.check_for_updates_silently()
+            remove.assert_called_once_with(keep="ab" * 32)
+
+    def test_a_skipped_version_is_offered_only_when_asked(self):
+        from unittest import mock
+        got = self._signals()
+        with mock.patch.object(self.up, "updates_enabled", return_value=True), \
+                mock.patch.object(self.up, "APP_VERSION", "5.0.0"), \
+                mock.patch.object(self.up, "log"), \
+                mock.patch.object(self.up, "fetch_latest", return_value=self.RELEASE), \
+                mock.patch.dict(self.up.app_settings, {"skipped_update": "5.0.1"}):
+            self.assertIsNone(self.up.check_for_updates(manual=False))
+            self.assertEqual([], got)
+            self.assertIsNotNone(self.up.check_for_updates(manual=True))
+            self.up.app_settings["skipped_update"] = "5.0.0.9"       # the next one is offered
+            self.assertIsNotNone(self.up.check_for_updates(manual=False))
+
+    def test_installing_once_the_app_has_closed(self):
+        from unittest import mock
+        with mock.patch.object(self.up, "launch_setup", return_value=(True, "")) as launch, \
+                mock.patch.object(self.up, "log"), \
+                mock.patch.object(self.up, "_windows_is_ending", return_value=True) as ending, \
+                mock.patch.object(self.up, "_on_exit", None):
+            self.assertFalse(self.up.install_on_exit())
+            self.up.install_when_closed("s.exe", "ab")
+            self.assertFalse(self.up.install_on_exit())              # Windows shuts down: not now
+            launch.assert_not_called()
+            ending.return_value = False
+            self.assertTrue(self.up.install_on_exit())
+            launch.assert_called_once_with("s.exe", "ab", open_after=False)
+            self.up.install_when_closed(None, None)                  # changed their mind
+            self.assertFalse(self.up.install_on_exit())
 
     def test_shipped_builds_only_ever_update_from_github(self):
         """Only the sandbox test build (an extra aed_update_test module) can name
@@ -345,87 +419,175 @@ class UpdaterTests(unittest.TestCase):
             self.assertIn('encoding="utf-8-sig"', f.read())       # PowerShell 5.1 reads it as UTF-8
 
 
-class UpdatePromptTests(unittest.TestCase):
-    """AppWindow's side of an update: a failure or cancel never leaves the
-    window stuck, and a later check can offer it again."""
+class UpdateOfferTests(unittest.TestCase):
+    """AppWindow's side: downloaded in the background, offered when nothing is going
+    on, installed when the user said."""
+    INFO = {"version": "9.9.9", "url": "https://x/s.exe", "size": 5, "sha256": "ab" * 32,
+            "notes": "", "page": "", "manual": False}
 
-    def _win(self, running=False):
+    def setUp(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from types import SimpleNamespace
         from unittest import mock
+        from PyQt6.QtWidgets import QApplication
+        from core import updater
         from ui.app_window import AppWindow
-        win = SimpleNamespace(_update_busy=False, _download_running=running, progress_dialog=None,
-                              setEnabled=mock.Mock(), close=mock.Mock(),
-                              _download_update=mock.Mock())
-        for name in ("_update_failed", "_close_update_dialog"):
+        type(self)._app = QApplication.instance() or QApplication([])
+        self.mock, self.updater = mock, updater
+        self.thread = mock.Mock()
+        self.win = win = SimpleNamespace(
+            _update_busy=False, _update_info=None, _update_path="", _update_percent=0, _update_when="",
+            update_thread=None, _countdown=None, _download_running=False,
+            queue=SimpleNamespace(running=None, items=[]),
+            downloader_interface=SimpleNamespace(engine_busy=lambda: False),
+            isVisible=lambda: True, isMinimized=lambda: False, _dialog_open=lambda: False,
+            _toast=mock.Mock(), _later=mock.Mock(), close=mock.Mock())
+        for name in ("_downloads_going", "_say_downloading", "_on_update_found", "_update_progress",
+                     "_update_thread_ended", "_on_update_ready", "_offer_update", "_update_after_downloads",
+                     "_close_for_update", "_setup_failed", "_update_failed", "check_for_updates_now"):
             setattr(win, name, getattr(AppWindow, name).__get__(win))
-        return win
+        self.dialog = mock.Mock(choice="later")
+        for target, name, new in ((updater, "UpdateDownloaderThread", mock.Mock(return_value=self.thread)),
+                                  (updater, "SetupThread", mock.Mock()),
+                                  (updater, "log", mock.Mock()), (updater, "_on_exit", None)):
+            patch = mock.patch.object(target, name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch("ui.update_dialog.UpdateDialog", return_value=self.dialog)
+        self.asked = patch.start()
+        self.addCleanup(patch.stop)
 
-    def test_no_or_failure_lets_a_later_check_ask_again(self):
-        from unittest import mock
-        from ui.app_window import AppWindow
-        info = {"version": "5.0.1"}
-        win = self._win(running=True)
-        with mock.patch("qfluentwidgets.MessageBox") as box:
-            box.return_value.exec.return_value = False
-            AppWindow.prompt_update(win, info)
-            self.assertIn("A download is running", box.call_args[0][1])
-            self.assertFalse(win._update_busy)                   # declined: can be offered again
-            box.return_value.exec.return_value = True
-            AppWindow.prompt_update(win, info)
-            self.assertTrue(win._update_busy)
-            win._download_update.assert_called_once_with(info)
-            AppWindow.prompt_update(win, info)                   # busy: not asked twice
-            self.assertEqual(2, box.call_count)
-        with mock.patch("qfluentwidgets.InfoBar") as bar:
-            win._update_failed("Couldn't download the update: timed out")
-        self.assertFalse(win._update_busy)
-        win.setEnabled.assert_called_with(True)
-        bar.error.assert_called_once()
+    def ready(self, choice="later", **info):
+        self.dialog.choice = choice
+        self.win._on_update_found({**self.INFO, **info})
+        self.win._on_update_ready("s.exe")
 
-    def test_a_closed_progress_dialog_never_comes_back(self):
-        """Found by the sandbox update test: a download that failed within a
-        second closed the dialog, then QProgressDialog's own timer showed it again
-        4 s later -- modal, full bar, blocking the window."""
-        from unittest import mock
+    def test_downloaded_quietly_then_offered(self):
+        self.win._on_update_found(dict(self.INFO))
+        self.thread.start.assert_called_once()
+        self.win._toast.assert_not_called()
+        self.win._on_update_found(dict(self.INFO))                   # a second check: one download
+        self.thread.start.assert_called_once()
+        self.win._update_progress(40)
+        self.win.check_for_updates_now()                             # says how far it is
+        self.assertIn("40%", self.win._toast.call_args[0][1])
+        self.asked.assert_not_called()
+        self.win._on_update_ready("s.exe")
+        self.asked.assert_called_once()
+        self.updater.SetupThread.assert_not_called()                 # closed without choosing: nothing
+        self.assertIsNone(self.updater._on_exit)
+        self.win.check_for_updates_now()                             # ready: asks again, no new check
+        self.assertEqual(2, self.asked.call_count)
+
+    def test_restart_now(self):
+        self.ready("now")
+        self.updater.SetupThread.assert_called_once_with("s.exe", "ab" * 32)
+        with self.mock.patch("ui.app_window.QApplication") as qapp:
+            self.win._close_for_update()
+        self.win.close.assert_called_once()                          # a normal close, not os._exit
+        qapp.instance.return_value.quit.assert_called_once()
+
+    def test_running_downloads_are_never_cut_off(self):
+        self.win._download_running = True
+        self.ready("idle")
+        self.asked.assert_not_called()                               # by itself: not over a download
+        self.win.check_for_updates_now()                             # asked for: offered, for later
+        self.assertTrue(self.asked.call_args[0][1])
+        self.updater.SetupThread.assert_not_called()
+        self.win._download_running, self.win.queue.items = False, ["next"]
+        self.win._update_after_downloads()                           # one still waits its turn
+        self.updater.SetupThread.assert_not_called()
+        self.win.queue.items, self.win._countdown = [], object()
+        self.win._update_after_downloads()                           # the PC shuts down first
+        self.updater.SetupThread.assert_not_called()
+        self.win._countdown = None
+        self.win._update_after_downloads()
+        self.updater.SetupThread.assert_called_once()
+
+    def test_offered_once_the_downloads_have_ended(self):
+        self.win._download_running = True
+        self.ready("close")
+        self.asked.assert_not_called()
+        self.win._download_running = False
+        self.win._update_after_downloads()
+        self.asked.assert_called_once()
+        self.assertEqual(("s.exe", "ab" * 32), self.updater._on_exit)
+        self.win._update_after_downloads()                           # chosen: not asked again
+        self.asked.assert_called_once()
+        self.updater.SetupThread.assert_not_called()
+
+    def test_not_over_another_window(self):
+        self.win._dialog_open = lambda: True
+        self.ready()
+        self.asked.assert_not_called()
+        self.win._later.assert_called_with(5000, self.win._offer_update)
+
+    def test_skip(self):
+        import utils.config as cfg
+        with self.mock.patch.dict(cfg.app_settings), self.mock.patch.object(cfg, "save_config") as save:
+            self.ready("skip")
+            self.assertEqual("9.9.9", cfg.app_settings["skipped_update"])
+            save.assert_called_once()
+        self.assertEqual("", self.win._update_path)
+        self.win._update_after_downloads()
+        self.asked.assert_called_once()
+
+    def test_a_failure_is_said_only_to_someone_who_asked(self):
+        with self.mock.patch("qfluentwidgets.InfoBar") as bar:
+            for manual in (False, True):
+                self.win._on_update_found({**self.INFO, "manual": manual})
+                self.win._update_failed("Couldn't download the update: timed out")
+                self.win._update_thread_ended(self.thread)
+                self.assertEqual(int(manual), bar.error.call_count)
+            self.ready("now")
+            self.win._setup_failed("Couldn't start the installer: blocked")
+            self.assertEqual(2, bar.error.call_count)                # they pressed the button
+        self.assertEqual((False, ""), (self.win._update_busy, self.win._update_path))
+
+    def test_an_older_thread_ending_late(self):
+        self.win.update_thread = newer = self.mock.Mock()
+        self.win._update_thread_ended(self.thread)
+        self.assertIs(newer, self.win.update_thread)
+
+
+class UpdateDialogTests(unittest.TestCase):
+
+    NOTES = """### 🎧 Small thing
+<!-- app: It is small. -->
+- Detail.
+
+### 📰 Big thing <b>
+<!-- app: Reads <script>news</script> & more. -->
+<!-- page: 1 The big thing -->
+- Detail.
+"""
+
+    def test_what_it_brings_main_features_first(self):
+        from ui.update_dialog import brings
+        found = brings(self.NOTES)
+        self.assertEqual(["Big thing <b>", "Small thing"], [title for title, _ in found])
+        self.assertNotIn("<script", found[0][1])                     # shown as rich text
+        self.assertEqual("It is small.", found[1][1])
+        self.assertEqual([], brings(None))
+        self.assertEqual([], brings("**Full Changelog**: https://github.com/x"))
+
+    def test_the_choices(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6 import sip
         from PyQt6.QtWidgets import QApplication, QWidget
-        from ui.app_window import AppWindow
-        type(self)._app = QApplication.instance() or QApplication([])   # alive for the run
-
-        class Host(QWidget):
-            progress_dialog = None
-            _download_update = AppWindow._download_update
-            _close_update_dialog = AppWindow._close_update_dialog
-
-        host = Host()
-        # Destroyed here, on the GUI thread. Left to the garbage collector (the
-        # lambdas wired to the mock thread make a cycle) it could be freed during
-        # a later test on a worker thread, which aborts Qt (0xC0000409).
+        from ui import update_dialog as ud
+        type(self)._app = QApplication.instance() or QApplication([])
+        host = QWidget()
+        host.resize(1100, 800)
         self.addCleanup(lambda: sip.isdeleted(host) or sip.delete(host))
-        thread = mock.Mock()
-        with mock.patch("core.updater.UpdateDownloaderThread", return_value=thread):
-            host._download_update({"url": "x"})
-        dialog = host.progress_dialog
-        self.assertTrue(dialog.isVisible())
-        thread.start.assert_called_once()
-        from PyQt6.QtCore import QTimer
-        dialog.setValue(0)                   # the download's first report: re-arms Qt's
-        dialog.setValue(37)                  # 4 s show timer unless it counts as shown
-        host._close_update_dialog()
-        self.assertFalse(dialog.isVisible())
-        # Qt's show timer is the dialog's QTimer child. Still running, it shows the
-        # closed dialog again. Checked directly rather than by waiting in the event
-        # loop, which would also run whatever earlier tests left queued.
-        self.assertEqual([], [t for t in dialog.findChildren(QTimer) if t.isActive()])
-
-    def test_the_app_closes_normally_once_the_setup_runs(self):
-        from unittest import mock
-        from ui.app_window import AppWindow
-        win = self._win()
-        with mock.patch("ui.app_window.QApplication") as qapp:
-            AppWindow._close_for_update(win)
-        win.close.assert_called_once()                           # a normal close, not os._exit
-        qapp.instance.return_value.quit.assert_called_once()
+        info = {"version": "9.9.9", "notes": self.NOTES, "page": "https://github.com/x/y"}
+        for busy, words, first in ((False, "Restart now", ud.NOW), (True, "When downloads finish", ud.IDLE)):
+            d = ud.UpdateDialog(info, busy, host)
+            self.assertEqual(words, d.yesButton.text())
+            self.assertEqual(ud.LATER, d.choice)
+            for button, choice in ((d.yesButton, first), (d.cancelButton, ud.CLOSE), (d.skipButton, ud.SKIP)):
+                button.click()
+                self.assertEqual(choice, d.choice)
 
 
 class ReleaseNotesTests(unittest.TestCase):
