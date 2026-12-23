@@ -112,6 +112,29 @@ def whose(name, steps, url):
     return APP if same({"": steps}, {"": theirs}) else EDITED
 
 
+def problem_with(profile):
+    """Why a show's file can't be imported, or ""."""
+    if not isinstance(profile, dict) or not (profile.get("url") or profile.get("step_paths")):
+        return "This file is not a show exported from this page."
+    url = profile.get("url") or ""
+    if not isinstance(url, str) or (url and not re.match(r"https?://", url, re.I)):
+        return "Its address is not a website's."
+    paths = profile.get("step_paths") or {}
+    if not isinstance(paths, dict) or not all(
+            isinstance(steps, list) and all(isinstance(step, dict) for step in steps) for steps in paths.values()):
+        return "Its list of servers can't be read."
+    return ""
+
+
+def foreign_scripts(profile):
+    """The servers of `profile` that run a page script the app doesn't ship. A
+    script can do anything on the page it runs in, also where the user is signed in."""
+    ours = {step["script"].strip() for flow in DEFAULT_SITE_FLOWS.values()
+            for steps in flow["step_paths"].values() for step in steps if step.get("script")}
+    return [name.strip() for name, steps in _paths(profile).items()
+            if any(step.get("script") and str(step["script"]).strip() not in ours for step in steps)]
+
+
 # --- in words -------------------------------------------------------------------
 
 _NAMES = {"google": "Google Drive", "google drive": "Google Drive", "mediafire": "Mediafire"}

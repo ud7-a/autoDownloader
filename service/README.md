@@ -16,6 +16,8 @@ actions are HMAC-signed.
 | `DATABASE_URL` | Required PostgreSQL connection string |
 | `AED_NOTIFY_KEY` | Required Fernet key for webhook encryption and action signatures |
 | `AED_NOTIFY_SCHEMA` | Database schema; defaults to `public` |
+| `AED_CHECK_TOKEN` | Secret for `POST /v1/check` and `GET /v1/test_scrape`; without it both answer 503 |
+| `AED_ALLOWED_SITES` | More sites the checker may open, separated by commas (for a supported site that moved) |
 | `AED_DISABLE_CHECKER` | Any non-empty value disables the API's built-in checker |
 | `PORT` | Container HTTP port; defaults to `8000` |
 
@@ -78,7 +80,8 @@ again. You do not need to start a second standalone checker beside the API.
 The repository also includes a [GitHub Cloud checker workflow](../.github/workflows/cloud-checker.yml)
 that requests `POST /v1/check` every **10 minutes**. GitHub's scheduler is
 best-effort. Set `AED_DISABLE_CHECKER=1` to use external scheduling alone, and
-configure the repository variable `CLOUD_SERVICE_URL` with the service's base URL.
+configure the repository variable `CLOUD_SERVICE_URL` with the service's base URL
+and the repository secret `CLOUD_CHECK_TOKEN` with the value of `AED_CHECK_TOKEN`.
 
 By default, a cycle includes shows scheduled for today, yesterday, or tomorrow
 in UTC, plus shows without a known release day. Source availability still
@@ -101,6 +104,8 @@ restore lost follow or notification history from the database.
 
 - `GET /v1/health` reports API availability. `/health` and `/healthz` are aliases.
 - `POST /v1/check` runs a cycle and returns counts of checks, notifications, and errors.
+  It needs `Authorization: Bearer <AED_CHECK_TOKEN>`.
+- `GET /v1/test_scrape?url=...` tries one page of a supported site, with the same header.
 - `GET /docs` exposes the API documentation.
 
 The health endpoint does not test PostgreSQL access, the encryption key, or
@@ -117,6 +122,8 @@ export DATABASE_URL="postgresql://user:password@localhost:5432/aed_test"
 export AED_NOTIFY_SCHEMA="aed_test"
 python -m unittest discover -s service/tests -v
 ```
+
+`service.tests.test_security` needs no database.
 
 The tests supply a test encryption key and clear their test schema.
 `reset_for_tests()` refuses to clear `public`. The desktop development

@@ -922,7 +922,7 @@ def create_browser(download_dir, headless=True):
     prefs = {
         "profile.exit_type": "Normal", "profile.exited_cleanly": True,
         "download.default_directory": download_dir, "download.prompt_for_download": False,
-        "download.directory_upgrade": True, "safebrowsing.enabled": False, "profile.default_content_settings.popups": 0
+        "download.directory_upgrade": True, "safebrowsing.enabled": True, "profile.default_content_settings.popups": 0
     }
     options.add_experimental_option("prefs", prefs)
 
@@ -943,14 +943,14 @@ def create_browser(download_dir, headless=True):
 
     # Aggressive Performance & Memory Tweaks (Keep Images Enabled)
     options.add_argument("--disable-gpu")
-    options.add_argument("--no-sandbox")
+    # No --no-sandbox: these pages are full of ads, and the sandbox is what keeps a
+    # bad one that breaks into the tab away from the PC.
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-features=Translate,MediaRouter,BackForwardCache,SharedArrayBuffer")
     options.add_argument("--disable-background-networking")
     options.add_argument("--disable-background-timer-throttling")
     options.add_argument("--disable-backgrounding-occluded-windows")
     options.add_argument("--disable-breakpad")
-    options.add_argument("--disable-client-side-phishing-detection")
     options.add_argument("--disable-component-update")
     options.add_argument("--disable-default-apps")
     options.add_argument("--disable-domain-reliability")
@@ -1198,7 +1198,7 @@ def solve_captcha_if_present(driver, url):
         signals.update_status.emit("Status: 🛡️ Captcha Solved! Injecting token...", "#00e676")
         
         js_inject = f"""
-        let token = "{solution_token}";
+        let token = {json.dumps(str(solution_token))};
         let googleRes = document.getElementById("g-recaptcha-response");
         if (googleRes) googleRes.innerHTML = token;
         
@@ -1614,8 +1614,8 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
         def process_downloaded_episode(x, temp_dir):
             """Put the episode's video in the anime folder. False when there was none."""
             if not os.path.exists(temp_dir): return False
-            import py7zr
             import rarfile
+            from core import unpack
             # Point rarfile at the bundled unrar.exe (it is not on the system PATH).
             if os.path.exists(UNRAR_PATH):
                 rarfile.UNRAR_TOOL = UNRAR_PATH
@@ -1639,40 +1639,24 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                 for item in os.listdir(temp_dir):
                     src_item = os.path.join(temp_dir, item)
                     
-                    if os.path.isfile(src_item) and src_item.lower().endswith(('.zip', '.tar', '.gz', '.bz2', '.rar', '.7z')):
+                    if os.path.isfile(src_item) and unpack.is_archive(src_item):
                         extract_temp = os.path.join(temp_dir, "extracted_junk")
                         os.makedirs(extract_temp, exist_ok=True)
                         try:
-                            extract_success = False
+                            main_video = None
                             for attempt in range(4):
                                 try:
-                                    if src_item.lower().endswith('.rar'):
-                                        with rarfile.RarFile(src_item) as rf:
-                                            rf.extractall(path=extract_temp)
-                                    elif src_item.lower().endswith('.7z'):
-                                        with py7zr.SevenZipFile(src_item, mode='r') as z:
-                                            z.extractall(path=extract_temp)
-                                    else:
-                                        shutil.unpack_archive(src_item, extract_temp)
-                                    extract_success = True
-                                    break 
+                                    main_video = unpack.take_video(src_item, extract_temp)
+                                    break
+                                except unpack.UnpackError:
+                                    raise
                                 except Exception as zip_err:
                                     _log.info("Ep %s: the archive is locked, trying again in 2 s: %s", x, zip_err)
                                     time.sleep(2)
                                     
-                            if not extract_success:
+                            if main_video is None:
                                 raise Exception("Episode File is corrupted or incomplete.")
-                            
-                            found_videos = []
-                            for root, _, files in os.walk(extract_temp):
-                                for f in files:
-                                    if f.lower().endswith(VIDEO_EXTENSIONS):
-                                        found_videos.append(os.path.join(root, f))
-                            
-                            if found_videos:
-                                found_videos.sort(key=os.path.getsize, reverse=True)
-                                main_video = found_videos[0]
-                                place_video(main_video, os.path.splitext(main_video)[1])
+                            place_video(main_video, os.path.splitext(main_video)[1])
                         except Exception as e:
                             _log.warning("Ep %s: unpacking the download failed: %s", x, e)
                             

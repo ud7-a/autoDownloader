@@ -85,19 +85,6 @@ Log ("Temp Extract Dir: " + $tempExtractDir)
 
 Start-Sleep -Seconds 2
 
-# 0. Optionally whitelist the install folder in Windows Defender (fresh install only; needs admin).
-if ($isSilentUpdate -eq 'False') {
-    Log "Step 0: Requesting UAC elevation to add Windows Defender Exclusion..."
-    try {
-        $ex = "Add-MpPreference -ExclusionPath '" + $rootDir + "'"
-        Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-Command', $ex) -ErrorAction Stop
-        Log "UAC elevation requested. Folder whitelisted in Defender."
-    } catch {
-        Log ("User denied UAC elevation or execution failed: " + $_.Exception.Message)
-    }
-    Start-Sleep -Seconds 3
-}
-
 # 1. Force terminate any active app sessions
 Log "Step 1: Killing running AutoDownloader.exe and autoDownload.exe instances..."
 try { taskkill /F /IM AutoDownloader.exe 2>$null | Out-Null } catch {}
@@ -171,6 +158,23 @@ if ($copyOk) {
     Log "FATAL: Could not stage new files after 5 attempts. Keeping existing installation intact."
 }
 Start-Sleep -Seconds 1
+
+# 3b. Only this user, administrators and Windows may change the program; others may
+# run it. Folders made on C:\ can be changed by every account on the PC, and the
+# app starts with Windows. The settings beside App are left as they are.
+try {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $asAdmin = (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $signedIn = (Get-CimInstance Win32_ComputerSystem).UserName
+    if ($asAdmin -and $signedIn -and ($signedIn -ne $me.Name)) {
+        # Set up with another account's password: the one who uses the app couldn't update it.
+        Log "Step 3b: set up by another account; permissions left as they are."
+    } elseif (Test-Path -LiteralPath (Join-Path $destDir 'AutoDownloader.exe')) {
+        & "$env:SystemRoot\System32\icacls.exe" $destDir /reset 2>&1 | Out-Null
+        $out = & "$env:SystemRoot\System32\icacls.exe" $destDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' ('*' + $me.User.Value + ':(OI)(CI)F') 2>&1
+        Log ("Step 3b: permissions of the program folder: exit " + $LASTEXITCODE + " " + ($out -join ' '))
+    }
+} catch { Log ("Step 3b failed: " + $_.Exception.Message) }
 
 # 4. Clean up the temporary extraction directory
 Log "Step 4: Cleaning up temp directory..."

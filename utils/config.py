@@ -3,6 +3,7 @@ import json
 import sys
 import threading
 import time
+from utils import secret_store
 from utils.app_log import get as _get_log
 
 _log = _get_log(__name__)          # app.log (utils/app_log.py)
@@ -126,33 +127,49 @@ app_settings = {
     # Downloads waiting behind the running one (ui/download_queue.py), kept so a
     # close or crash doesn't lose them: the resume prompt offers them again.
     "download_queue": [],
+    # Windows Defender scans the app's folder: nothing left to undo (utils/defender.py).
+    "defender_scans_folder": False,
 }
 
-# Kept obfuscated on disk (encrypt_webhook), cleartext in memory.
-OBFUSCATED_SETTINGS = ("discord_webhook", "cloud_token", "subdl_api_key", "deepl_api_key",
-                       "gemini_api_key")
+# The keys (secret_store.SETTINGS) are encrypted on disk and cleartext in memory.
+_sealed = {}        # {key: (cleartext, as saved)}, so a save encrypts only what changed
+_unreadable = {}    # {key: as saved} encrypted by another Windows account or PC
 
 
-def encrypt_webhook(url):
-    if not url: return ""
-    import base64
-    try:
-        # Base64 encode the string, then reverse it for safe obfuscation
-        encoded = base64.b64encode(url.encode("utf-8")).decode("utf-8")
-        return encoded[::-1]
-    except Exception:
-        return url
+def _open_secrets(saved):
+    """Put the saved keys in app_settings as cleartext. True when one isn't
+    encrypted on disk yet."""
+    old = False
+    _sealed.clear()
+    _unreadable.clear()
+    for key in secret_store.SETTINGS:
+        stored = saved.get(key)
+        if not stored or not isinstance(stored, str):
+            continue
+        try:
+            app_settings[key] = secret_store.open_setting(key, stored)
+        except secret_store.Unreadable as e:
+            # Left as it is on disk: it still opens for whoever saved it.
+            _log.warning("The saved %s belongs to another Windows account or PC: enter it again (%s)", key, e)
+            app_settings[key], _unreadable[key] = "", stored
+            continue
+        if secret_store.is_sealed(stored):
+            _sealed[key] = (app_settings[key], stored)
+        else:
+            old = True
+    return old
 
-def decrypt_webhook(obfuscated):
-    if not obfuscated: return ""
-    import base64
-    try:
-        # Reverse back, then base64 decode it
-        reversed_back = obfuscated[::-1]
-        return base64.b64decode(reversed_back.encode("utf-8")).decode("utf-8")
-    except Exception:
-        # Fallback if cleartext is entered directly
-        return obfuscated
+
+def _seal_secrets(settings):
+    for key in secret_store.SETTINGS:
+        text = settings.get(key)
+        if not text:
+            if key in _unreadable:
+                settings[key] = _unreadable[key]
+            continue
+        if _sealed.get(key, ("",))[0] != text:
+            _sealed[key] = (text, secret_store.seal(text))
+        settings[key] = _sealed[key][1]
 
 def migrate_witanime_url(url):
     """Rewrite a pre-move witanime URL to the current site.
@@ -341,10 +358,8 @@ def load_config():
                     w["domain"] = "witanime.site"
                     needs_save = True
 
-            # Decrypt webhook, cloud token and API keys back to cleartext in-memory
-            for key in OBFUSCATED_SETTINGS:
-                if app_settings.get(key):
-                    app_settings[key] = decrypt_webhook(app_settings[key])
+            if _open_secrets(saved_settings):
+                needs_save = True
 
             if "custom_sound_path" in saved_settings and saved_settings["custom_sound_path"]:
                 old_path = saved_settings["custom_sound_path"]
@@ -359,10 +374,10 @@ def load_config():
             # broken file:
             #   * before the settings loop, it wrote factory defaults over the
             #     user's watchlist, cloud credentials and download folder;
-            #   * before the decrypt, it encrypted values that were still
-            #     ciphertext, leaving E(E(x)) on disk -- the next launch decrypts
-            #     once, gets garbage, and cloud auth plus the webhook stay broken,
-            #     because the migration that triggered the save never fires again.
+            #   * before the keys were opened, it encrypted values that were still
+            #     encrypted -- the next launch opened them once, got garbage, and
+            #     cloud auth plus the webhook stayed broken, because the migration
+            #     that triggered the save never fires again.
             # Both happened here. One save, at the end, cannot do either.
             if needs_save:
                 save_config()
@@ -384,6 +399,7 @@ def load_config():
         app_settings["migrations_done"] = [mig_id for mig_id, _fn in _PROFILE_MIGRATIONS]
         # Nothing is new to someone who has just installed it.
         app_settings["whats_new_seen"] = APP_VERSION
+        app_settings["defender_scans_folder"] = True      # its installer asked for no exception
         save_config()
 
 # --- Watchlist helpers (followed anime for the new-episode watcher) ---
@@ -873,11 +889,8 @@ def save_config():
     try:
         os.makedirs(APP_DIR, exist_ok=True)
         with config_lock:
-            # Create a safe deep copy to obfuscate webhook and tokens on-disk only
             settings_to_save = dict(app_settings)
-            for key in OBFUSCATED_SETTINGS:
-                if settings_to_save.get(key):
-                    settings_to_save[key] = encrypt_webhook(settings_to_save[key])
+            _seal_secrets(settings_to_save)
 
             # Transient profiles (e.g. one-off Watchlist downloads) live in memory
             # only -- never persist them to disk.

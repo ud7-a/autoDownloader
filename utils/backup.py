@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 
+from utils import secret_store
 from utils.app_log import get as _get_log
 from utils.config import APP_DIR
 
@@ -104,6 +105,22 @@ def daily(app_dir=None, today=None):
     except OSError as e:
         _log.warning("Today's backup wasn't made: %s", e)
         return False
+
+
+def seal_copies(app_dir=None):
+    """Encrypt the keys in the copies made before the app encrypted them
+    (utils/secret_store.py): one that is still disguised gives the key away."""
+    from utils.config import write_whole
+    root = _root(app_dir)
+    try:
+        names = [n for n in os.listdir(root) if _DAY.match(n) or _BEFORE.match(n)]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(root, name, CONFIG)
+        data = _read(path, CONFIG)[1]
+        if data is not None and secret_store.seal_settings(data["settings"]):
+            write_whole(path, json.dumps(data, indent=4, ensure_ascii=False))
 
 
 def copies(app_dir=None):
@@ -219,8 +236,9 @@ def at_start(app_dir=None):
         name = _pending(app_dir)
         if name:
             restored = {"name": name, "ok": restore(name, app_dir)}
-            return
-        daily(app_dir)
+        else:
+            daily(app_dir)
+        seal_copies(app_dir)
     except Exception:
         _log.exception("The backup at the start failed")
 

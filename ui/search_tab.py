@@ -572,7 +572,6 @@ def _make_headless_driver():
     options.page_load_strategy = "eager"
     options.add_argument("--headless=new")
     options.add_argument("--disable-gpu")
-    options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--mute-audio")
     # Detection only reads the DOM (hrefs, attributes) and fetches covers via
@@ -584,7 +583,6 @@ def _make_headless_driver():
     options.add_argument("--disable-background-networking")
     options.add_argument("--disable-renderer-backgrounding")
     options.add_argument("--disable-backgrounding-occluded-windows")
-    options.add_argument("--disable-client-side-phishing-detection")
     options.add_argument("--disable-sync")
     options.add_argument("--disable-default-apps")
     options.add_argument("--no-first-run")

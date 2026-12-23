@@ -147,13 +147,20 @@ def check_for_updates(manual=False):
         if manual:
             signals.update_check_result.emit("error", f"Couldn't check for updates: {e}")
         return None
+    if info is not None and not info["sha256"]:
+        # Nothing to check the setup against, so it is never run.
+        log(f"Release {info['version']} lists no SHA-256: not offered.")
+        if manual:
+            signals.update_check_result.emit(
+                "error", f"Version {info['version']} is out, but GitHub lists no checksum to check it with. "
+                         "Try again later.")
+        return None
     if info is None:
         if manual:
             signals.update_check_result.emit("success", f"You're up to date (version {APP_VERSION}).")
         return None
     info["manual"] = manual
-    log(f"Update available: {info['version']} ({info['size']} bytes, "
-        f"sha256 {'listed' if info['sha256'] else 'not listed'}).")
+    log(f"Update available: {info['version']} ({info['size']} bytes, sha256 {info['sha256']}).")
     signals.update_available.emit(info)
     return info
 
@@ -201,8 +208,10 @@ class DownloadCancelled(Exception):
 
 def download(info, path, progress=None, cancelled=lambda: False, opener=urllib.request.urlopen):
     """Download info["url"] to `path` and check it against info's size and
-    SHA-256. Raises on a stall (READ_TIMEOUT), a cancel, or a mismatch -- a
-    partly written file is never left behind."""
+    SHA-256. Raises on a stall (READ_TIMEOUT), a cancel, a mismatch, or when there
+    is no SHA-256 to check -- a partly written file is never left behind."""
+    if not info.get("sha256"):
+        raise IOError("the release lists no checksum to check the download with")
     expected = int(info.get("size") or 0)
     req = urllib.request.Request(info["url"], headers={"User-Agent": _user_agent()})
     h = hashlib.sha256()
@@ -227,7 +236,7 @@ def download(info, path, progress=None, cancelled=lambda: False, opener=urllib.r
                         progress(percent)
         if expected and done != expected:
             raise IOError(f"the download is incomplete ({done:,} of {expected:,} bytes)")
-        if info.get("sha256") and h.hexdigest() != info["sha256"]:
+        if h.hexdigest() != info["sha256"]:
             raise IOError("the downloaded file doesn't match the release (SHA-256 differs)")
     except BaseException:
         try:
@@ -279,12 +288,12 @@ class UpdateDownloaderThread(QThread):
         self.setup_started.emit(path)
 
 
-def launch_setup(path, sha256=""):
+def launch_setup(path, sha256):
     """Start the downloaded setup. Its SHA-256 is checked again first, right
     before it runs. Returns (True, "") or (False, why); the caller closes the
     app only on success."""
     try:
-        if sha256 and sha256_of(path) != sha256:
+        if sha256_of(path) != sha256:
             raise IOError("the setup file changed after it was downloaded")
         # Its own folder as the working directory: inherited from the app it was
         # the app folder, which the setup's helper then couldn't delete ("in

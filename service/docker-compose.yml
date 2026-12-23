@@ -13,5 +13,9 @@ services:
       - AED_NOTIFY_KEY=${AED_NOTIFY_KEY:?Set AED_NOTIFY_KEY to a Fernet key before starting}
       - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL to a PostgreSQL connection string before starting}
       - AED_NOTIFY_SCHEMA=${AED_NOTIFY_SCHEMA:-public}
+      # Secret for POST /v1/check and GET /v1/test_scrape; without it both are closed.
+      - AED_CHECK_TOKEN=${AED_CHECK_TOKEN:-}
+      # More sites to check, separated by commas, when a supported one moves.
+      - AED_ALLOWED_SITES=${AED_ALLOWED_SITES:-}
       # Leave unset for the API's built-in checker, or set to 1 for external scheduling.
       - AED_DISABLE_CHECKER=${AED_DISABLE_CHECKER:-}

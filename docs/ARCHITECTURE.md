@@ -52,7 +52,7 @@ encryption, token hashing, and signed download actions.
 - Initial discovery establishes a baseline rather than sending the full backlog.
 - Webhooks are encrypted with Fernet. PostgreSQL holds subscribers, follows,
   episode watermarks, and remote commands. The desktop's credential storage
-  uses reversible obfuscation, as described in [SECURITY.md](../SECURITY.md).
+  uses Windows encryption (DPAPI), as described in [SECURITY.md](../SECURITY.md).
 
 ## Scheduling and remote downloads
 

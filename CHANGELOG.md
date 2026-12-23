@@ -62,6 +62,25 @@ See [the release guide](docs/RELEASING.md).
 - The logs of the last 10 sessions are kept (the logs folder). They were deleted
   at every start.
 
+### 🔒 Safer downloads and saved keys
+<!-- app: Saved keys are encrypted by Windows, only the video is taken out of an archive, and Settings > Help can turn virus scanning of the app's folder back on. -->
+<!-- also: Safety: Saved keys are encrypted, and Settings > Help can turn virus scanning back on. -->
+- Your Discord, cloud, translation and captcha keys are encrypted by Windows for
+  your account, in the settings and in the daily backups. On another PC, enter
+  them again.
+- Only the video is taken out of a downloaded archive. An archive could write
+  files outside its folder before.
+- The installer no longer tells Microsoft Defender to skip the app's folder. If
+  an older version did, **Settings > Help > Virus scanning** undoes it.
+- The hidden browser runs with Chrome's own protection on.
+- The app asks before it imports a show that brings its own scripts.
+- An update without a checksum is never installed, and only administrators and
+  your account can change the installed program.
+- Cloud service: only its owner can start a check, and it opens supported anime
+  sites only. Whoever hosts it sets `AED_CHECK_TOKEN` (see the deployment guide).
+- Fixed: the Download button in a Discord message did nothing for a show with an
+  apostrophe in its name, such as Hell's Paradise.
+
 ### 🎧 Subtitles in time with the sound
 <!-- app: Arabic subtitles from another release are matched to the episode's own sound, and the Library can fix the timing of ones you have. -->
 <!-- also: Subtitles and playback: Fix the timing of Arabic subtitles from the Library. -->

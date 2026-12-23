@@ -5,13 +5,16 @@ logs a Discord webhook URL. Webhooks are credentials and are stored encrypted.
 """
 
 from contextlib import asynccontextmanager
+import hmac
+import html as html_text
+import json
 import os
 import threading
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, field_validator
 
-from service import checker, crypto, store
+from service import allowed, checker, crypto, store
 
 
 @asynccontextmanager
@@ -70,6 +73,25 @@ def require_subscriber(subscriber_id: str, authorization: str = Header(default="
     return subscriber_id
 
 
+def require_service_token(authorization: str = Header(default="")) -> None:
+    """For the scheduler and the person who runs the service: the token in
+    AED_CHECK_TOKEN. Without one set these addresses stay closed: open to anyone,
+    they spend the scraper's credits and keep the server busy."""
+    expected = os.environ.get("AED_CHECK_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="AED_CHECK_TOKEN is not set on the service")
+    token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid service token")
+
+
+def _js(value: str) -> str:
+    """`value` as a JavaScript string for a page's <script>. JSON alone still lets
+    "</script>" end the script."""
+    return (json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("&", "\\u0026"))
+
+
 @app.get("/")
 def root():
     return {
@@ -91,14 +113,14 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/v1/check")
+@app.post("/v1/check", dependencies=[Depends(require_service_token)])
 def trigger_check():
     """Manual trigger to immediately run a check cycle across all due anime."""
     stats = checker.run_checker_cycle()
     return {"status": "completed", "stats": stats}
 
 
-@app.get("/v1/test_scrape")
+@app.get("/v1/test_scrape", dependencies=[Depends(require_service_token)])
 def test_scrape(url: str):
     """Debug endpoint to inspect scraper results directly from Render.
 
@@ -106,6 +128,8 @@ def test_scrape(url: str):
     error) and a verdict, because a bare 0 could mean a wrong address, a page with
     no episode links, or a block -- three problems with three different fixes.
     """
+    if not allowed.allowed(url):
+        raise HTTPException(status_code=400, detail="Not a page of a supported site")
     trace = []
     max_ep = checker.fetch_latest_episode(url, trace=trace)
     scraper_key_present = bool(os.environ.get("SCRAPER_API_KEY", "").strip())
@@ -251,12 +275,17 @@ body{font-family:"Segoe UI Variable","Segoe UI",sans-serif;text-align:center;pad
     status_badge_class = "badge-online" if is_online else "badge-offline"
     status_text = "🟢 PC is Online — Downloading Now!" if is_online else "💤 PC is Offline — Queued for PC Boot"
 
+    # All of it comes from the link, and the title isn't signed. Unescaped, a title
+    # could add its own script -- and "Hell's Paradise" ended the script's string,
+    # so its button did nothing.
+    shown_title, shown_ep = html_text.escape(title), html_text.escape(ep)
+
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{title or 'Anime'} • Auto Episodes Downloader</title>
+    <title>{shown_title or 'Anime'} • Auto Episodes Downloader</title>
     <style>
         /* Matches the desktop app: neutral dark greys (no blue tint), Segoe UI
            Variable, 6px controls / 8px cards, and the same WinUI 3 accent the
@@ -365,15 +394,15 @@ body{font-family:"Segoe UI Variable","Segoe UI",sans-serif;text-align:center;pad
     <div class="card">
         <div class="icon">📥</div>
         <h1>Download Manager</h1>
-        <div class="anime-title">{title or 'Anime Episode'}</div>
-        <div class="ep-badge">{title or 'Anime'}</div>
+        <div class="anime-title">{shown_title or 'Anime Episode'}</div>
+        <div class="ep-badge">{shown_title or 'Anime'}</div>
         
         <div id="status-badge" class="status-badge {status_badge_class}">{status_text}</div>
 
         <div class="control-group">
             <div class="ep-box">
                 <span class="ep-box-label">Target Episode</span>
-                <span class="ep-box-val">Episode {ep if ep else 'Latest'}</span>
+                <span class="ep-box-val">Episode {shown_ep or 'Latest'}</span>
             </div>
             
             <button id="btn-submit" class="btn-action" onclick="triggerDownload()">
@@ -404,18 +433,18 @@ body{font-family:"Segoe UI Variable","Segoe UI",sans-serif;text-align:center;pad
                     method: 'POST',
                     headers: {{ 'Content-Type': 'application/json' }},
                     body: JSON.stringify({{
-                        sid: '{sid}',
-                        url: '{url}',
-                        title: '{title}',
-                        ep: '{ep}',
-                        sig: '{sig}'
+                        sid: {_js(sid)},
+                        url: {_js(url)},
+                        title: {_js(title)},
+                        ep: {_js(ep)},
+                        sig: {_js(sig)}
                     }})
                 }});
 
                 const data = await res.json();
                 if (res.ok) {{
                     feedback.className = 'feedback-box feedback-success';
-                    feedback.innerHTML = '✅ <b>Success!</b> ' + (data.message || 'Download queued for PC.');
+                    feedback.textContent = '✅ ' + (data.message || 'Download queued for PC.');
                     feedback.style.display = 'block';
 
                     const badge = document.getElementById('status-badge');
@@ -428,7 +457,7 @@ body{font-family:"Segoe UI Variable","Segoe UI",sans-serif;text-align:center;pad
                     }}
                 }} else {{
                     feedback.className = 'feedback-box feedback-error';
-                    feedback.innerHTML = '❌ ' + (data.detail || 'Could not queue download.');
+                    feedback.textContent = '❌ ' + (data.detail || 'Could not queue download.');
                     feedback.style.display = 'block';
                 }}
             }} catch (err) {{

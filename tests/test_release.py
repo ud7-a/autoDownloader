@@ -168,7 +168,7 @@ class UpdaterTests(unittest.TestCase):
     def test_check_emits_what_to_install(self):
         from unittest import mock
         got = self._signals()
-        info = {"version": "5.0.1", "url": "https://x/s.exe", "size": 11, "sha256": ""}
+        info = {"version": "5.0.1", "url": "https://x/s.exe", "size": 11, "sha256": "ab" * 32}
         with mock.patch.object(self.up, "updates_enabled", return_value=True), \
                 mock.patch.object(self.up, "fetch_latest", return_value=self.RELEASE), \
                 mock.patch.object(self.up, "update_info", return_value=dict(info)):
@@ -179,6 +179,25 @@ class UpdaterTests(unittest.TestCase):
                 mock.patch.object(self.up, "fetch_latest", return_value={"tag_name": "v1.0.0"}):
             self.up.check_for_updates(manual=True)
         self.assertEqual("success", got[0][0])                  # "You're up to date"
+
+    def test_a_release_without_a_checksum_is_never_installed(self):
+        from unittest import mock
+        got = self._signals()
+        release = {"tag_name": "v5.0.1", "assets": [{"name": "AutoDownloader_Setup.exe",
+                                                     "browser_download_url": "https://x/s.exe"}]}
+        with mock.patch.object(self.up, "updates_enabled", return_value=True), \
+                mock.patch.object(self.up, "APP_VERSION", "5.0.0"), \
+                mock.patch.object(self.up, "fetch_latest", return_value=release):
+            self.assertIsNone(self.up.check_for_updates(manual=False))
+            self.assertEqual([], got)                            # not nagged at every start
+            self.assertIsNone(self.up.check_for_updates(manual=True))
+        self.assertEqual("error", got[0][0])
+        self.assertIn("no checksum", got[0][1])
+        opener = mock.Mock()
+        with self.assertRaises(IOError):
+            self.up.download({"url": "https://x/s.exe", "size": 1, "sha256": ""},
+                             os.path.join(self.tmp, "s.exe"), opener=opener)
+        opener.assert_not_called()
 
     def _opener(self, body, length=None, calls=None):
         class Response:
@@ -307,6 +326,13 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(repo, "aed_update_test.py")))
         with open(os.path.join(repo, "tools", "build_release.py"), encoding="utf-8") as f:
             self.assertNotIn("aed_update_test", f.read())
+
+    def test_the_installer_leaves_defender_on(self):
+        import installer
+        with open(installer.__file__, encoding="utf-8") as f:
+            text = f.read()
+        self.assertNotIn("MpPreference", text)
+        self.assertNotIn("RunAs", text)
 
     def test_installer_paths_are_escaped_for_powershell(self):
         import installer

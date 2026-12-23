@@ -20,6 +20,8 @@ import urllib.request
 import urllib.error
 import psutil
 
+from utils import secret_store
+
 APP_DIR = os.environ.get("AED_APP_DIR") or r"C:\Auto Episodes Downloader"
 CONFIG_FILE = os.path.join(APP_DIR, "sites_config.json")
 LOG_FILE = os.path.join(APP_DIR, "watcher.log")
@@ -83,17 +85,6 @@ def is_other_watcher_running() -> bool:
     return False
 
 
-def _decrypt_token(obfuscated: str) -> str:
-    if not obfuscated:
-        return ""
-    import base64
-    try:
-        reversed_back = obfuscated[::-1]
-        return base64.b64decode(reversed_back.encode("utf-8")).decode("utf-8")
-    except Exception:
-        return obfuscated
-
-
 def load_cloud_credentials() -> tuple[str, str, str, bool]:
     """Reads cloud config from sites_config.json."""
     if not os.path.exists(CONFIG_FILE):
@@ -106,7 +97,7 @@ def load_cloud_credentials() -> tuple[str, str, str, bool]:
         s_url = (settings.get("cloud_service_url") or "https://aed-notification-service.onrender.com").rstrip("/")
         sub_id = settings.get("cloud_subscriber_id", "")
         raw_token = settings.get("cloud_token", "")
-        token = _decrypt_token(raw_token)
+        token = secret_store.open_secret(raw_token)
         return s_url, sub_id, token, enabled
     except Exception:
         return "", "", "", False

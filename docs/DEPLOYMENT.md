@@ -10,7 +10,8 @@ generation and required environment variables.
 1. Fork or push the repository to GitHub.
 2. In Render, create a Blueprint from the repository's [render.yaml](../render.yaml).
 3. Configure `DATABASE_URL` with your PostgreSQL connection string and
-   `AED_NOTIFY_KEY` with your saved Fernet key.
+   `AED_NOTIFY_KEY` with your saved Fernet key. For the GitHub scheduler, also
+   set `AED_CHECK_TOKEN` to a long random text.
 4. Apply the blueprint and wait for the container to build.
 5. Open `https://<your-service>/v1/health` to check HTTP availability.
 6. Configure the desktop cloud settings and run a check cycle to verify database
@@ -31,8 +32,10 @@ To use that workflow as the only scheduler:
 1. Add `AED_DISABLE_CHECKER=1` to the service environment and restart the service.
 2. Set the repository's **Actions variable** `CLOUD_SERVICE_URL` to the service
    base URL, such as `https://your-service.onrender.com`.
-3. Ensure the **Cloud checker** workflow is enabled, then run it manually once.
-4. Inspect the workflow summary for checks, notifications, and errors.
+3. Set the repository's **Actions secret** `CLOUD_CHECK_TOKEN` to the same value as
+   the service's `AED_CHECK_TOKEN`. Without the two, `/v1/check` refuses the request.
+4. Ensure the **Cloud checker** workflow is enabled, then run it manually once.
+5. Inspect the workflow summary for checks, notifications, and errors.
 
 Scheduled GitHub runs can be delayed. Regular requests may reduce idle periods,
 but this configuration does not guarantee uninterrupted availability or exact

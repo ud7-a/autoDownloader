@@ -342,7 +342,52 @@ class SettingsWidget(QWidget):
         self.btn_restore.setEnabled(bool(copies))
         self.btn_restore.clicked.connect(self.restore_requested.emit)
         backups = t.SettingRow("Backups", last_words(copies), self.btn_restore)
-        return t.SettingsGroup(shortcuts, backups, logs)
+        return t.SettingsGroup(shortcuts, backups, self._defender(), logs)
+
+    DEFENDER_HINT = ("Older versions asked Windows Defender to skip the app's folder. Have it scanned "
+                     "again, like the rest of your PC. Windows asks for permission.")
+
+    def _defender(self):
+        """Only while the old installer's exception may still be there (utils/defender.py)."""
+        from utils import defender
+        from utils.config import app_settings
+        self.btn_defender = _button(PushButton("Scan the folder again"))
+        self.btn_defender.clicked.connect(self._scan_folder)
+        row = self.defender_row = t.SettingRow("Virus scanning", self.DEFENDER_HINT, self.btn_defender)
+        t.set_shown(row, not app_settings.get(defender.SETTING))
+        self._defender_thread = None
+        return row
+
+    def _scan_folder(self):
+        from ui.player_tab import ElevatedThread
+        from utils import defender
+        if self._defender_thread is not None:
+            return
+        self.btn_defender.setEnabled(False)
+        self._defender_thread = ElevatedThread(defender.scan_folder, parent=self)
+        self._defender_thread.done.connect(self._folder_scanned)
+        self._defender_thread.start()
+
+    def _folder_scanned(self, code):
+        from utils import defender
+        from utils.config import app_settings, config_lock, save_config
+        from utils.mpvnet import ERROR_CANCELLED
+        thread, self._defender_thread = self._defender_thread, None
+        if thread is not None:
+            thread.deleteLater()
+        self.btn_defender.setEnabled(True)
+        if code == 0:
+            with config_lock:
+                app_settings[defender.SETTING] = True
+            save_config()
+            self.btn_defender.hide()
+            self.defender_row.hint.setText("Windows Defender scans the app's folder again.")
+        elif code == ERROR_CANCELLED:
+            self.defender_row.hint.setText("Nothing changed: Windows' permission prompt was declined.")
+        else:
+            self.defender_row.hint.setText(
+                "Windows didn't allow it. Take the folder off the list yourself: Windows Security > "
+                "Virus & threat protection > Manage settings > Exclusions.")
 
     def _notifications(self, d, watchlist):
         t.fluent_combo(d.combo_sound)

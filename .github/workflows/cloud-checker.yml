@@ -20,6 +20,8 @@ concurrency:
   group: cloud-checker
   cancel-in-progress: false   # never run two scrape cycles at once
 
+permissions: {}              # it only calls the service
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -27,9 +29,15 @@ jobs:
       - name: Trigger a check cycle
         env:
           SERVICE_URL: ${{ vars.CLOUD_SERVICE_URL }}
+          # The same value as AED_CHECK_TOKEN on the service.
+          CHECK_TOKEN: ${{ secrets.CLOUD_CHECK_TOKEN }}
         run: |
           if [ -z "$SERVICE_URL" ]; then
             echo "::error::Repository variable CLOUD_SERVICE_URL is not set"
+            exit 1
+          fi
+          if [ -z "$CHECK_TOKEN" ]; then
+            echo "::error::Repository secret CLOUD_CHECK_TOKEN is not set (docs/DEPLOYMENT.md)"
             exit 1
           fi
 
@@ -37,6 +45,7 @@ jobs:
           # it even starts scraping.
           code=$(curl -sS -o response.json -w '%{http_code}' \
                    --max-time 600 \
+                   -H "Authorization: Bearer $CHECK_TOKEN" \
                    -X POST "${SERVICE_URL%/}/v1/check")
 
           echo "HTTP $code"

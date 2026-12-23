@@ -142,7 +142,8 @@ class RankingTests(unittest.TestCase):
         self.assertEqual("PMR", torrent.candidates([at_floor, strong_alt, sp], ["Show"], 1, 2)[0]["group"])
         self.assertEqual([0, 1, 2, 2], [torrent.seadex_tier(r) for r in (at_floor, strong_alt, weak_best, sp)])
 
-    def test_sources_are_merged_and_errors_judged(self):
+    @mock.patch("core.film.film_of", return_value=None)          # asked Kitsu for the name
+    def test_sources_are_merged_and_errors_judged(self, _film):
         sd = [self.rel("PMR", source="seadex", seadex="best", hash="c" * 40)]
         nyaa = [self.rel("SubsPlease")]
         tio = [self.rel("PMR", source="torrentio", hash="c" * 40), self.rel("Other", source="torrentio")]

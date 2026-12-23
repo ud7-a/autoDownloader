@@ -564,7 +564,7 @@ def build_disable_script():
     ])
 
 
-def _run_elevated_powershell(script):
+def run_elevated_powershell(script):
     import base64
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     ps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
@@ -596,14 +596,14 @@ def set_default_player_instant():
 def enable_default_policy(exe):
     """One admin prompt: registration (if missing or stale) + the policy.
     Then, it instantly applies the associations without a reboot."""
-    code = _run_elevated_powershell(build_enable_script(exe, not is_registered(exe)))
+    code = run_elevated_powershell(build_enable_script(exe, not is_registered(exe)))
     if code == 0:
         set_default_player_instant()
     return code
 
 
 def disable_default_policy():
-    return _run_elevated_powershell(build_disable_script())
+    return run_elevated_powershell(build_disable_script())
 
 
 def default_apps_uri():

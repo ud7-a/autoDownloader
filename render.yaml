@@ -24,6 +24,11 @@ services:
       # outside Render; losing it makes them all permanently undecryptable.
       - key: AED_NOTIFY_KEY
         sync: false
+      # Secret for POST /v1/check and GET /v1/test_scrape. Any long random text; the
+      # same value goes in the GitHub repository secret CLOUD_CHECK_TOKEN. Without
+      # it both answer 503; the built-in checker still runs.
+      - key: AED_CHECK_TOKEN
+        sync: false
       # Connection string for the hosted Postgres, e.g. Supabase or Neon.
       - key: DATABASE_URL
         sync: false

@@ -12,11 +12,11 @@ import logging
 import os
 import re
 import time
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
-from service import store
+from service import allowed, store
 
 logger = logging.getLogger("aed_checker")
 
@@ -132,6 +132,29 @@ def latest_season_url(html: str, base_url: str) -> str:
     return max(numbered, key=number) if numbered else links[-1]
 
 
+def _launch_chromium(p):
+    """Chromium with its sandbox, or without it where the container allows none
+    (it then opens only the supported sites, as always)."""
+    args = ["--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"]
+    try:
+        return p.chromium.launch(headless=True, chromium_sandbox=True, args=args)
+    except Exception as e:
+        logger.info(f"Chromium's sandbox isn't available here ({type(e).__name__}); starting without it.")
+        return p.chromium.launch(headless=True, chromium_sandbox=False, args=args)
+
+
+def _guard_route(route):
+    """Playwright: the page itself stays on the supported sites, and nothing on it
+    reaches the host's own network."""
+    request = route.request
+    main_page = request.is_navigation_request() and request.frame.parent_frame is None
+    host = urlsplit(request.url).hostname
+    if (main_page and not allowed.allowed(request.url)) or (host and not allowed.public_host(host)):
+        route.abort()
+    else:
+        route.continue_()
+
+
 def fetch_with_playwright(anime_url: str, timeout_seconds: float = 30.0,
                           seen: dict | None = None) -> tuple[int, dict]:
     """Uses headless Playwright Chromium to execute JavaScript, solve Cloudflare Turnstile challenges,
@@ -140,22 +163,17 @@ def fetch_with_playwright(anime_url: str, timeout_seconds: float = 30.0,
     debug_info = {}
     seen = {} if seen is None else seen
     try:
+        allowed.check(anime_url)
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-blink-features=AutomationControlled",
-                ]
-            )
+            browser = _launch_chromium(p)
             context = browser.new_context(
                 user_agent=DEFAULT_USER_AGENT,
                 viewport={"width": 1366, "height": 768},
                 locale="en-US,ar",
+                service_workers="block",      # their requests would pass by the guard
             )
+            context.route("**/*", _guard_route)
             try:
                 from playwright_stealth import stealth_sync
                 page = context.new_page()
@@ -225,6 +243,12 @@ def get_fresh_proxies() -> list[str]:
     return _PROXY_CACHE
 
 
+def _stay_on_site(request):
+    """httpx: called for the first request and for every redirect."""
+    if not allowed.allowed(str(request.url)):
+        raise allowed.Blocked("the page led to another site")
+
+
 def fetch_with_proxy_rotation(anime_url: str, max_attempts: int = 6,
                               seen: dict | None = None) -> int:
     """Tries fetching through rotating anonymous proxies to bypass Cloudflare datacenter IP blocks.
@@ -247,7 +271,9 @@ def fetch_with_proxy_rotation(anime_url: str, max_attempts: int = 6,
     for p in selected:
         try:
             proxy_url = f"http://{p}"
-            with httpx.Client(proxy=proxy_url, follow_redirects=True, timeout=7.0, verify=False) as client:
+            # The certificate is checked: a proxy nobody knows could answer for the site.
+            with httpx.Client(proxy=proxy_url, follow_redirects=True, timeout=7.0,
+                              event_hooks={"request": [_stay_on_site]}) as client:
                 r = client.get(anime_url, headers=headers)
                 outcomes[str(r.status_code)] = outcomes.get(str(r.status_code), 0) + 1
                 if r.status_code == 200 and "just a moment" not in r.text.lower():
@@ -267,7 +293,7 @@ def fetch_with_scraperapi(anime_url: str, api_key: str, seen: dict | None = None
     `seen`, if given, records the status and page for diagnostics -- never the key."""
     seen = {} if seen is None else seen
     try:
-        endpoint = "http://api.scraperapi.com"
+        endpoint = "https://api.scraperapi.com"
         params = {
             "api_key": api_key,
             "url": anime_url,
@@ -294,7 +320,14 @@ def fetch_with_scraperapi(anime_url: str, api_key: str, seen: dict | None = None
 
 def _fetch_curl_cffi(anime_url: str, headers: dict, seen: dict) -> int:
     from curl_cffi import requests as cffi_requests
-    r = cffi_requests.get(anime_url, headers=headers, impersonate="chrome124", timeout=15.0)
+    url = anime_url
+    with cffi_requests.Session(impersonate="chrome124") as session:
+        for _ in range(6):                    # redirects one by one, each checked
+            allowed.check(url)
+            r = session.get(url, headers=headers, timeout=15.0, allow_redirects=False)
+            if r.status_code not in (301, 302, 303, 307, 308) or not r.headers.get("location"):
+                break
+            url = urljoin(url, r.headers["location"])
     seen["status"], seen["html"] = r.status_code, r.text
     if r.status_code == 200:
         eps = extract_episodes_from_html(r.text, anime_url)
@@ -306,7 +339,8 @@ def _fetch_curl_cffi(anime_url: str, headers: dict, seen: dict) -> int:
 def _fetch_httpx(anime_url: str, headers: dict, client: httpx.Client | None, seen: dict) -> int:
     close_client = client is None
     if close_client:
-        client = httpx.Client(follow_redirects=True, timeout=15.0, verify=False)
+        client = httpx.Client(follow_redirects=True, timeout=15.0, event_hooks={
+            "request": [lambda request: allowed.check(str(request.url))]})
     try:
         r = client.get(anime_url, headers=headers)
         seen["status"], seen["html"] = r.status_code, r.text
@@ -342,6 +376,11 @@ def fetch_latest_episode(anime_url: str, client: httpx.Client | None = None,
     it was a Cloudflare challenge, episodes found, error) -- what /v1/test_scrape
     reports, so a zero can be told apart from a block.
     """
+    if not allowed.allowed(anime_url):
+        if trace is not None:
+            trace.append({"url": anime_url, "error": "not a page of a supported site"})
+        return 0
+
     headers = {
         "User-Agent": DEFAULT_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

@@ -92,7 +92,7 @@ The optional cloud service checks followed shows and sends Discord alerts while 
 
 **Source limitation:** animerco blocks requests from cloud servers. Use witanime for cloud alerts; the desktop app can check animerco while your PC is on.
 
-The service uses FastAPI and PostgreSQL. See the [deployment guide](docs/DEPLOYMENT.md) and [service README](service/README.md) for database, encryption key, and scheduling setup. Desktop webhook and token storage uses reversible obfuscation; cloud webhook storage uses Fernet encryption.
+The service uses FastAPI and PostgreSQL. See the [deployment guide](docs/DEPLOYMENT.md) and [service README](service/README.md) for database, encryption key, and scheduling setup. Desktop keys are encrypted by Windows for your account (DPAPI); cloud webhook storage uses Fernet encryption.
 
 ## Development
 

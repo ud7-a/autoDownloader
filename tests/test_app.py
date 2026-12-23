@@ -16,6 +16,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 __import__("tests")
 
+from utils.secret_store import _disguise as disguised, open_secret
+
 
 class ResponsiveLayoutTests(unittest.TestCase):
     """Tabs stay readable on wide windows and never block shrinking the window."""
@@ -850,8 +852,8 @@ class LoadConfigSaveTests(unittest.TestCase):
         cfg = self.cfg
         data = {
             "settings": {
-                "discord_webhook": cfg.encrypt_webhook(self.WEBHOOK),
-                "cloud_token": cfg.encrypt_webhook(self.TOKEN),
+                "discord_webhook": disguised(self.WEBHOOK),       # as 5.2 and older saved them
+                "cloud_token": disguised(self.TOKEN),
                 "download_dir": r"C:\my\animes",
                 "watchlist": [{"title": "Show", "url": "https://example.test/anime/show/"}],
             },
@@ -874,8 +876,9 @@ class LoadConfigSaveTests(unittest.TestCase):
         """Saving before the decrypt wrote encrypt(encrypt(x)). One decrypt on the
         next launch then gave ciphertext: cloud auth and the webhook silently died."""
         disk = self._load_with_legacy_profile()["settings"]
-        self.assertEqual(self.cfg.decrypt_webhook(disk["discord_webhook"]), self.WEBHOOK)
-        self.assertEqual(self.cfg.decrypt_webhook(disk["cloud_token"]), self.TOKEN)
+        for key, text in (("discord_webhook", self.WEBHOOK), ("cloud_token", self.TOKEN)):
+            self.assertTrue(disk[key].startswith("dpapi:"), key)
+            self.assertEqual(open_secret(disk[key]), text)
 
     def test_user_settings_survive_the_save(self):
         """Saving before the settings loop wrote factory defaults over them."""
@@ -895,7 +898,7 @@ class LoadConfigSaveTests(unittest.TestCase):
         cfg = self.cfg
         data = {
             "settings": {
-                "discord_webhook": cfg.encrypt_webhook(self.WEBHOOK),
+                "discord_webhook": disguised(self.WEBHOOK),
                 "watchlist": [{
                     "title": "Slime", "domain": "witanime.life",
                     "url": "https://witanime.life/anime/tensei-shitara-slime-datta-ken-4th-season/",
@@ -921,16 +924,16 @@ class LoadConfigSaveTests(unittest.TestCase):
         self.assertEqual(w["latest_template"],
                          "https://witanime.site/watch/tensei-shitara-slime-datta-ken-4th-season/{x}")
         self.assertEqual(w["domain"], "witanime.site")
-        self.assertEqual(cfg.decrypt_webhook(disk["settings"]["discord_webhook"]), self.WEBHOOK)
+        self.assertEqual(open_secret(disk["settings"]["discord_webhook"]), self.WEBHOOK)
 
 
 class ConfigMigrationTests(unittest.TestCase):
     def test_witanime_url_and_template_migration(self):
-        from utils.config import load_config, app_settings, sites_data, encrypt_webhook
+        from utils.config import load_config, app_settings, sites_data
         
         test_data = {
             "settings": {
-                "discord_webhook": encrypt_webhook("https://discord.com/api/webhooks/123/abc"),
+                "discord_webhook": disguised("https://discord.com/api/webhooks/123/abc"),
                 "watchlist": [
                     {
                         "url": "https://witanime.life/anime/one-piece/",

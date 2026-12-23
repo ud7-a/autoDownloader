@@ -1233,11 +1233,22 @@ class SiteManagerWidget(QWidget):
         try:
             with open(file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError("this file is not a show exported from this page")
+            why = site_servers.problem_with(data)
+            if why:
+                raise ValueError(why)
         except Exception as e:
             _message(self.window(), "The show couldn't be imported", str(e))
             return
+        scripts = site_servers.foreign_scripts(data)
+        if scripts:
+            names = ", ".join(site_servers.display_name(n) for n in scripts)
+            box = MessageBox("This show runs its own scripts",
+                             f"The app didn't write the scripts of: {names}.\n\n"
+                             "A script can read and press anything on the pages it opens, also where "
+                             "you are signed in. Import it only if you trust who made the file.", self.window())
+            box.yesButton.setText("Import anyway")
+            if not box.exec():
+                return
         dlg = FluentInputDialog("Import a show", "Its name in the app.",
                                 os.path.splitext(os.path.basename(file_path))[0], self.window())
         if not dlg.exec() or self._taken(dlg.result_text):

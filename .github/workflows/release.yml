@@ -26,19 +26,21 @@ concurrency:
 permissions:
   contents: write      # needed to push the bump commit, the tag, and the release
 
+# Actions are pinned to a commit: this job can publish what every user installs, and
+# a tag can be moved to other code. Dependabot updates them.
 jobs:
   release:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0          # release notes are generated from history
           # Dispatch builds the tip of main (it is about to bump and tag it);
           # a tag push must build that exact tag, not whatever landed on main since.
           ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.13'
           cache: pip
@@ -52,9 +54,12 @@ jobs:
       - name: Resolve version
         id: v
         shell: bash
+        env:                     # as text: written into the script, it would run
+          EVENT: ${{ github.event_name }}
+          TYPED: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            version="${{ inputs.version }}"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            version="$TYPED"
           else
             version="${GITHUB_REF_NAME#v}"
           fi
