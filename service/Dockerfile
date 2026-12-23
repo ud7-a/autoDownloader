@@ -3,10 +3,12 @@ FROM python:3.13-slim
 
 WORKDIR /app
 
-# Install system utilities and SSL certificates
+# Install system utilities and SSL certificates. libatomic1: the Node that comes with
+# Playwright 1.66 needs it, and the slim image doesn't have it.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
+    libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
