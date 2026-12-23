@@ -27,8 +27,11 @@ def opened():
         return
     try:
         from utils.config import APP_VERSION
-        with open(path, "w", encoding="utf-8") as f:
+        # In one step: the setup of 6.0.1 and before took a file that was still empty
+        # for a version that couldn't be started.
+        with open(path + ".new", "w", encoding="utf-8") as f:
             f.write(APP_VERSION)
+        os.replace(path + ".new", path)
     except Exception:
         pass
 

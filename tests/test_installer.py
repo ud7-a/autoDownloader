@@ -38,7 +38,10 @@ class App {
         var how = Read(arg == "--self-test" ? "self.txt" : "open.txt");
         if (how == "crash") return 5;
         if (how == "hang") { Thread.Sleep(90000); return 0; }
-        if (!string.IsNullOrEmpty(marker)) File.WriteAllText(marker, Read("version.txt"));
+        if (!string.IsNullOrEmpty(marker)) using (var f = new StreamWriter(marker)) {
+            if (how == "slow") Thread.Sleep(2000);          // a busy PC: the file is there, still empty
+            f.Write(Read("version.txt"));
+        }
         if (arg != "--self-test") Thread.Sleep(90000);
         return 0;
     }
@@ -148,7 +151,7 @@ class HelperTests(unittest.TestCase):
         def run(name, **kw):
             return Run(cls.base, exe, name, **kw)
         cls.good = run("good", starts=2)
-        cls.fresh = run("fresh", old=False)
+        cls.fresh = run("fresh", old=False, new=("slow", "slow"))
         cls.broken = run("broken", new=("crash", "ok"))
         cls.crash = run("crash", new=("ok", "crash"), starts=2)
         cls.hang = run("hang", new=("ok", "hang"), seconds=12, starts=2)
@@ -209,6 +212,8 @@ class HelperTests(unittest.TestCase):
         self.assertTidy(run)
 
     def test_an_update(self):
+        """fresh's app is slow to say which version it is: its file is empty at first,
+        and the setup took that for a version that couldn't be started."""
         for run in (self.good, self.fresh):
             self.assertEqual((True, "2.0"), (run.result["ok"], run.result["version"]), run.log)
             self.assertEqual("2.0", run.installed())

@@ -182,6 +182,12 @@ function Remove-Folder($path) {
     }
 }
 
+# Has the app said it opened? Its file is there a moment before the version in it.
+function Test-Opened($marker) {
+    $file = Get-Item -LiteralPath $marker -ErrorAction SilentlyContinue
+    return [bool]($file -and $file.Length -gt 0)
+}
+
 # Start $exe and wait until it says it opened: it writes its version into the file
 # AED_OPENED_FILE names (utils/start_check.py). Returns why not, or ''.
 function Start-Checked($exe, $argument, $seconds) {
@@ -194,10 +200,10 @@ function Start-Checked($exe, $argument, $seconds) {
         $p = Start-Process @start
         $null = $p.Handle                         # or its exit code is lost
         $until = (Get-Date).AddSeconds($seconds)
-        while (-not (Test-Path -LiteralPath $marker)) {
+        while (-not (Test-Opened $marker)) {
             if ($p.HasExited) {
                 Start-Sleep -Milliseconds 300
-                if (Test-Path -LiteralPath $marker) { break }
+                if (Test-Opened $marker) { break }
                 $why = 'the new version closed as soon as it started (code ' + $p.ExitCode + ')'
                 if (Test-Path -LiteralPath ($marker + '.error')) { Log (Get-Content -LiteralPath ($marker + '.error') -Raw) }
                 break
