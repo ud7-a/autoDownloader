@@ -699,7 +699,11 @@ def progress_words(entry, watched, total, film=None):
 def status_line(entry, states, missing, film=None):
     """(words, colour) for a row's Status column (design A's .st): a download
     that failed, then episodes out that aren't downloaded, then episodes ready
-    to watch. `states` as episode_states, `missing` as wl.missing_episodes."""
+    to watch. `states` as episode_states, `missing` as wl.missing_episodes. One
+    being downloaded right now says that first."""
+    if wl.is_downloading(entry):
+        ready = states.count("r") if film is None else 0
+        return f"Downloading, {ready} ready to watch" if ready else "Downloading", t.ACCENT
     history = [h for h in entry.get("history") or [] if isinstance(h, dict)]
     if history and history[0].get("status") == "Failed":          # newest first
         eps = history[0].get("episodes", "")
@@ -1148,6 +1152,7 @@ class WatchLaterWidget(QWidget):
         self._refresh_timer.setInterval(300)
         self._refresh_timer.timeout.connect(self.refresh)
         signals.history_updated.connect(self._refresh_if_loaded)
+        signals.remove_active_download.connect(self._on_episode_over)
         self._log_timer = QTimer(self)
         self._log_timer.timeout.connect(self._poll_progress)
 
@@ -1347,6 +1352,12 @@ class WatchLaterWidget(QWidget):
         th.linked.connect(lambda url: self._detect(url))
         self._poster_thread = th
         th.start()
+
+    def _on_episode_over(self, _ep):
+        """An episode landed while the rest still download: ready to watch now. A
+        method, not a lambda: those run on the engine's thread."""
+        if self.isVisible():
+            self._schedule_refresh()
 
     def _schedule_refresh(self):
         self._refresh_timer.start()
@@ -1582,6 +1593,8 @@ class WatchLaterWidget(QWidget):
             if nxt is None:
                 continue
             idx, ep, file, percent = nxt
+            if not file and wl.is_downloading(e):
+                continue                 # on its way: nothing to play, nothing to press
             card = ContinueCard(e, idx, ep, file, percent, primary=not self._continue_cards)
             card.play.connect(self.on_continue)
             self.continue_row.addWidget(card, 1)

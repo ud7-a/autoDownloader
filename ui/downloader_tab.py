@@ -622,7 +622,7 @@ class DownloaderWidget(QWidget):
                   eb.READY: "Downloaded, not watched yet", eb.FAILED: "The last download failed"}.get(kind)
         if stands is None:
             stands = ("Not downloaded" if library_part(profile)[0] else
-                      "Not in your Library yet. It's added after the first download")
+                      "Not in your Library yet. It's added when you download it")
         return f"{film.words(self._film)}. {stands}."
 
     def _refresh_overview(self):

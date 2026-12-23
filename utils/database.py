@@ -44,6 +44,17 @@ def recent_torrents(limit=20):
     return out
 
 
+def note_started(profile):
+    """A download run started: its anime goes to the Library now, not when it ends."""
+    from core.signals import signals
+    try:
+        from utils.watch_later import start_download
+        start_download(profile)
+    except Exception as e:
+        _log.warning("Couldn't add the anime being downloaded to the Library: %s", e)
+    signals.history_updated.emit()
+
+
 def log_history(profile, episodes_str, status, notes):
     try:
         # We import signals here to avoid Circular Import errors when starting the app!

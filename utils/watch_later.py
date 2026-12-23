@@ -326,7 +326,15 @@ def set_status(url, status):
     """The user's own choice: reconcile_statuses() never moves it back."""
     if status not in STATUSES:
         raise ValueError(status)
-    return update(url, status=status, status_by_user=True)
+    with _lock:
+        data = _load()
+        e = _find(data, url)
+        if e is None:
+            return False
+        e.update(status=status, status_by_user=True)
+        e.pop("later_before", None)        # a download that fails won't move it either
+        _save(data)
+        return True
 
 
 # -------------------------------------------------------------------- parts
@@ -861,6 +869,7 @@ def _over_on_anilist(entry):
 
 def _on_activity(entry):
     """Downloading or playing: an anime still on "watch later" is now being watched."""
+    entry.pop("later_before", None)
     if entry.get("status") == LATER:
         entry["status"] = WATCHING
 
@@ -1066,12 +1075,64 @@ def _torrent_entry(profile, snapshot):
             "torrent_names": list(snapshot.get("torrent_names") or [])}
 
 
+# The profile a run is downloading right now: the Library says so on its row. Kept
+# in memory only, so a run the app was closed on isn't "downloading" forever.
+_downloading = None
+
+
+def is_downloading(entry):
+    return bool(_downloading) and any(p.get("profile") == _downloading for p in entry.get("parts") or [])
+
+
+def start_download(profile):
+    """A run started for `profile`: its anime is in the Library from now on, being
+    watched, not only once every episode is there (hours later, for a season).
+    Returns True when the Library has it."""
+    global _downloading
+    _downloading = profile
+    return _with_entry(profile, _started)
+
+
+def end_download(profile):
+    """Its run is over (its history line comes with record_download)."""
+    global _downloading
+    if _downloading == profile:
+        _downloading = None
+
+
+def _started(entry):
+    if entry.get("status") == LATER:
+        entry["status"] = WATCHING
+        entry["later_before"] = True       # nothing downloaded in the end: back there
+
+
 def record_download(profile, episodes_str, status, notes):
     """A download finished/failed/was cancelled for `profile`. Adds it to that
-    anime's history. A profile no entry is linked to is matched to the entry
-    with the same episode link (and linked), else its anime is added to the
-    Library -- the Library is where download history is shown, so no download
-    goes unseen. Returns True if recorded."""
+    anime's history. Returns True if recorded."""
+    from utils.config import app_settings, config_lock
+    with config_lock:
+        download_dir = app_settings.get("download_dir", "")
+
+    def add(e):
+        e.setdefault("history", []).insert(0, {
+            "date": datetime.now().strftime("%b %d, %Y • %I:%M %p"),
+            "profile": profile, "episodes": str(episodes_str),
+            "status": str(status), "notes": str(notes or ""),
+        })
+        del e["history"][200:]
+        if status in ("Success", "Partial"):
+            _on_activity(e)
+        elif e.pop("later_before", None) and e.get("status") == WATCHING and not any(
+                episode_files(part_folder(p, download_dir)) for p in e.get("parts") or []):
+            e["status"] = LATER            # stopped with some there: those are ready to watch
+    return _with_entry(profile, add)
+
+
+def _with_entry(profile, change):
+    """change(entry) on the Library entry `profile` downloads for, saved. A profile
+    no entry is linked to is matched to the entry with the same episode link (and
+    linked), else its anime is added to the Library -- the Library is where
+    downloads are shown, so none goes unseen. False when there is no entry to be."""
     # Everything that needs config_lock is read before _lock: the GUI thread takes
     # config_lock then _lock (resolve_profiles), so the reverse could deadlock.
     snapshot = _profile_snapshot(profile)
@@ -1111,14 +1172,7 @@ def record_download(profile, episodes_str, status, notes):
                 e.setdefault("parts", []).extend(candidate["parts"])
         if e is None:
             return False
-        e.setdefault("history", []).insert(0, {
-            "date": datetime.now().strftime("%b %d, %Y • %I:%M %p"),
-            "profile": profile, "episodes": str(episodes_str),
-            "status": str(status), "notes": str(notes or ""),
-        })
-        del e["history"][200:]
-        if status in ("Success", "Partial"):
-            _on_activity(e)
+        change(e)
         _save(data)
         return True
 

@@ -27,6 +27,7 @@ from core import selenium_engine as se
 from core import torrent
 from core.run_outcome import UNEXPECTED, UNKNOWN, outcome
 from core.signals import signals
+from utils import sparse
 from utils.config import ARIA2C_PATH, app_settings, config_lock
 from utils.naming import safe_folder_name
 from utils.app_log import get as _get_log
@@ -35,6 +36,7 @@ _log = _get_log(__name__)          # app.log (utils/app_log.py)
 
 CREATE_NO_WINDOW = 0x08000000
 STALL_SECONDS = 60           # no progress at all for this long: give up on the release
+RESTARTS = 3                 # times a torrent that went quiet partway is started again, for new peers
 RELEASE_TRIES = 3            # releases tried per episode before it counts as failed
 TEMP_DIR = ".aed-torrents"   # inside the download folder: the move is a rename
 # A crawling download (an old torrent with a seeder or two) gives way to a
@@ -189,8 +191,11 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
     a magnet link). True when it is; False on a cancel or a failure. Pause (all
     or this episode) stops aria2c; it picks up where it left off on Resume (its
     .aria2 control file). give_up: asked once when the download crawls
-    (too_slow()); True stops it (False returned) for a better-seeded release."""
+    (too_slow()); True stops it (False returned) for a better-seeded release.
+    One that stalls after it got something is started again, up to RESTARTS times:
+    that asks the trackers for new peers, and keeps what is there."""
     slow_checked = False
+    restarts = 0
     _reached[ep] = None
     _unwritten.discard(ep)
     while not _stopped(task_id, ep):
@@ -203,6 +208,7 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
                                 errors="replace", creationflags=CREATE_NO_WINDOW)
         se.active_aria2_processes.append(proc)
         se.ep_aria2_processes[ep] = proc
+        marker = sparse.Marker(temp_dir).start()
         interrupted = slow = False
         started = time.monotonic()
         first = last = None                 # (total, bytes done, when): this run's share of the file
@@ -247,6 +253,7 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
                 except OSError:
                     pass
             code = proc.wait()
+            marker.stop()
             if proc in se.active_aria2_processes:
                 se.active_aria2_processes.remove(proc)
         if slow:
@@ -255,6 +262,11 @@ def download_torrent(ep, torrent_file, temp_dir, task_id, file_index=None, give_
             continue                        # paused (loop waits) or cancelled (loop ends)
         if code == 0 and first:
             note_speed(last[1] - first[1], last[2] - first[2])
+        if code != 0 and first and last[1] > first[1] and restarts < RESTARTS and ep not in _unwritten:
+            restarts += 1
+            _log.info("Ep %s: the torrent went quiet at %s%%, starting it again", ep, _reached[ep])
+            signals.update_active_download.emit(ep, "🧲 It went quiet. Finding other peers...")
+            continue
         return code == 0
     return False
 
@@ -316,7 +328,8 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
     fails, are then fetched from the profile's site in the same run (Watchlist and
     Discord downloads)."""
     from utils import arabic_subs
-    from utils.database import log_history
+    from utils.database import log_history, note_started
+    from utils.watch_later import end_download
     se.CURRENT_TASK_ID += 1
     task_id = se.CURRENT_TASK_ID
     episodes_list = list(episodes_list)
@@ -350,6 +363,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
             status("Preparing the downloader...", "#f39c12")
             ensure_aria2c()
         os.makedirs(folder, exist_ok=True)
+        note_started(site_key)
         signals.update_progress.emit(0, len(episodes_list))
         signals.run_source.emit({"source": "torrent"})
         for ep in episodes_list:
@@ -521,6 +535,7 @@ def run_torrent_task(site_key, episodes_list, download_dir, webhook_url, selecte
                     reasons[ep] = UNEXPECTED
                     signals.remove_active_download.emit(ep)
     finally:
+        end_download(site_key)
         try:
             if os.path.isdir(temp_root) and not os.listdir(temp_root):
                 os.rmdir(temp_root)

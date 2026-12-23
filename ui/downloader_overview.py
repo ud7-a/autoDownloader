@@ -121,7 +121,7 @@ class AnimeOverview(QWidget):
             self._missing = []
             self._name = profile or ""
             self.title.set_full_text(profile or "No anime chosen")
-            self.details.setText(meta_line("Not in your Library yet. It's added after the first download"
+            self.details.setText(meta_line("Not in your Library yet. It's added when you download it"
                                            if profile else "Create a profile from Search to start", day))
             self.btn_missing.hide()
             return

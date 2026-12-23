@@ -17,6 +17,23 @@ See [the release guide](docs/RELEASING.md).
 
 ## Unreleased
 
+### 📚 In the Library from the start
+<!-- app: A show is in the Library as soon as its download starts, and each episode can be watched when it arrives. -->
+<!-- also: Library and Search: A show is in the Library as soon as its download starts. -->
+- A show you download is in the Library as soon as its download starts, marked
+  "Downloading", with each episode ready to watch when it arrives. It was only
+  added after the whole download had finished.
+
+### ⚡ Smoother downloads
+<!-- app: Downloading no longer keeps the drive at 100%, and a torrent that goes quiet looks for other people instead of starting over. -->
+<!-- also: Downloads: The drive no longer goes to 100%, and a torrent that goes quiet carries on where it was. -->
+- Fixed: the drive went to 100% and the PC lagged while downloading. Windows
+  filled each new file with zeros before the episode itself was written, and with
+  a season's torrent the file of the episode before it too.
+- A torrent that stops getting data partway is started again to find other
+  people sharing it, and keeps what it has. It was dropped after a minute, and
+  another release began from zero.
+
 ## 6.0.0 — 2026-12-23
 
 ### 🎬 Watch order, with films and specials

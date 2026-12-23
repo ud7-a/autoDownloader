@@ -177,8 +177,9 @@ def make_fake_download(clip):
         import core.selenium_engine as eng
         from core.concurrency import ConcurrencyController
         from core.signals import signals
-        from utils.database import log_history
+        from utils.database import log_history, note_started
         from utils.naming import safe_folder_name
+        from utils.watch_later import end_download
 
         eng.CURRENT_TASK_ID += 1
         task = eng.CURRENT_TASK_ID
@@ -192,6 +193,7 @@ def make_fake_download(clip):
         name = safe_folder_name(site_key)
         folder = os.path.join(download_dir, name)
         os.makedirs(folder, exist_ok=True)
+        note_started(site_key)
         controller = ConcurrencyController(start=concurrency, enabled=False)
         with eng._run_lock:
             eng.RUN_STATE.clear()
@@ -238,6 +240,7 @@ def make_fake_download(clip):
         with eng._run_lock:
             if eng.RUN_STATE.get("task_id") == task:
                 eng.RUN_STATE.clear()
+        end_download(site_key)
         status = "Cancelled" if stopped() else "Success" if len(done) == len(episodes) else "Partial"
         log_history(site_key, eng.compact_spec(episodes), status, "Sandbox: pretend download.")
         if done:

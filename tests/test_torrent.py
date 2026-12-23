@@ -1231,10 +1231,11 @@ class EngineTests(unittest.TestCase):
                    "group": "Erai-raws", "arabic": True, "res": "1080p"}
 
         def fake_download(ep, torrent_file, temp_dir, task_id, file_index=None, give_up=None):
+            order.append(ep)
             with open(os.path.join(temp_dir, f"[Erai-raws] Show - {ep:02d}.mkv"), "wb") as f:
                 f.write(b"\0" * 100)
             return True
-        finished, reports, history, statuses = [], [], [], []
+        finished, reports, history, statuses, order = [], [], [], [], []
         signals.task_finished.connect(finished.append)
         signals.run_report.connect(reports.append)
         def on_status(text, _color):
@@ -1249,6 +1250,8 @@ class EngineTests(unittest.TestCase):
                 mock.patch.object(te, "download_torrent", side_effect=fake_download), \
                 mock.patch("utils.arabic_subs.ensure_arabic", return_value="track"), \
                 mock.patch("utils.database.log_history", side_effect=lambda *a: history.append(a)), \
+                mock.patch("utils.watch_later.start_download",
+                           side_effect=lambda p: order.append(("library", p))), \
                 mock.patch("utils.watch_later.note_downloaded") as noted, \
                 mock.patch("utils.skip_times.queue_folder"), \
                 mock.patch.object(te, "ARIA2C_PATH", __file__), \
@@ -1263,6 +1266,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(("Show", "1-3", "Partial"), history[0][:3])
         self.assertIn("torrent", history[0][3])
         noted.assert_called_once_with("Show", [1, 2])
+        self.assertEqual([("library", "Show"), 1, 2], order)       # in the Library before any episode
         self.assertFalse(se.cancel_event.is_set())
         # The status line names the release in plain words, never its raw name.
         self.assertIn("Status: Ep 1: Crunchyroll stream by Erai-raws, 1080p", statuses)

@@ -13,10 +13,12 @@ import urllib.request
 from subprocess import CREATE_NO_WINDOW
 
 from core.signals import signals
+from utils import sparse
 from utils.config import PROFILE_DIR, ARIA2C_PATH, UNRAR_PATH, APP_DIR, sites_data, app_settings, config_lock, progress_lock, migrate_witanime_url
 from utils.naming import safe_folder_name, VIDEO_EXTENSIONS as _VIDEO_EXTENSIONS
 from core.run_outcome import UNEXPECTED, outcome
-from utils.database import log_history
+from utils.database import log_history, note_started
+from utils.watch_later import end_download
 from utils.app_log import get as _get_log
 
 _log = _get_log(__name__)          # app.log (utils/app_log.py)
@@ -1349,6 +1351,7 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, 
                 text=True, encoding='utf-8', errors='replace', creationflags=CREATE_NO_WINDOW
             )
+            marker = sparse.Marker(temp_dir, final_name).start()
             active_aria2_processes.append(process)
             ep_aria2_processes[ep] = process
             # Bounded ring buffer: appending drops the oldest line for free, instead of
@@ -1396,6 +1399,7 @@ def aria2c_downloader(ep, url, final_name, cookies, ua, temp_dir, cancel_event, 
                     except Exception: pass
             
             process.wait()
+            marker.stop()
             if process in active_aria2_processes: active_aria2_processes.remove(process)
             if ep in ep_aria2_processes: del ep_aria2_processes[ep]
             if process.returncode == 0:
@@ -1580,6 +1584,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
             return
             
         task_started = True
+        note_started(site_key)
 
         with config_lock:
             config = sites_data.get(site_key, {})
@@ -2372,6 +2377,7 @@ def run_selenium_task(site_key, episodes_list, download_dir, headless, webhook_u
                 signals.remove_active_download.emit(ep)
 
     finally:
+        end_download(site_key)
         if driver:
             try: driver.quit()
             except: pass

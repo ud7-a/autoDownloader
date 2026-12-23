@@ -140,7 +140,13 @@ class Runs(unittest.TestCase):
         from core.signals import signals
         signals.task_finished.connect(finished.append)
         self.addCleanup(signals.task_finished.disconnect, finished.append)
-        with mock.patch.object(eng, "create_browser", side_effect=SessionNotCreatedException("no chrome")), \
+        from utils import watch_later as wl
+        in_library = []
+
+        def no_browser(*_a):
+            in_library.extend(e for e in wl.entries() if wl.is_downloading(e))
+            raise SessionNotCreatedException("no chrome")
+        with mock.patch.object(eng, "create_browser", side_effect=no_browser), \
                 mock.patch.object(eng, "kill_stuck_chrome_processes", lambda: None), \
                 mock.patch.object(eng.time, "sleep"), \
                 mock.patch.object(eng, "log_history", lambda *a: self.history.append(a)), \
@@ -149,6 +155,9 @@ class Runs(unittest.TestCase):
         self.assertEqual(("_outcome", "1-2", "Failed", "All 2 failed: the app's browser couldn't start."),
                          self.history[-1])
         self.assertEqual([], finished)                                # no success screen
+        self.assertEqual(["_outcome"], [e["parts"][0]["profile"] for e in in_library])   # from the start
+        self.assertFalse(any(wl.is_downloading(e) for e in wl.entries()))
+        wl.remove(in_library[0]["url"])
         self.assertEqual([1, 2], self.reports[-1]["failed"])
 
 

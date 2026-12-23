@@ -417,6 +417,34 @@ class EngineTests(unittest.TestCase):
             self.assertTrue(te.download_torrent(5, "x.torrent", "tmp", task, give_up=keep))
         keep.assert_called_once_with()                                        # asked once, not every line
 
+    def test_a_torrent_that_goes_quiet_partway_is_started_again(self):
+        """It was dropped with all it had, for another release, after a minute
+        without data: new peers often have the rest."""
+        import threading
+        from core import selenium_engine as se
+        from core import torrent_engine as te
+        se.cancel_event.clear()
+        se.pause_event.clear()
+        se.ep_pause_events[5] = threading.Event()
+        se.ep_cancel_events[5] = threading.Event()
+        self.addCleanup(se.ep_pause_events.pop, 5, None)
+        self.addCleanup(se.ep_cancel_events.pop, 5, None)
+
+        def run(*pcts):
+            """One aria2 run that shows these percentages, and ends well at 100."""
+            proc = mock.Mock(stdout=iter([f"[#1a2b3c {p}MiB/100MiB({p}%) CN:3 SD:1 DL:2.0MiB]\n" for p in pcts]))
+            proc.wait.return_value = 0 if pcts and pcts[-1] == 100 else 7
+            return proc
+
+        def download(*runs):
+            with mock.patch.object(te.subprocess, "Popen", side_effect=runs) as popen, \
+                    mock.patch.object(te, "note_speed"):
+                return te.download_torrent(5, "x.torrent", "tmp", se.CURRENT_TASK_ID), popen.call_count
+        self.assertEqual((True, 2), download(run(0, 60), run(60, 100)))
+        self.assertEqual((False, 2), download(run(0, 60), run(60, 60)))           # nobody has the rest
+        self.assertEqual((False, 1), download(run(0, 0)))                         # dead from the start
+        self.assertEqual((False, 4), download(*[run(p, p + 10) for p in (0, 10, 20, 30, 40)]))
+
     def test_speeds_of_the_torrents_downloaded_before(self):
         """From the episodes' files, once: begun when the file was made, done when
         last written. Not one replaced since, or missing."""

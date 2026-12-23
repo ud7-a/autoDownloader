@@ -1054,6 +1054,52 @@ class LibraryEdgeCaseTests(unittest.TestCase):
         self.assertEqual(["Failed", "Success"], [h["status"] for h in e["history"]])
         self.assertFalse(wl.record_download("No Such Profile", "1", "Success", ""))
 
+    def test_an_anime_is_in_the_library_while_it_downloads(self):
+        """It was added when the run ended: a season took hours to show up."""
+        from unittest import mock
+        from ui.watch_later_tab import status_line
+        from utils.config import app_settings
+        wl = self.wl
+        with config_lock:
+            sites_data["New Show"] = {"url": "https://witanime.site/episode/new-الحلقة-{x}/",
+                                      "episode_bounds": [1, 12]}
+        self.addCleanup(lambda: sites_data.pop("New Show", None))
+        self.addCleanup(wl.end_download, "New Show")
+        only = lambda: (len(wl.entries()), wl.entries()[0])  # noqa: E731
+        self.assertTrue(wl.start_download("New Show"))
+        count, e = only()
+        self.assertEqual((1, wl.WATCHING, []), (count, e["status"], e["history"]))
+        self.assertEqual("Downloading", status_line(e, ["", ""], (0, [1, 2]))[0])
+        self.assertEqual("Downloading, 1 ready to watch", status_line(e, ["r", ""], (0, [2]))[0])
+        # Stopped with nothing there: back to Watch later, still one entry.
+        wl.end_download("New Show")
+        wl.record_download("New Show", "1-12", "Cancelled", "")
+        count, e = only()
+        self.assertEqual((1, wl.LATER, 1), (count, e["status"], len(e["history"])))
+        self.assertFalse(wl.is_downloading(e))
+        # Stopped with an episode there: it's ready to watch.
+        self._files("New Show", [1])
+        with mock.patch.dict(app_settings, {"download_dir": self.downloads}):
+            wl.start_download("New Show")
+            wl.end_download("New Show")
+            wl.record_download("New Show", "1-12", "Cancelled", "")
+        self.assertEqual(wl.WATCHING, only()[1]["status"])
+        wl.set_status(e["url"], wl.LATER)
+        # It worked: stays in Watching, and a later run that fails leaves it there.
+        for status in ("Success", "Failed"):
+            wl.start_download("New Show")
+            wl.end_download("New Show")
+            wl.record_download("New Show", "1-12", status, "")
+            self.assertEqual((1, wl.WATCHING), (only()[0], only()[1]["status"]))
+        # Moved by hand while it downloads: the user's choice stands.
+        wl.set_status(e["url"], wl.LATER)
+        wl.start_download("New Show")
+        wl.set_status(e["url"], wl.WATCHING)
+        wl.record_download("New Show", "1-12", "Failed", "")
+        self.assertEqual(wl.WATCHING, only()[1]["status"])
+        self.assertFalse(wl.start_download("No Such Profile"))
+        wl.end_download("No Such Profile")
+
     def test_download_links_the_entry_with_the_same_episode_link(self):
         wl = self.wl
         wl.add("Show X", self.PAGE, "witanime.site")
